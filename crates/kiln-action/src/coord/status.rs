@@ -36,7 +36,7 @@ pub fn report() -> Result<String> {
     let _ = writeln!(out, "misses {}", count("miss"));
     let _ = writeln!(out, "slots busy {} of {}", slots.busy()?, slots.count());
     let _ = writeln!(out, "live sessions {}", leases.live);
-    for name in ["flight-wait", "slot-wait", "memory-wait"] {
+    for name in ["flight-wait", "slot-wait", "memory-wait", "orphan-wait"] {
         let _ = writeln!(out, "{name} {} waits, {} ms", count(name), millis(name));
     }
     let _ = writeln!(out, "fallbacks:");

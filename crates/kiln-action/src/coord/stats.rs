@@ -11,6 +11,7 @@ pub enum Stat {
     FlightWait(Duration),
     SlotWait(Duration),
     MemoryWait(Duration),
+    OrphanWait(Duration),
 }
 
 impl Stat {
@@ -21,6 +22,7 @@ impl Stat {
             Self::FlightWait(d) => format!("flight-wait {}", d.as_millis()),
             Self::SlotWait(d) => format!("slot-wait {}", d.as_millis()),
             Self::MemoryWait(d) => format!("memory-wait {}", d.as_millis()),
+            Self::OrphanWait(d) => format!("orphan-wait {}", d.as_millis()),
         }
     }
 }

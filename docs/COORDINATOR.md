@@ -22,6 +22,7 @@ A passthrough call and a probe such as `-vV` never reach step 1. They take no lo
 | `coord/flight/<xx>/<rest>.lock` | Owner, exclusive | Single flight of one key. |
 | `coord/flight/<xx>/<rest>.interest` | Each interested process, shared | Interest in one key. |
 | `coord/leases/<pid>-<ns>` | Session, exclusive | Body lists the keys that the session read. |
+| `coord/flight/<xx>/<rest>.live` | Owner and its rustc, exclusive | Live compile of one key. |
 | `coord/slots/<n>.lock` | Compile, exclusive | One running compile. |
 | `stats/events` | Nobody | Append-only counter lines. |
 | `stats/fallbacks` | Nobody | Append-only fallback reasons. |
@@ -45,9 +46,15 @@ Before a slot, the wrapper runs `vm_stat` and adds free, inactive, speculative a
 
 The check uses system-wide free memory. Per-process footprint accounting (`ri_phys_footprint`) needs unsafe code and is not built.
 
+## Orphans
+
+The owner holds an exclusive lock on `coord/flight/<xx>/<rest>.live`. The wrapper gives the descriptor to rustc as standard input, so rustc and its children keep the lock after the wrapper dies. A new owner takes the same lock before it starts rustc. If an orphan holds the lock, the new owner waits until the orphan exits. Two rustc processes never write one key at the same time, and the new compile overwrites any partial output. The wait is counted as `orphan-wait`.
+
+Residual risk: a process that is not kiln, for example another Cargo run on the same output directory, is not excluded. Cargo holds its own build lock against that case.
+
 ## Counters
 
-`stats/events` has one line per event: `hit`, `miss`, or `<kind>-wait <ms>` where kind is `flight`, `slot` or `memory`. A writer appends one line with one write call and takes no lock. A total is the count or the sum of the lines. Two logs merge by concatenation, so the merge is a join. `kiln status` prints the totals, the fallback reasons, the busy slots now, and the number of live sessions. It removes lease files of dead sessions.
+`stats/events` has one line per event: `hit`, `miss`, or `<kind>-wait <ms>` where kind is `flight`, `slot`, `memory` or `orphan`. A writer appends one line with one write call and takes no lock. A total is the count or the sum of the lines. Two logs merge by concatenation, so the merge is a join. `kiln status` prints the totals, the fallback reasons, the busy slots now, and the number of live sessions. It removes lease files of dead sessions.
 
 ## Test map
 
@@ -56,6 +63,7 @@ The check uses system-wide free memory. Per-process footprint accounting (`ri_ph
 | `sixteen_processes_on_one_key_compile_once` | `OneOwner`, `NoDoubleExec`, step 3a (`m_noadmitchk`) |
 | `killed_holder_does_not_block_the_waiter` | `EventualTerminal`, `WaiterWake`, `m_nokernelrel`, dead lease reaped |
 | `failure_of_the_owner_is_not_replayed_to_the_waiter` | `FailOnlyOwn`, `m_trusthint` |
+| `compile_waits_for_the_orphan_of_a_killed_owner` | `OneOwner` for orphans, which the model keeps in staging |
 | `slots_cap_concurrent_compiles` | Not modelled. The model treats `admit` as one step. |
 | `status_prints_counters` | Not modelled. |
 
@@ -63,6 +71,6 @@ The check uses system-wide free memory. Per-process footprint accounting (`ri_ph
 
 - The wrapper is the runner (`Detached=FALSE`). Nobody probes the interest lock exclusively, so it has no effect now.
 - No staging directory is used for the flight. The publish path of M2 stays as it is.
-- A SIGKILL of the wrapper leaves its rustc child running. The child can write into the output directory while the next owner compiles. The model puts this write into a private staging directory.
+- A SIGKILL of the wrapper leaves its rustc child running. The model puts the writes of such an orphan into a private staging directory. kiln does not stage. Staging changes the output path that rustc sees, and path-neutral bytes are not proven for every output kind. kiln keeps the output directory and excludes the orphan instead. See "Orphans".
 - Slots wait by polling, not by a blocking lock. A blocking lock on one slot file cannot wait for any of N files.
 - The wrapper takes a lease. Garbage collection (M4) is the only reader of leases.

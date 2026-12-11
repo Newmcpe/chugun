@@ -1,4 +1,5 @@
 use std::fs::File;
+use std::process::Stdio;
 use std::time::Instant;
 
 use super::stats::{Stat, Stats};
@@ -7,11 +8,12 @@ use crate::digest::K1;
 use crate::error::{Context, Result};
 
 /// The flight lock of one key. The holder is the only process that compiles the key.
-pub struct Flight(File);
+pub struct Flight(File, File);
 
 /// Proof of the exclusive flight lock. The lock ends on drop or on process death.
 pub struct Owner {
     _file: File,
+    live: File,
 }
 
 pub enum Claim {
@@ -24,6 +26,30 @@ pub struct Interest {
     _file: File,
 }
 
+impl Owner {
+    /// Standard input for the compile. The child holds the live lock through it, so the
+    /// lock outlives a wrapper that dies while rustc runs.
+    ///
+    /// # Errors
+    /// Returns an error when the descriptor cannot be duplicated.
+    pub fn child_stdin(&self) -> Result<Stdio> {
+        self.live.try_clone().map(Stdio::from).context("live lock")
+    }
+
+    fn await_orphans(&self, stats: &Stats) -> Result<()> {
+        match self.live.try_lock() {
+            Ok(()) => Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let start = Instant::now();
+                self.live.lock().context("live lock")?;
+                stats.add(Stat::OrphanWait(start.elapsed()));
+                Ok(())
+            }
+            Err(std::fs::TryLockError::Error(e)) => Err(e).context("live lock"),
+        }
+    }
+}
+
 pub enum Resolved {
     Hit,
     Compile(Owner),
@@ -33,7 +59,9 @@ impl Coord {
     /// # Errors
     /// Returns an error when the lock file cannot be opened.
     pub fn flight(&self, k1: &K1) -> Result<Flight> {
-        open_lock_file(&self.key_file("flight", k1, "lock")).map(Flight)
+        let lock = open_lock_file(&self.key_file("flight", k1, "lock"))?;
+        let live = open_lock_file(&self.key_file("flight", k1, "live"))?;
+        Ok(Flight(lock, live))
     }
 
     /// # Errors
@@ -50,7 +78,10 @@ impl Flight {
     /// Returns an error when the lock call fails for a reason other than a busy lock.
     pub fn claim(self) -> Result<Claim> {
         match self.0.try_lock() {
-            Ok(()) => Ok(Claim::Owner(Owner { _file: self.0 })),
+            Ok(()) => Ok(Claim::Owner(Owner {
+                _file: self.0,
+                live: self.1,
+            })),
             Err(std::fs::TryLockError::WouldBlock) => Ok(Claim::Busy(self)),
             Err(std::fs::TryLockError::Error(e)) => Err(e).context("flight lock"),
         }
@@ -84,11 +115,11 @@ pub fn resolve(
     loop {
         match flight.claim()? {
             Claim::Owner(owner) => {
-                return Ok(if lookup()? {
-                    Resolved::Hit
-                } else {
-                    Resolved::Compile(owner)
-                });
+                if lookup()? {
+                    return Ok(Resolved::Hit);
+                }
+                owner.await_orphans(stats)?;
+                return Ok(Resolved::Compile(owner));
             }
             Claim::Busy(busy) => {
                 let start = Instant::now();

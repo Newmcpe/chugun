@@ -2,10 +2,10 @@ use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{ExitCode, Stdio};
 
 use kiln_action::coord::stats::{Stat, Stats};
-use kiln_action::coord::{self, Coord, Resolved};
+use kiln_action::coord::{self, Coord, Owner, Resolved};
 use kiln_action::error::{AtStage, Context, Error, Result, Stage};
 use kiln_action::failopen::{Outcome, Status, drive};
 use kiln_action::fallback::Fallback;
@@ -160,6 +160,7 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
         }
     };
     let prepared = Prepared {
+        owner: flight.as_ref(),
         audited,
         k1,
         allowlist: &allowlist,
@@ -174,6 +175,7 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
 }
 
 struct Prepared<'a> {
+    owner: Option<&'a Owner>,
     audited: Option<Record>,
     k1: kiln_action::digest::K1,
     allowlist: &'a Allowlist,
@@ -269,8 +271,12 @@ fn run_and_publish(
     if s.toolchain.channel == Channel::Unstable && !has_binary_dep_depinfo(s.unit) {
         run_args.push("-Zbinary-dep-depinfo".into());
     }
+    let stdin = match p.owner {
+        Some(owner) => owner.child_stdin()?,
+        None => Stdio::inherit(),
+    };
     let run_start = Nanos::now();
-    let run = run::tee(rustc, &run_args).context("start rustc")?;
+    let run = run::tee(rustc, &run_args, stdin).context("start rustc")?;
     let Some(code) = run.code else {
         return Ok(Outcome::Done(Status(1)));
     };

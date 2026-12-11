@@ -10,13 +10,14 @@ pub struct Run {
 }
 
 /// Runs a tool and copies its output to ours while it runs, so the caller sees progress
-/// messages at the same time as with the plain tool.
+/// messages at the same time as with the plain tool. The tool reads `stdin` as its standard input.
 ///
 /// # Errors
 /// Returns an error when the tool cannot be started.
-pub fn tee(program: &OsString, args: &[OsString]) -> io::Result<Run> {
+pub fn tee(program: &OsString, args: &[OsString], stdin: Stdio) -> io::Result<Run> {
     let mut child = Command::new(program)
         .args(args)
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;

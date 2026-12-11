@@ -15,7 +15,8 @@ case " $* " in *" --crate-name "*) ;; *) exec "$SHIM_REAL" "$@";; esac
 echo $$ >> "$SHIM_DIR/started"
 mkdir "$SHIM_DIR/running.$$"
 ls "$SHIM_DIR" | grep -c '^running\.' >> "$SHIM_DIR/concurrency"
-sleep "${SHIM_SLEEP:-0.3}"
+echo "start $$" >> "$SHIM_DIR/events"
+sleep "${SHIM_SLEEP:-0.3}" <&-
 if [ -n "$SHIM_FAIL_ONCE" ] && mkdir "$SHIM_DIR/failed" 2>/dev/null; then
   rmdir "$SHIM_DIR/running.$$"
   echo "error: injected failure" >&2
@@ -23,6 +24,7 @@ if [ -n "$SHIM_FAIL_ONCE" ] && mkdir "$SHIM_DIR/failed" 2>/dev/null; then
 fi
 "$SHIM_REAL" "$@"
 code=$?
+echo "end $$" >> "$SHIM_DIR/events"
 rmdir "$SHIM_DIR/running.$$"
 exit $code
 "#;
@@ -223,4 +225,26 @@ fn status_prints_counters() {
     assert!(text.contains("hits 1\n"), "{text}");
     assert!(text.contains("misses 1\n"), "{text}");
     assert!(text.contains("slots busy 0 of 3\n"), "{text}");
+}
+
+#[test]
+fn compile_waits_for_the_orphan_of_a_killed_owner() {
+    let env = Env::new();
+    let mut owner = env.spawn("one", &[("SHIM_SLEEP", "2")]);
+    env.wait_for_compile_start(1);
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    let successor = env.spawn("one", &[("SHIM_SLEEP", "0.1")]);
+    assert_eq!(exit_code(successor), Some(0));
+    let events: Vec<String> = env
+        .state_lines("events")
+        .iter()
+        .map(|l| l.split(' ').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(events, ["start", "end", "start", "end"]);
+    assert_eq!(exit_code(env.spawn("one", &[])), Some(0));
+    let built = fs::read(env.path("work/out/one-1/libone-one.rlib")).unwrap();
+    let delivered = fs::read(env.path("work/out/one-2/libone-one.rlib")).unwrap();
+    assert_eq!(built, delivered);
+    assert_eq!(totals(&env.store()).counts["orphan-wait"], 1);
 }
