@@ -1,0 +1,345 @@
+mod lab;
+
+use std::fs;
+
+use lab::{Lab, NIGHTLY, STABLE, rustc};
+
+fn stable_lab() -> Lab {
+    Lab::new(rustc(STABLE).expect("stable toolchain"))
+}
+
+fn module_fixture(lab: &Lab) {
+    lab.write("lib/data.txt", "one");
+    lab.write(
+        "lib/src/lib.rs",
+        "mod a;\npub const DATA: &str = include_str!(\"../data.txt\");\n\
+         pub const E: Option<&str> = option_env!(\"KILN_T_ENV\");\n\
+         pub fn f() -> u32 { a::g() }\n",
+    );
+    lab.write("lib/src/a.rs", "pub fn g() -> u32 { 1 }\n");
+}
+
+fn assert_miss_then_hit_after_restore(
+    label: &str,
+    mutate: &dyn Fn(),
+    restore: &dyn Fn(),
+    run: &dyn Fn() -> lab::Ran,
+) {
+    mutate();
+    let changed = run();
+    assert_ne!(changed.event, "hit", "false hit after changing {label}");
+    restore();
+    let back = run();
+    assert_eq!(
+        back.event, "hit",
+        "no hit after restoring {label}: {}",
+        back.detail
+    );
+}
+
+#[test]
+fn key_fuzzing_single_inputs_never_hit() {
+    let lab = stable_lab();
+    module_fixture(&lab);
+    let base = || lab.unit("lib");
+    assert_eq!(base().run().event, "miss-published");
+    let again = base().run();
+    assert_eq!(again.event, "hit");
+
+    let flag_cases: [&[&str]; 5] = [
+        &["-C", "opt-level=1"],
+        &["--cfg", "kiln_flag"],
+        &["--edition=2018"],
+        &["-C", "debuginfo=0"],
+        &["--cap-lints", "allow"],
+    ];
+    for flags in flag_cases {
+        let changed = base().args(flags).run();
+        assert_ne!(changed.event, "hit", "false hit with {flags:?}");
+    }
+
+    let env_cases = [
+        ("KILN_T_ENV", "x"),
+        ("CARGO_PKG_VERSION", "9.9.9"),
+        ("MACOSX_DEPLOYMENT_TARGET", "11.0"),
+        ("RUSTC_BOOTSTRAP", "1"),
+    ];
+    for (name, value) in env_cases {
+        let changed = base().env(name, value).run();
+        assert_ne!(changed.event, "hit", "false hit with env {name}");
+    }
+
+    let cases: [(&str, &str, &str, &str); 3] = [
+        ("root source", "lib/src/lib.rs", "// x\n", ""),
+        (
+            "module file",
+            "lib/src/a.rs",
+            "pub fn g() -> u32 { 2 }\n",
+            "",
+        ),
+        ("include_str file", "lib/data.txt", "two", ""),
+    ];
+    for (label, file, new, _) in cases {
+        let path = lab.work().join(file);
+        let original = fs::read_to_string(&path).unwrap();
+        let edited = if label == "root source" {
+            format!("{original}{new}")
+        } else {
+            new.to_owned()
+        };
+        assert_miss_then_hit_after_restore(
+            label,
+            &|| fs::write(&path, &edited).unwrap(),
+            &|| fs::write(&path, &original).unwrap(),
+            &|| base().run(),
+        );
+    }
+}
+
+#[test]
+fn env_dep_changes_invalidate_the_record() {
+    let lab = stable_lab();
+    module_fixture(&lab);
+    let with = |v: &str| lab.unit("lib").env("KILN_T_ENV", v).run();
+    assert_eq!(with("a").event, "miss-published");
+    assert_eq!(with("a").event, "hit");
+    assert_ne!(with("b").event, "hit");
+    assert_eq!(with("a").event, "hit");
+    assert_ne!(lab.unit("lib").run().event, "hit");
+}
+
+#[test]
+fn shadowing_module_file_is_a_miss_not_a_stale_hit() {
+    let lab = stable_lab();
+    module_fixture(&lab);
+    assert_eq!(lab.unit("lib").run().event, "miss-published");
+    lab.write("lib/src/a/mod.rs", "pub fn g() -> u32 { 3 }\n");
+    let shadowed = lab.unit("lib").run();
+    assert!(!shadowed.ok, "rustc must reject the ambiguous module");
+    assert_eq!(shadowed.event, "miss-failed");
+    lab.remove("lib/src/a/mod.rs");
+    assert_eq!(lab.unit("lib").run().event, "hit");
+}
+
+#[test]
+fn dependency_content_is_part_of_the_key() {
+    let lab = stable_lab();
+    lab.write("dep/src/lib.rs", "pub fn d() -> u32 { 1 }\n");
+    lab.write("app/src/lib.rs", "pub fn f() -> u32 { dep::d() }\n");
+    let dep = || lab.unit("dep");
+    let app = || lab.unit("app").externs("dep", "dep", "rmeta");
+    dep().run();
+    assert_eq!(app().run().event, "miss-published");
+    assert_eq!(app().run().event, "hit");
+    lab.write("dep/src/lib.rs", "pub fn d() -> u32 { 2 }\n");
+    dep().run();
+    assert_ne!(app().run().event, "hit");
+}
+
+#[test]
+fn transitive_search_dir_content_is_part_of_the_key() {
+    let lab = stable_lab();
+    lab.write("base/src/lib.rs", "pub fn b() -> u32 { 1 }\n");
+    lab.write("mid/src/lib.rs", "pub fn m() -> u32 { base::b() }\n");
+    lab.write("app/src/lib.rs", "pub fn f() -> u32 { mid::m() }\n");
+    lab.unit("base").run();
+    lab.unit("mid").externs("base", "base", "rmeta").run();
+    let app = || {
+        lab.unit("app")
+            .externs("mid", "mid", "rmeta")
+            .search("base")
+    };
+    assert_eq!(app().run().event, "miss-published");
+    assert_eq!(app().run().event, "hit");
+    lab.write("base/src/lib.rs", "pub fn b() -> u32 { 5 }\n");
+    lab.unit("base").run();
+    assert_ne!(app().run().event, "hit");
+}
+
+#[test]
+fn another_toolchain_never_shares_a_key() {
+    let (Some(stable), Some(nightly)) = (rustc(STABLE), rustc(NIGHTLY)) else {
+        return;
+    };
+    let lab = Lab::new(stable);
+    module_fixture(&lab);
+    assert_eq!(lab.unit("lib").run().event, "miss-published");
+    let other = lab.unit("lib").rustc(&nightly).run();
+    assert_ne!(other.event, "hit");
+}
+
+#[test]
+fn hit_replays_diagnostics_and_rewrites_the_output_directory() {
+    let lab = stable_lab();
+    lab.write("w/src/lib.rs", "pub fn f() { let unused = 1; }\n");
+    let first_out = lab.work().join("o1");
+    let second_out = lab.work().join("o2");
+    let miss = lab.unit("w").out(&first_out).run();
+    assert_eq!(miss.event, "miss-published");
+    assert!(miss.stderr.contains("unused variable"));
+    let hit = lab.unit("w").out(&second_out).run();
+    assert_eq!(hit.event, "hit");
+    assert_eq!(hit.stderr, miss.stderr.replace("o1", "o2"));
+    for name in ["libw-w.rlib", "libw-w.rmeta", "w-w.d"] {
+        assert!(second_out.join(name).is_file(), "{name} was not delivered");
+    }
+    let dep_info = fs::read_to_string(second_out.join("w-w.d")).unwrap();
+    assert!(dep_info.contains("o2") && !dep_info.contains("o1"));
+}
+
+#[test]
+fn records_never_hold_environment_values() {
+    let lab = stable_lab();
+    module_fixture(&lab);
+    let secret = "s3cr3t-value-123";
+    lab.unit("lib").env("KILN_T_ENV", secret).run();
+    let dep_info = fs::read_to_string(lab.out("lib").join("lib-lib.d")).unwrap();
+    assert!(
+        dep_info.contains(secret),
+        "rustc writes the value; the fixture is meaningless"
+    );
+    let hit = lab
+        .unit("lib")
+        .env("KILN_T_ENV", secret)
+        .out(&lab.work().join("o2"))
+        .run();
+    assert_eq!(hit.event, "hit");
+    let delivered = fs::read_to_string(lab.work().join("o2/lib-lib.d")).unwrap();
+    assert!(delivered.contains(&format!("KILN_T_ENV={secret}")));
+    let records = walk(&lab.store().join("actions"));
+    assert_ne!(records.len(), 0);
+    for path in records {
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(secret));
+        for blob in blob_ids(&text) {
+            let object = lab
+                .store()
+                .join("objects/sha256")
+                .join(&blob[..2])
+                .join(&blob[2..]);
+            let bytes = fs::read(object).unwrap();
+            let is_dep_info = text.contains(&format!(
+                "\"blob\":\"sha256:{blob}\",\"name\":\"lib-lib.d\""
+            )) || text
+                .contains(&format!("sha256:{blob}\",\"role\":\"dep-info\""));
+            if is_dep_info {
+                assert!(!String::from_utf8_lossy(&bytes).contains(secret));
+            }
+        }
+    }
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else if path.extension().is_some_and(|e| e == "json") {
+            out.push(path);
+        }
+    }
+    out
+}
+
+fn blob_ids(record: &str) -> Vec<String> {
+    record
+        .split("sha256:")
+        .skip(1)
+        .map(|rest| rest[..64].to_owned())
+        .collect()
+}
+
+#[test]
+fn unsupported_invocations_run_plain_rustc() {
+    let lab = stable_lab();
+    lab.write("bin/src/lib.rs", "fn main() {}\n");
+    let cases: [(&[&str], &str); 3] = [
+        (&["-C", "incremental=incr"], "-C incremental"),
+        (&["--print", "cfg"], "unsupported flag --print"),
+        (&["-C", "lto=fat"], "-C lto"),
+    ];
+    for (flags, reason) in cases {
+        let ran = lab.unit("bin").args(flags).run();
+        assert!(ran.ok);
+        assert_eq!(ran.event, "passthrough");
+        assert!(ran.detail.contains(reason), "{}", ran.detail);
+    }
+    assert!(lab.out("bin").join("libbin-bin.rlib").is_file());
+}
+
+#[test]
+fn internal_failure_falls_back_to_plain_rustc() {
+    let lab = stable_lab();
+    module_fixture(&lab);
+    let blocked = lab.work().join("not-a-dir");
+    fs::write(&blocked, "x").unwrap();
+    let ran = lab.unit("lib").store(&blocked).run();
+    assert!(ran.ok, "{}", ran.stderr);
+    assert!(lab.out("lib").join("liblib-lib.rlib").is_file());
+
+    fs::create_dir_all(lab.store()).unwrap();
+    fs::write(lab.store().join("hmac.key"), "short").unwrap();
+    let ran = lab.unit("lib").run();
+    assert!(ran.ok);
+    assert_eq!(ran.event, "fallback");
+}
+
+fn macro_source(answer: u32) -> String {
+    format!(
+        "extern crate proc_macro;\nuse proc_macro::TokenStream;\n#[proc_macro]\n\
+         pub fn forty_two(_: TokenStream) -> TokenStream {{ \"{answer}\".parse().unwrap() }}\n"
+    )
+}
+
+fn macro_chain(lab: &Lab) {
+    lab.write("pm/src/lib.rs", &macro_source(42));
+    lab.write("re/src/lib.rs", "pub use pm::forty_two;\n");
+    lab.write("app/src/lib.rs", "pub fn f() -> u32 { re::forty_two!() }\n");
+    lab.unit("pm").proc_macro().build_plain();
+    lab.unit("re").externs("pm", "pm", "dylib").run();
+}
+
+fn app_unit(lab: &Lab) -> lab::Unit<'_> {
+    lab.unit("app").externs("re", "re", "rmeta").search("pm")
+}
+
+#[test]
+fn proc_macro_closure_is_uncached_on_stable() {
+    let lab = stable_lab();
+    macro_chain(&lab);
+    let ran = app_unit(&lab).run();
+    assert_eq!(ran.event, "passthrough");
+    assert!(ran.detail.contains("stable"), "{}", ran.detail);
+}
+
+#[test]
+fn proc_macro_closure_needs_an_allowlist_entry_on_nightly() {
+    let Some(nightly) = rustc(NIGHTLY) else {
+        return;
+    };
+    for flag in ["0", "1"] {
+        let lab = Lab::new(nightly.clone());
+        macro_chain(&lab);
+        let app = || app_unit(&lab).env("KILN_BINARY_DEP_DEPINFO", flag);
+        let denied = app().run();
+        assert_eq!(denied.event, "passthrough");
+        assert!(
+            denied.detail.contains("not on the allowlist"),
+            "{}",
+            denied.detail
+        );
+
+        lab.write("kiln.toml", "[[workspace-macro]]\nname = \"pm\"\n");
+        assert_eq!(app().run().event, "miss-published", "flag {flag}");
+        assert_eq!(app().run().event, "hit", "flag {flag}");
+
+        lab.write("pm/src/lib.rs", &macro_source(43));
+        lab.unit("pm").proc_macro().build_plain();
+        assert_ne!(
+            app().run().event,
+            "hit",
+            "macro change must miss, flag {flag}"
+        );
+    }
+}

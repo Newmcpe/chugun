@@ -1,0 +1,211 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tempfile::TempDir;
+
+pub const STABLE: &str = "stable";
+pub const NIGHTLY: &str = "nightly-2026-09-02";
+
+pub fn rustc(toolchain: &str) -> Option<PathBuf> {
+    let mut cmd = Command::new("rustup");
+    cmd.arg("which");
+    if toolchain != STABLE {
+        cmd.args(["--toolchain", toolchain]);
+    }
+    let out = cmd.arg("rustc").output().ok()?;
+    out.status
+        .success()
+        .then(|| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()))
+}
+
+pub struct Lab {
+    dir: TempDir,
+    rustc: PathBuf,
+}
+
+pub struct Ran {
+    pub ok: bool,
+    pub stderr: String,
+    pub event: String,
+    pub detail: String,
+}
+
+impl Lab {
+    pub fn new(rustc: PathBuf) -> Self {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir(dir.path().join("work")).unwrap();
+        Self { dir, rustc }
+    }
+
+    pub fn work(&self) -> PathBuf {
+        self.dir.path().join("work").canonicalize().unwrap()
+    }
+
+    pub fn store(&self) -> PathBuf {
+        self.dir.path().join("store")
+    }
+
+    pub fn write(&self, rel: &str, text: &str) {
+        let path = self.work().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    pub fn remove(&self, rel: &str) {
+        fs::remove_file(self.work().join(rel)).unwrap();
+    }
+
+    pub fn out(&self, name: &str) -> PathBuf {
+        self.work().join("target/build").join(name).join("out")
+    }
+
+    pub fn log_path(&self) -> PathBuf {
+        self.dir.path().join("kiln.log")
+    }
+
+    pub fn unit(&self, name: &str) -> Unit<'_> {
+        Unit {
+            lab: self,
+            name: name.to_owned(),
+            args: Vec::new(),
+            env: Vec::new(),
+            store: self.store(),
+            out: self.out(name),
+            rustc: self.rustc.clone(),
+            crate_type: "lib",
+        }
+    }
+
+    fn log_lines(&self) -> Vec<String> {
+        let text = fs::read_to_string(self.log_path()).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+}
+
+pub struct Unit<'a> {
+    lab: &'a Lab,
+    name: String,
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+    store: PathBuf,
+    out: PathBuf,
+    rustc: PathBuf,
+    crate_type: &'static str,
+}
+
+impl Unit<'_> {
+    pub fn arg(mut self, a: &str) -> Self {
+        self.args.push(a.to_owned());
+        self
+    }
+
+    pub fn args(mut self, a: &[&str]) -> Self {
+        self.args.extend(a.iter().map(|s| (*s).to_owned()));
+        self
+    }
+
+    pub fn env(mut self, k: &str, v: &str) -> Self {
+        self.env.push((k.to_owned(), v.to_owned()));
+        self
+    }
+
+    pub fn rustc(mut self, p: &Path) -> Self {
+        self.rustc = p.to_path_buf();
+        self
+    }
+
+    pub fn proc_macro(mut self) -> Self {
+        self.crate_type = "proc-macro";
+        self.arg("--extern").arg("proc_macro")
+    }
+
+    pub fn store(mut self, p: &Path) -> Self {
+        self.store = p.to_path_buf();
+        self
+    }
+
+    pub fn out(mut self, p: &Path) -> Self {
+        self.out = p.to_path_buf();
+        self
+    }
+
+    pub fn externs(self, name: &str, unit: &str, ext: &str) -> Self {
+        let path = self.lab.out(unit).join(format!("lib{unit}-{unit}.{ext}"));
+        let spec = format!("{name}={}", path.display());
+        self.arg("--extern").arg(&spec)
+    }
+
+    pub fn search(self, unit: &str) -> Self {
+        let spec = format!("dependency={}", self.lab.out(unit).display());
+        self.arg("-L").arg(&spec)
+    }
+
+    pub fn command(&self, wrapper: bool) -> Command {
+        let name = &self.name;
+        let mut cmd = Command::new(if wrapper {
+            env!("CARGO_BIN_EXE_kiln")
+        } else {
+            self.rustc.to_str().unwrap()
+        });
+        if wrapper {
+            cmd.arg(&self.rustc);
+        }
+        fs::create_dir_all(&self.out).unwrap();
+        cmd.current_dir(self.lab.work())
+            .env_clear()
+            .env("HOME", self.lab.dir.path())
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("KILN_STORE", &self.store)
+            .env("KILN_LOG_FILE", self.lab.log_path())
+            .args(["--crate-name", name, "--edition=2021"])
+            .arg(format!("{name}/src/lib.rs"))
+            .args([
+                "--error-format=json",
+                "--json=diagnostic-rendered-ansi,artifacts",
+            ])
+            .args([
+                "--crate-type",
+                self.crate_type,
+                "--emit=dep-info,metadata,link",
+            ])
+            .args(["-C", &format!("metadata={name}"), "-C"])
+            .arg(format!("extra-filename=-{name}"))
+            .arg("--out-dir")
+            .arg(&self.out)
+            .args(&self.args)
+            .envs(self.env.iter().map(|(k, v)| (k, v)));
+        cmd
+    }
+
+    pub fn build_plain(&self) {
+        let out = self.command(false).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    pub fn run(&self) -> Ran {
+        let before = self.lab.log_lines().len();
+        let out = self.command(true).output().unwrap();
+        let lines = self.lab.log_lines();
+        let needle = format!(" crate={} ", self.name);
+        let line = lines[before..]
+            .iter()
+            .rev()
+            .find(|l| l.contains(&needle))
+            .cloned()
+            .unwrap_or_default();
+        let mut words = line.splitn(5, ' ').skip(2);
+        let event = words.next().unwrap_or("").to_owned();
+        let detail = words.nth(1).unwrap_or("").to_owned();
+        Ran {
+            ok: out.status.success(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            event,
+            detail,
+        }
+    }
+}
