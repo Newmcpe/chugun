@@ -96,7 +96,7 @@ impl fmt::Display for EnvName {
     }
 }
 
-/// Tag of an action kind with its schema version, such as `rustc-compile/v1`.
+/// Tag of an action kind with its schema version, such as `rustc-compile/<producer>`.
 /// Every action key starts with it, so kinds never collide.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(transparent)]

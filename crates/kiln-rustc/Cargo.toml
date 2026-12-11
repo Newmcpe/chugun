@@ -13,5 +13,12 @@ serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 memchr = "2"
 
+[build-dependencies]
+sha2 = "0.10"
+
+[dev-dependencies]
+sha2 = "0.10"
+tempfile = "3"
+
 [lints]
 workspace = true

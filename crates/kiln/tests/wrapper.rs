@@ -179,7 +179,7 @@ fn hit_replays_diagnostics_and_rewrites_the_output_directory() {
     assert_eq!(miss.event, "miss-published");
     assert!(miss.stderr.contains("unused variable"));
     let record = fs::read_to_string(&walk(&lab.store().join("actions"))[0]).unwrap();
-    assert!(record.contains("\"kind\":\"rustc-compile/v2\""));
+    assert!(record.contains("\"kind\":\"rustc-compile/"));
     assert!(record.contains("\"exposure\":\"interface\",\"form\":\"file\""));
     let hit = lab.unit("w").out(&second_out).run();
     assert_eq!(hit.event, "hit");

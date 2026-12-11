@@ -10,7 +10,15 @@ use crate::policy::RustcPolicy;
 use crate::toolchain::Channel;
 use kiln_action::digest::{ActionKind, Digest, EnvDigest, EnvName, K1, KeyHasher};
 
-pub const KIND: &str = "rustc-compile/v2";
+/// Hash of the adapter sources that define keys and records, computed by `build.rs`.
+pub const PRODUCER: &str = env!("KILN_PRODUCER");
+
+/// The action kind. It carries the producer identity, so a change of key code never reuses
+/// an old key or record. The rustc identity is a separate part of the key.
+#[must_use]
+pub fn kind() -> ActionKind {
+    ActionKind(format!("rustc-compile/{}", &PRODUCER[..32]))
+}
 
 /// How the wrapper proves which proc macros ran.
 pub enum ClosureProof {
@@ -91,7 +99,7 @@ pub fn check_policy(input: &KeyInput) -> Result<(), RustcPolicy> {
 
 #[must_use]
 pub fn derive(input: &KeyInput) -> K1 {
-    let mut h = KeyHasher::for_action(&ActionKind(KIND.to_owned()));
+    let mut h = KeyHasher::for_action(&kind());
     h.str("phase", "k1");
     h.digest("toolchain", &input.toolchain);
     h.digest("roots", &input.roots);

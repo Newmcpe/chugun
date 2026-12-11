@@ -172,6 +172,8 @@ dependencies = [
  "kiln-store",
  "memchr",
  "serde",
+ "sha2",
+ "tempfile",
  "toml",
 ]
 

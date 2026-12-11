@@ -13,7 +13,7 @@ use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
 use crate::session::{self, Session};
 use crate::toolchain::Channel;
-use kiln_action::digest::{ActionKind, Digest, EnvName, K1, hash_file};
+use kiln_action::digest::{Digest, EnvName, K1, hash_file};
 use kiln_action::error::{Context, Error, Result};
 use kiln_action::record::{
     BlobKey, Exposure, FORMAT_VERSION, Form, Output, Read, Record, Role, SpecId,
@@ -172,7 +172,7 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
         blob: BlobKey(s.services.publish_bytes(&template)?),
         size: template.len() as u64,
     });
-    let kind = ActionKind(key::KIND.to_owned());
+    let kind = key::kind();
     Ok(Record {
         v: FORMAT_VERSION,
         k1: *k1,
