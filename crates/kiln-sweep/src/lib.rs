@@ -10,6 +10,8 @@ mod lock;
 mod measure;
 mod plan;
 mod profile;
+#[cfg(test)]
+mod proofs;
 mod report;
 mod scan;
 

@@ -226,3 +226,29 @@ fn recent_versions_survive_min_age() {
     assert_eq!(report["total_deleted"]["versions"], 0);
     assert_eq!(unit_dirs(&root.join("target/debug")), before);
 }
+
+#[test]
+fn a_busy_unit_lock_keeps_the_unit() {
+    let ws = workspace();
+    let root = ws.path();
+    build_all(root);
+    bump_dep(root);
+    build_all(root);
+    let profile = root.join("target/debug");
+    let before = unit_dirs(&profile);
+    let locks: Vec<File> = before
+        .values()
+        .flatten()
+        .map(|unit| {
+            let lock = File::create(unit.join(".lock")).unwrap();
+            lock.lock_shared().unwrap();
+            lock
+        })
+        .collect();
+
+    let report = sweep(&["--delete", "--yes", "--min-age", "0", &target(root)]);
+    drop(locks);
+
+    assert_eq!(report["total_deleted"]["versions"], 0, "{report}");
+    assert_eq!(unit_dirs(&profile), before);
+}

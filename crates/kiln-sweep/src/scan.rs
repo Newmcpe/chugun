@@ -16,6 +16,7 @@ const KEY_FIELDS: [&str; 8] = [
     "compile_kind",
 ];
 
+#[derive(Debug)]
 pub(crate) struct Identity {
     pub(crate) stem: String,
     pub(crate) key: String,
@@ -23,6 +24,7 @@ pub(crate) struct Identity {
     pub(crate) deps: Vec<u64>,
 }
 
+#[derive(Debug)]
 pub(crate) struct Version {
     pub(crate) pkg: String,
     pub(crate) hash: String,
@@ -136,7 +138,7 @@ fn read_identity(fingerprint_dir: &Path, stem: &str) -> Option<Identity> {
 }
 
 /// Cargo writes the fingerprint hash as the hex of its little-endian bytes.
-fn decode_fingerprint(text: &str) -> Option<u64> {
+pub(crate) fn decode_fingerprint(text: &str) -> Option<u64> {
     if text.len() != 16 || !text.is_ascii() {
         return None;
     }
