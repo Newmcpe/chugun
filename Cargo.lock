@@ -148,6 +148,7 @@ name = "kiln"
 version = "0.1.0"
 dependencies = [
  "kiln-rustc",
+ "kiln-sweep",
  "tempfile",
 ]
 
@@ -183,6 +184,14 @@ version = "0.1.0"
 dependencies = [
  "reflink-copy",
  "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "kiln-sweep"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
  "tempfile",
 ]
 
