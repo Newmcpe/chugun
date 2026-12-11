@@ -23,6 +23,7 @@ use crate::depinfo::expand_template;
 use crate::gather::{self, Gather};
 use crate::key;
 use crate::link;
+use crate::link_report::Scratch;
 use crate::manifest;
 use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
@@ -298,6 +299,12 @@ fn run_and_publish(
         snapshot.record(file);
     }
     let mut run_args = injected_args(s);
+    let scratch = s
+        .unit
+        .is_executable()
+        .then(|| Scratch::create(&s.services.root))
+        .transpose()?;
+    run_args.extend(scratch.iter().map(Scratch::flag));
     run_args.extend_from_slice(rest);
     if s.toolchain.channel == Channel::Unstable && !has_binary_dep_depinfo(s.unit) {
         run_args.push("-Zbinary-dep-depinfo".into());
@@ -327,6 +334,7 @@ fn run_and_publish(
         declared: &p.known_files,
         run: &run,
         run_start,
+        link_report: scratch.as_ref().map(Scratch::path),
     };
     let result = panic::catch_unwind(AssertUnwindSafe(|| publish::publish(s, &p.k1, &miss)));
     Ok(match result {

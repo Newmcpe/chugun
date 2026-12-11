@@ -52,7 +52,7 @@ An executable is a `bin` crate (also an example or a build script) or a test or 
 K1 holds the same parts as for a library, and these parts in addition.
 
 - The linker identity: the digest of the linker program (`-C linker`, or `cc` from `PATH`), its `--version` text, and the digests of the `ld` and `clang` programs that it names. The wrapper asks the linker on every call, so a switch of Xcode changes K1.
-- The SDK: the real path of `SDKROOT` or of `xcrun --show-sdk-path --sdk macosx`, and the digests of `SDKSettings.json` and `usr/lib/libSystem.tbd`. `MACOSX_DEPLOYMENT_TARGET` and `SDKROOT` are key environment variables already. Other files in the SDK are not read. An SDK that changes a file but keeps these two files and its path gives a false hit.
+- The SDK: the real path of `SDKROOT` or of `xcrun --show-sdk-path --sdk macosx`, and the digests of `SDKSettings.json` and `usr/lib/libSystem.tbd`. `MACOSX_DEPLOYMENT_TARGET` and `SDKROOT` are key environment variables already. These digests are a cheap pre-filter. The exact SDK inputs are read facts, see "Linker inputs".
 - The libraries named by `-l`: a `-L native` directory file, or the SDK file that `ld` finds. A `.dylib` or `.tbd` file in a `-L native` directory is a key input, like a `.a` file.
 - The path of the output directory and the path of each `--extern` file, with root tokens, because the debug map holds them.
 - For a stable toolchain, the digest of every `.rlib` in the `-L dependency` directories. An `.rmeta` does not stand for its `.rlib`, because the link reads the rlib bytes.
@@ -63,13 +63,28 @@ These inputs make the call a pass-through, with the reason `policy:unbounded-lin
 
 - The host is not `*-apple-darwin`, or `--target` differs from the host.
 - The output directory has no `build` or `deps` ancestor.
-- `LIBRARY_PATH`, `COMPILER_PATH` or `GCC_EXEC_PREFIX` is set. They add linker search directories that the key does not cover. Git from Xcode sets `LIBRARY_PATH` inside hooks.
+- `COMPILER_PATH` or `GCC_EXEC_PREFIX` is set. They change which tools the driver finds.
+- `LIBRARY_PATH` has a relative or empty entry. Such an entry names a directory below the working directory, which the key does not hold.
+- The `ld` of the linker is not ld64, so it cannot write `-dependency_info`.
 - `-C strip` other than `none`, `-C split-debuginfo=packed`, `-C linker-flavor` or `-C link-self-contained` is set.
 - A `-C link-arg` or `-C link-args` value is not one of these forms: `-Wl,-dead_strip`, `-Wl,-export_dynamic`, `-Wl,-undefined,dynamic_lookup`, `-Wl,-headerpad,<number>`, `-Wl,-stack_size,<number>`, `-Wl,-rpath,<string>`. Other forms could read a file or change the search path.
 - A `-l` kind other than the default, `dylib` and `framework`, or a name that no native directory and no SDK file provides.
 - A linked dynamic library that is not an allowlisted proc macro (see "Publish gates").
 
 A `-l static` library passes through for every unit, as before.
+
+### Linker inputs
+
+The wrapper adds `-C link-arg=-Wl,-dependency_info,<file>` to every executable compile. The file is private, in `<store>/tmp`, and kiln removes it after the call. The flag changes no output byte. The tests compare the executables with a plain build that has no such flag. ld64 writes one record per input file that it opened (`.tbd`, `.dylib`, `.a`, `.o`, framework files), one per path that it probed without a result, and the output file.
+
+After a successful run the record gets these reads.
+
+- A `file` read with the digest for each input file. Object files in the output directory are the objects of this run and are skipped. A path that dep-info already lists stays one read.
+- An `absent` read for each probed path that does not exist. A new file at such a path, for example a dylib that shadows a `.tbd`, then makes the call a miss.
+
+A file that changed while the linker ran, or a probed path that exists after the run, stops the publish with `raced`. A report that is missing, truncated or has an unknown record stops the publish with `reason=link-report-unreadable`. The build result stays valid in both cases.
+
+`LIBRARY_PATH` with absolute entries is allowed, and its value is part of K1. The reads alone are not enough: another directory order could find a library that the record never probed, and every read would still hold. With the value in K1, a record serves only the same search order. Xcode `git` hooks set this variable, so they no longer pass through.
 
 ### Paths in executables
 

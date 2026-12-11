@@ -13,7 +13,7 @@ use kiln_action::digest::{Digest, KeyHasher};
 use kiln_action::roots::absolute;
 use kiln_action::snapshot::DigestCache;
 
-const UNBOUNDED_ENV: &[&str] = &["LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX"];
+const UNBOUNDED_ENV: &[&str] = &["COMPILER_PATH", "GCC_EXEC_PREFIX"];
 
 pub struct LinkInput {
     pub identity: Digest,
@@ -43,6 +43,7 @@ pub fn identify(
     check_environment()?;
     unit.opts.iter().try_for_each(check_option)?;
     let mut h = KeyHasher::new("link-identity/v1");
+    library_path(&mut h)?;
     linker_identity(&mut h, unit, cwd, cache)?;
     let sdk = sdk_root()?;
     sdk_identity(&mut h, &sdk, cache)?;
@@ -70,6 +71,21 @@ fn check_environment() -> Result<(), RustcPolicy> {
         Some(name) => Err(unbounded(format!("environment variable {name}"))),
         None => Ok(()),
     }
+}
+
+/// The value is a key input, and every file that a search finds or misses is a read of the
+/// record. The reads alone would not bound the link: another directory order could find a
+/// library that the record never looked for. A relative entry names a directory below the
+/// working directory, which the key does not hold, so it passes through.
+fn library_path(h: &mut KeyHasher) -> Result<(), RustcPolicy> {
+    let Some(value) = std::env::var_os("LIBRARY_PATH") else {
+        return Ok(());
+    };
+    if std::env::split_paths(&value).any(|dir| !dir.is_absolute()) {
+        return Err(unbounded("LIBRARY_PATH with a relative or empty entry"));
+    }
+    h.os("library-path", &value);
+    Ok(())
 }
 
 fn check_option(opt: &Opt) -> Result<(), RustcPolicy> {
@@ -136,6 +152,9 @@ fn linker_identity(
         .and_then(|p| find_program(OsStr::new(p.trim()), cwd))
         .ok_or_else(|| unbounded("the linker does not name its ld"))?;
     h.digest("ld", &file_digest(&ld, cache)?);
+    if !reports_inputs(&ld) {
+        return Err(unbounded("the linker cannot report its input files"));
+    }
     if let Some(driver) = run_text(&linker, &["-print-prog-name=clang"])
         .map(|p| PathBuf::from(p.trim()))
         .filter(|p| p.is_absolute() && p.is_file())
@@ -237,6 +256,14 @@ fn file_digest(path: &Path, cache: &DigestCache) -> Result<Digest, RustcPolicy> 
         .answer(path)
         .have(path)
         .map_err(|e| unbounded(e.to_string()))
+}
+
+/// ld64 prints its banner on standard error. Only it writes `-dependency_info`.
+fn reports_inputs(ld: &Path) -> bool {
+    Command::new(ld)
+        .arg("-v")
+        .output()
+        .is_ok_and(|o| o.stderr.starts_with(b"@(#)PROGRAM:ld"))
 }
 
 fn run_text(program: &Path, args: &[&str]) -> Option<String> {

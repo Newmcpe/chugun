@@ -9,6 +9,7 @@ use crate::allowlist::Allowlist;
 use crate::args::{Emit, UnitKind};
 use crate::depinfo::{ChecksumFault, DepInfo};
 use crate::key;
+use crate::link_report::LinkReport;
 use crate::manifest;
 use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
@@ -19,7 +20,7 @@ use kiln_action::error::{Context, Error, Result};
 use kiln_action::record::{
     BlobKey, Exposure, FORMAT_VERSION, Form, Output, Read, Record, Role, SpecId,
 };
-use kiln_action::roots::{RootName, absolute};
+use kiln_action::roots::{RootName, TokenPath, absolute};
 use kiln_action::run::Run;
 use kiln_action::snapshot::{Answer, Fingerprint, Nanos, Refusal, Snapshot, reread};
 
@@ -30,6 +31,8 @@ pub struct Miss<'a> {
     pub declared: &'a [(PathBuf, Digest)],
     pub run: &'a Run,
     pub run_start: Nanos,
+    /// The file that `ld -dependency_info` wrote. Set for executables.
+    pub link_report: Option<&'a Path>,
 }
 
 pub enum Published {
@@ -57,6 +60,8 @@ pub enum Unpublished {
     TokenSeparator,
     BuildDirLeak,
     ManifestDirMissing,
+    /// The linker wrote no usable report of the files that it read.
+    LinkReportUnreadable,
 }
 
 impl fmt::Display for Unpublished {
@@ -85,6 +90,9 @@ impl fmt::Display for Unpublished {
             Self::TokenSeparator => f.write_str("captured text holds a token separator"),
             Self::BuildDirLeak => f.write_str("an output holds a build directory path"),
             Self::ManifestDirMissing => f.write_str("CARGO_MANIFEST_DIR is not set"),
+            Self::LinkReportUnreadable => {
+                f.write_str("the linker wrote no usable report of its input files")
+            }
         }
     }
 }
@@ -109,6 +117,7 @@ impl Unpublished {
     pub fn reason_key(&self) -> Option<String> {
         match self {
             Self::Raced(_) => Some("raced".to_owned()),
+            Self::LinkReportUnreadable => Some("link-report-unreadable".to_owned()),
             Self::FileRefused(_, why) => Some(format!("refused:{}", why.name())),
             _ => None,
         }
@@ -166,6 +175,7 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
         .and_then(|t| DepInfo::parse(&t))
         .ok_or(Unpublished::DepInfoUnreadable)?;
     let mut reads = file_reads(s, m, &dep_info)?;
+    link_reads(s, m, &mut reads)?;
     let readers = macro_readers(s, m, &dep_info)?;
     reads.extend(twin_absence(s, &dep_info));
     reads.extend(absence_facts(s, &dep_info));
@@ -272,6 +282,68 @@ fn file_reads(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<Vec<Read>> 
         });
     }
     Ok(reads)
+}
+
+/// Every file that the linker opened is a `file` read, and every path that it probed without
+/// finding a file is an `absent` read. A path that the dep-info already lists stays one read.
+/// The object files in the output directory are the objects of this run: they derive from the
+/// sources and the flags, which the key holds.
+fn link_reads(s: &Session<'_>, m: &Miss<'_>, reads: &mut Vec<Read>) -> Gate<()> {
+    let Some(file) = m.link_report else {
+        return Ok(());
+    };
+    let report = fs::read(file)
+        .ok()
+        .and_then(|bytes| LinkReport::parse(&bytes))
+        .ok_or(Unpublished::LinkReportUnreadable)?;
+    let listed: BTreeSet<TokenPath> = reads
+        .iter()
+        .filter_map(|r| match r {
+            Read::File { path, .. } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    let object_of_this_run =
+        |p: &Path| p.extension().is_some_and(|e| e == "o") && p.starts_with(&s.out_dir);
+    let inputs: BTreeSet<PathBuf> = report
+        .inputs
+        .iter()
+        .map(|p| absolute(s.cwd, p))
+        .filter(|p| !object_of_this_run(p))
+        .collect();
+    for path in &inputs {
+        let token = s.roots.tokenize_path(path);
+        if listed.contains(&token) {
+            continue;
+        }
+        if !m.snapshot.unchanged(path, m.run_start) {
+            return Err(Unpublished::Raced(path.clone()).into());
+        }
+        match s.services.digests.answer(path) {
+            Answer::Have(digest) => reads.push(Read::File {
+                path: token,
+                digest,
+            }),
+            Answer::Absent => return Err(Unpublished::Raced(path.clone()).into()),
+            Answer::Refused(why) => return Err(Unpublished::FileRefused(path.clone(), why).into()),
+        }
+    }
+    let missing: BTreeSet<PathBuf> = report
+        .not_found
+        .iter()
+        .map(|p| absolute(s.cwd, p))
+        .filter(|p| !inputs.contains(p))
+        .collect();
+    for path in missing {
+        match s.services.digests.answer(&path) {
+            Answer::Absent => reads.push(Read::Absent {
+                path: s.roots.tokenize_path(&path),
+            }),
+            Answer::Have(_) => return Err(Unpublished::Raced(path).into()),
+            Answer::Refused(why) => return Err(Unpublished::FileRefused(path, why).into()),
+        }
+    }
+    Ok(())
 }
 
 /// With the dep-info proof, the loaded dynamic libraries are the proc macros that ran.

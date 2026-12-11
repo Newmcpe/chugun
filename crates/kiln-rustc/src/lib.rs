@@ -6,6 +6,7 @@ mod depinfo;
 mod gather;
 mod key;
 mod link;
+mod link_report;
 mod macros;
 mod path_mode;
 mod policy;

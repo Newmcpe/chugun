@@ -66,6 +66,7 @@ fn workspace(root: &Path, base_value: u32) {
         root,
         "app/build.rs",
         "fn main() {\n\
+         println!(\"cargo:rustc-link-lib=framework=CoreFoundation\");\n\
          println!(\"cargo:rerun-if-env-changed=KILN_TEST_HEADERPAD\");\n\
          let pad = std::env::var(\"KILN_TEST_HEADERPAD\").unwrap_or_else(|_| \"0x400\".into());\n\
          println!(\"cargo:rustc-link-arg-bins=-Wl,-headerpad,{pad}\");\n}\n",
@@ -377,4 +378,68 @@ fn a_nightly_record_reads_every_rlib_that_the_link_loaded() {
     for label in ["app", "it", "ex"] {
         assert!(has(&edited, "miss-published", label), "{label}: {edited:?}");
     }
+}
+
+fn sdk_path() -> PathBuf {
+    let out = Command::new("xcrun")
+        .args(["--show-sdk-path", "--sdk", "macosx"])
+        .output()
+        .unwrap();
+    PathBuf::from(String::from_utf8(out.stdout).unwrap().trim())
+}
+
+const FRAMEWORK_TBD: &str = "System/Library/Frameworks/CoreFoundation.framework/CoreFoundation.tbd";
+
+#[test]
+fn a_changed_framework_file_of_the_sdk_misses() {
+    let dir = TempDir::new().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let root = base.join("ws");
+    let store = base.join("store");
+    let sdk = base.join("sdk");
+    let cloned = Command::new("cp")
+        .arg("-cR")
+        .arg(sdk_path().canonicalize().unwrap())
+        .arg(&sdk)
+        .status()
+        .unwrap();
+    assert!(cloned.success());
+    workspace(&root, 1);
+    let cargo = Cargo {
+        wrapper: kiln(),
+        store: &store,
+        toolchain: None,
+    };
+    let env = [("SDKROOT", sdk.to_str().unwrap())];
+    cargo.build_all(&root, &env);
+    let read = record_texts(&store).iter().any(|t| {
+        t.contains("\"role\":\"exe\"")
+            && t.contains("CoreFoundation.framework/CoreFoundation.tbd\"")
+    });
+    assert!(read, "no record reads the framework file");
+    let absent = record_texts(&store)
+        .iter()
+        .any(|t| t.contains("\"role\":\"exe\"") && t.contains("\"t\":\"absent\""));
+    assert!(absent, "no record holds a probe that found nothing");
+
+    let touch = || {
+        let source = root.join("app/src/main.rs");
+        let text = fs::read_to_string(&source).unwrap();
+        fs::write(&source, text).unwrap();
+    };
+    touch();
+    let seen = events(&store, 0).len();
+    cargo.build_all(&root, &env);
+    assert!(has(&events(&store, seen), "hit", "app"));
+
+    let tbd = sdk.join(FRAMEWORK_TBD);
+    let mut text = fs::read_to_string(&tbd).unwrap();
+    text.push('\n');
+    fs::write(&tbd, text).unwrap();
+    touch();
+    let seen = events(&store, 0).len();
+    cargo.build_all(&root, &env);
+    let changed = events(&store, seen);
+    assert!(has(&changed, "miss-published", "app"), "{changed:?}");
+    assert!(!has(&changed, "hit", "app"), "{changed:?}");
 }
