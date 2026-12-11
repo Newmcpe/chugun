@@ -1,9 +1,17 @@
 //! Proofs and property checks of the keep rule. `docs/VERIFICATION.md` lists the properties.
 
-#[cfg(test)]
+use std::fmt::Write as _;
+
+/// Cargo writes a fingerprint as the hex of its little-endian bytes.
+fn hex_le(value: u64) -> String {
+    value.to_le_bytes().iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
 mod keep_rule {
     use std::collections::BTreeSet;
-    use std::fmt::Write as _;
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
@@ -70,11 +78,7 @@ mod keep_rule {
         /// Cargo writes the fingerprint as the hex of its little-endian bytes.
         #[test]
         fn fingerprints_round_trip(value in any::<u64>()) {
-            let text = value.to_le_bytes().iter().fold(String::new(), |mut s, b| {
-                let _ = write!(s, "{b:02x}");
-                s
-            });
-            prop_assert_eq!(crate::scan::decode_fingerprint(&text), Some(value));
+            prop_assert_eq!(crate::scan::decode_fingerprint(&super::hex_le(value)), Some(value));
         }
 
         /// The newest version of each group stays. Every version that a kept version names
@@ -120,6 +124,50 @@ mod keep_rule {
                     }
                 }
             }
+        }
+    }
+}
+
+mod fingerprint_json {
+    use std::fs;
+
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+
+    use crate::scan::scan;
+
+    fn unit(json: &str, hash_text: &str) -> Vec<crate::scan::Version> {
+        let dir = tempfile::tempdir().unwrap();
+        let fingerprint = dir.path().join("build/app/0123456789abcdef/fingerprint");
+        fs::create_dir_all(&fingerprint).unwrap();
+        fs::write(fingerprint.join("lib-app.json"), json).unwrap();
+        fs::write(fingerprint.join("lib-app"), hash_text).unwrap();
+        scan(dir.path()).unwrap()
+    }
+
+    proptest! {
+        /// Any fingerprint file content gives a version, with or without identity.
+        #[test]
+        fn scan_never_panics(json in "[\\[\\]{}:,\"0-9a-z ]{0,40}", hash in "[0-9a-f]{0,17}") {
+            prop_assert_eq!(unit(&json, &hash).len(), 1);
+        }
+
+        /// The identity holds the fingerprint and the dependency fingerprints that Cargo
+        /// wrote, in order.
+        #[test]
+        fn scan_reads_the_fingerprint_json(fingerprint in any::<u64>(), deps in vec(any::<u64>(), 0..4)) {
+            let deps_json: Vec<String> =
+                deps.iter().map(|d| format!("[1,\"dep\",false,{d}]")).collect();
+            let json = format!(
+                "{{\"rustc\":1,\"features\":\"[]\",\"declared_features\":\"[]\",\"target\":2,\
+                 \"profile\":3,\"path\":4,\"deps\":[{}],\"local\":[],\"rustflags\":[],\
+                 \"config\":5,\"compile_kind\":0}}",
+                deps_json.join(",")
+            );
+            let versions = unit(&json, &super::hex_le(fingerprint));
+            let id = versions[0].identity.as_ref().expect("identity");
+            prop_assert_eq!(id.fingerprint, fingerprint);
+            prop_assert_eq!(&id.deps, &deps);
         }
     }
 }

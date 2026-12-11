@@ -26,13 +26,16 @@ The fault model is a SIGKILL of any process at any step. A power loss is not par
 |---|---|---|---|---|---|
 | 1 | The framing of a key field is a prefix code, so a field sequence has one byte encoding. | `digest::frame` | Bounded proof: tags and values up to 4 bytes of any value | `kiln-action/src/proofs.rs` `framing_is_a_prefix_code` | Fast |
 | 2 | The K1 field sequence decodes back to the normalized input, so two different inputs never give one preimage. | `key::fields` | Property-tested, 64 cases (4096 on demand) | `kiln-rustc/src/proofs/key.rs` | Fast |
+| 2a | The digests inside the K1 input have injective preimages: `toolchain/v1`, `probe/v1`, `roots/v1`, `link-identity/v1`, `allowlist/v1`, `manifest-full/v1`, `manifest-bevy/v1`. | `toolchain.rs`, `roots.rs`, `link.rs`, `allowlist.rs`, `manifest.rs` | Not verified. They use the framing of property 1, but their field orders are not checked. | | |
 | 3 | The JSON of a read set, which K2 hashes, reads back to the same read set, so two different read sets never give one K2 preimage. | `Record::k2` | Property-tested | `kiln-action/src/proofs.rs` `k2_reads_json_round_trips` | Fast |
 | 4 | The key core is pure: it reads no file, no environment variable and no clock. | `kiln-rustc/src/key.rs` | Structural check | `verification/structure.sh` | Fast |
 | 5 | A read answers `Have(digest)` for a file, `Absent` for a missing path, and `Refused` for anything else. `Refused` is never `Absent`. | `snapshot::reread`, `DigestCache::answer` | Property-tested over files, links, directories, dangling links, unreadable files and a file as parent | `kiln-action/src/proofs.rs` `answers_follow_the_file_system` | Fast |
-| 6 | A read set holds exactly when every recorded answer is unchanged. | `record::Verifier` | Property-tested over two random worlds | `kiln-action/src/proofs.rs` `a_read_set_holds_only_when_every_answer_is_unchanged` | Fast |
+| 6 | A read set of `file` and `absent` reads holds exactly when every recorded answer is unchanged. | `record::Verifier` | Property-tested over two random worlds | `kiln-action/src/proofs.rs` `a_read_set_holds_only_when_every_answer_is_unchanged` | Fast |
+| 6a | The `env`, `unique` and `derived` reads fail when their input changes. | `record::Verifier` | Example tests | `kiln/tests/wrapper.rs` `env_dep_changes_invalidate_the_record`, `copy_of_a_loaded_library_in_another_search_directory_stops_the_hit`, `manifest_reading_macro_keys_on_the_manifest` | Fast |
+| 6b | The `roots` read fails when a root path changes. | `record::Verifier` | Not verified beyond the end-to-end tests in `kiln/tests/cargo_roundtrip.rs` | | |
 | 7 | A path under a root resolves back from its token form. | `Roots::tokenize_path`, `Roots::resolve` | Property-tested on UTF-8 paths | `kiln-action/src/proofs.rs` | Fast |
 | 8 | A record under its final name is complete, and its blobs are in the store first. | `ActionCache::publish`, `Store::commit` | Model-checked (`NoPartialRecord`, `RecordHasBlobs`), mutants `m-write-in-place`, `m-record-first`. Example test for blobs. | `verification/tla/Coordinator.tla`; `kiln-store/tests/store.rs` `crash_at_any_publish_step_exposes_no_partial_object` | Fast |
-| 9 | Delivery never writes torn bytes and never hard-links a store object. | `hit::place`, `Store::materialize` | Structural check (clone or temp file plus rename, no `hard_link`). Example test for in-place rewrites. | `verification/structure.sh`; `kiln-store/tests/store.rs` `rewriting_a_delivered_file_in_place_leaves_the_store_object_unchanged` | Fast |
+| 9 | Delivery never writes torn bytes and never hard-links a store object. | `hit::place`, `Store::materialize` | Structural check: `hit.rs` writes only to a temp name that it renames, and opens no output to truncate or append; only `Store::commit` makes a hard link. Example test for in-place rewrites. | `verification/structure.sh`; `kiln-store/tests/store.rs` `rewriting_a_delivered_file_in_place_leaves_the_store_object_unchanged` | Fast |
 | 10 | Single flight: at most one live wrapper compiles a key. A rerun needs a lost or failed compile. | `coord::resolve`, flight lock, step 3a | Model-checked (`OneOwner`, `NoDoubleExec`), mutants `m-no-flight-lock`, `m-no-recheck`. Trace-validated. | `Coordinator.tla`; `kiln/tests/coordinator.rs` | Fast |
 | 11 | A failure is never replayed to another process (`FailOnlyOwn`). | `wrapper.rs` | Model-checked, mutant `m-failure-record`. Trace-validated. | `Coordinator.tla`; `failure_of_the_owner_is_not_replayed_to_the_waiter` | Fast |
 | 12 | Orphan exclusion: two rustc processes never write one key at the same time. | `Owner::await_orphans`, live lock as rustc stdin | Model-checked (`OrphanExclusion`), mutants `m-no-orphan-wait`, `m-no-live-stdin`. Trace-validated. | `Coordinator.tla`; `compile_waits_for_the_orphan_of_a_killed_owner` | Fast |
@@ -41,8 +44,9 @@ The fault model is a SIGKILL of any process at any step. A power loss is not par
 | 15 | Sweep never removes the newest version of a group, a version that the newest versions need through dependencies, an unclassified version, or a version younger than the minimum age. | `plan::plan` | Property-tested against the inputs | `kiln-sweep/src/proofs.rs` | Fast |
 | 16 | Sweep never touches a profile or a unit whose Cargo lock is held. | `lock.rs`, `profile::delete_all` | Example tests | `kiln-sweep/tests/sweep.rs` `held_lock_skips_the_profile`, `a_busy_unit_lock_keeps_the_unit` | Fast |
 | 17 | `superseded()` returns exactly the grouped records that are not the newest of their group and that no live root references. | `retention::superseded` | Property-tested against the inputs | `kiln-action/src/proofs.rs` | Fast |
-| 18 | The parsers never panic. | `args::classify`, `args::proc_macro_call`, `DepInfo::parse`, `LinkReport::parse`, `decode_fingerprint` | Property-tested on random input | `kiln-rustc/src/proofs/parsers.rs`, `kiln-sweep/src/proofs.rs` | Fast |
-| 19 | The parsers read back what the producer writes. | dep-info (rustc escaping), env values, ld64 `dependency_info`, fingerprint hex | Property-tested against the format of the producer | same files | Fast |
+| 18 | The parsers never panic. | `args::classify`, `args::proc_macro_call`, `DepInfo::parse`, `LinkReport::parse`, `decode_fingerprint`, the fingerprint JSON in `scan` | Property-tested on random input | `kiln-rustc/src/proofs/parsers.rs`, `kiln-sweep/src/proofs.rs` | Fast |
+| 19 | The parsers read back what the producer writes. | dep-info (rustc escaping), env values, ld64 `dependency_info`, fingerprint hex and fingerprint JSON | Property-tested against the format of the producer | same files | Fast |
+| 20 | A dep-info template expands to the original text under the same roots, and to the text of another worktree under its roots. | `DepInfo::template`, `expand_template` | Property-tested | `kiln-rustc/src/proofs/parsers.rs` `dep_info_template_expands_back` | Fast |
 
 ## Known windows
 
@@ -57,7 +61,8 @@ TLC finds two properties that the code does not have. `verification/tla/check.sh
 - Property 2 assumes one parser rule: a flag always takes a value, or never does. The test states the equivalences that K1 has on purpose: sorted `--cfg`, and no `--out-dir`, `-L` or `--extern` flag.
 - Property 7 holds for UTF-8 paths. A token path is text, so another byte sequence resolves to a different path. APFS stores UTF-8 names only.
 - Property 19 for dep-info holds for paths without a backslash or a line break. Rustc does not escape a backslash. Such a path parses to another path, which publish fails to hash unless it exists.
-- Trace validation covers the runs of the coordinator tests. A log line follows its step, so lines of other processes can come between. The model allows this with a pending event per process.
+- Trace validation covers the runs of the coordinator tests. A log line follows its step, so lines of other processes can come between. The model allows this with a pending event per process. `docs/COORDINATOR.md`, "Trace log", lists the events.
+- A process whose log ends before `release` or `lookup hit` counts as killed, and the trace check allows one fault for it. A wrapper that stops because of a bug therefore looks like a kill of the test.
 - Kani works on this macOS host (Kani 0.68, CBMC 6.11, aarch64). A harness over UTF-8 text or a `Vec` did not finish in 10 minutes, so Kani covers the byte framing only. proptest covers the rest.
 
 ## How to run
@@ -71,7 +76,7 @@ TLC finds two properties that the code does not have. `verification/tla/check.sh
 | `verification/structure.sh`, `verification/guard.sh` | Structural checks and the commit rule | below 1 s |
 | `scripts/verify-full.sh` | 4 calls, 2 slots, 2 kills; 3-call liveness; the 16-process trace; 4096 cases | about 6 min |
 
-The verification steps add about 15 s to `scripts/check.sh`: 43 s before, 58 s after, with a warm build. The model check runs in parallel with clippy and the tests. The first Kani run builds the dependencies with the Kani compiler, which takes a few minutes once.
+The verification steps add 10 to 15 s to `scripts/check.sh`: 43 s before, 53 to 58 s after, with a warm build. The model check runs in parallel with clippy and the tests. A cold Kani run, with `target/kani` removed, takes 6 s.
 
 Tools: `tlc` from `~/.local/bin` (TLA+ tools 1.7.4) and `cargo kani`. The gate fails when one of them is missing. Install Kani with `cargo install --locked kani-verifier` and `cargo kani setup`.
 

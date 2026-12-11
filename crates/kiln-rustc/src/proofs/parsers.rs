@@ -2,11 +2,12 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
+use kiln_action::roots::{RootName, Roots};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
 use crate::args;
-use crate::depinfo::{DepInfo, escape_env, unescape_env};
+use crate::depinfo::{DepInfo, escape_env, expand_template, unescape_env};
 use crate::link_report::{INPUT, LinkReport, NOT_FOUND, OUTPUT, VERSION};
 
 /// The escaping of `escape_dep_filename` in `rustc_interface/src/passes.rs`.
@@ -25,6 +26,13 @@ fn rustc_escape_env(value: &str) -> String {
             c => c.to_string(),
         })
         .collect()
+}
+
+fn roots(target: &str) -> Roots {
+    Roots::new(
+        std::path::Path::new("/cwd"),
+        vec![(RootName::new("TARGET"), PathBuf::from(target))],
+    )
 }
 
 fn ld64_record(opcode: u8, text: &[u8]) -> Vec<u8> {
@@ -106,5 +114,36 @@ proptest! {
             }
             None => prop_assert!(!complete),
         }
+    }
+
+    /// The template of a dep-info file expands to the same text under the same roots and
+    /// environment, and to the text of the other worktree under its roots.
+    #[test]
+    fn dep_info_template_expands_back(
+        files in vec(("[ab]{0,1}", "[a-z/. ]{1,6}"), 1..4),
+        env in vec(("[A-Z]{1,3}", "[a-z\\\\\n=]{0,4}"), 0..3),
+    ) {
+        let path = |(under, rest): &(String, String), target: &str| {
+            if under.is_empty() { format!("src/{rest}") } else { format!("{target}/{rest}") }
+        };
+        let text = |target: &str| {
+            let deps: Vec<String> = files.iter().map(|f| rustc_escape_path(&path(f, target))).collect();
+            let mut t = format!("{target}/x.d: {}\n\n", deps.join(" "));
+            for (name, value) in &env {
+                let _ = writeln!(t, "# env-dep:{name}={}", rustc_escape_env(value));
+            }
+            t
+        };
+        let lookup = |name: &str| {
+            env.iter().rev().find(|(n, _)| n == name).map(|(_, v)| OsString::from(v))
+        };
+        let first = text("/w1/target");
+        let info = DepInfo::parse(first.as_bytes()).expect("rustc dep-info parses");
+        let template = info.template(&roots("/w1/target")).expect("no separator byte");
+        let same = expand_template(&template, &roots("/w1/target"), &lookup);
+        prop_assert_eq!(same.as_deref(), Some(first.as_bytes()));
+        let moved = expand_template(&template, &roots("/w2/target"), &lookup);
+        let second = text("/w2/target");
+        prop_assert_eq!(moved.as_deref(), Some(second.as_bytes()));
     }
 }

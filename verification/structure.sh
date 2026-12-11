@@ -19,5 +19,12 @@ if [ "$links" != "    pub fn commit(&self, staged: &Staged) -> Result<(), StoreE
   echo "FAIL kiln-store makes a hard link outside Store::commit"; failed=1
 fi
 
-[ $failed = 0 ] && echo "ok   structure: key core pure, delivery without hard links"
+# Delivery writes an output under a temp name and renames it, or clones a blob. A file
+# under its output name is never opened for writing bytes.
+if grep -n 'fs::write(' crates/kiln-action/src/hit.rs | grep -v 'fs::write(&tmp' ||
+  grep -nE 'File::create|\.truncate\(|\.append\(' crates/kiln-action/src/hit.rs; then
+  echo "FAIL hit.rs writes an output in place"; failed=1
+fi
+
+[ $failed = 0 ] && echo "ok   structure: key core pure, delivery by clone or rename, no hard links"
 exit $failed
