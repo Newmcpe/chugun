@@ -129,6 +129,28 @@ impl Store {
         }
     }
 
+    /// Returns the bytes of an object after checking them against the key.
+    ///
+    /// # Errors
+    /// Returns an error when the object is missing, unreadable, or has different content.
+    pub fn read(&self, key: &ContentKey) -> Result<Vec<u8>, StoreError> {
+        let path = self.object_path(key);
+        let bytes = fs::read(&path).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => StoreError::NotFound(*key),
+            _ => StoreError::io("read", &path, e),
+        })?;
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        let actual = ContentKey::from_sha256(hasher);
+        if actual != *key {
+            return Err(StoreError::Corrupt {
+                expected: *key,
+                actual,
+            });
+        }
+        Ok(bytes)
+    }
+
     /// Clones the object to `dest` and makes the clone writable.
     ///
     /// # Errors
