@@ -1,0 +1,204 @@
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::clone::clone_file;
+use crate::{ContentKey, StoreError};
+
+static ATTEMPT: AtomicU64 = AtomicU64::new(0);
+
+/// Verify-on-read policy. `Full` hashes every delivered clone, so each hit
+/// reads all restored bytes once; that cost is unmeasured on this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verify {
+    Full,
+    Off,
+}
+
+#[derive(Debug)]
+pub struct Store {
+    root: PathBuf,
+    verify: Verify,
+}
+
+/// A blob written to a private staging directory but not yet visible to readers.
+/// Dropping it leaves the staging directory in place, as a crash would.
+#[derive(Debug)]
+pub struct Staged {
+    key: ContentKey,
+    dir: PathBuf,
+    file: PathBuf,
+}
+
+impl Store {
+    /// # Errors
+    /// Returns an error when the store directories cannot be created.
+    pub fn open(root: impl Into<PathBuf>, verify: Verify) -> Result<Self, StoreError> {
+        let root = root.into();
+        for sub in ["objects", "staging"] {
+            let dir = root.join(sub);
+            fs::create_dir_all(&dir).map_err(|e| StoreError::io("create", dir, e))?;
+        }
+        Ok(Self { root, verify })
+    }
+
+    #[must_use]
+    pub fn object_path(&self, key: &ContentKey) -> PathBuf {
+        let hex = key.to_hex();
+        self.root.join("objects").join(&hex[..2]).join(&hex[2..])
+    }
+
+    #[must_use]
+    pub fn contains(&self, key: &ContentKey) -> bool {
+        self.object_path(key).is_file()
+    }
+
+    /// # Errors
+    /// Returns an error when the source cannot be read or the staging file cannot be written.
+    pub fn stage(&self, src: &Path) -> Result<Staged, StoreError> {
+        let mut input = File::open(src).map_err(|e| StoreError::io("open", src, e))?;
+        let dir = self.root.join("staging").join(attempt_name());
+        fs::create_dir(&dir).map_err(|e| StoreError::io("create", &dir, e))?;
+        let file = dir.join("blob");
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o444)
+            .open(&file)
+            .map_err(|e| StoreError::io("create", &file, e))?;
+        let mut hasher = blake3::Hasher::new();
+        let mut buf = vec![0; 1 << 16];
+        loop {
+            let n = input
+                .read(&mut buf)
+                .map_err(|e| StoreError::io("read", src, e))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            output
+                .write_all(&buf[..n])
+                .map_err(|e| StoreError::io("write", &file, e))?;
+        }
+        output
+            .sync_all()
+            .map_err(|e| StoreError::io("fsync", &file, e))?;
+        Ok(Staged {
+            key: ContentKey::from_hash(&hasher.finalize()),
+            dir,
+            file,
+        })
+    }
+
+    /// Stages, publishes, and cleans up. Concurrent calls with equal content leave one object.
+    ///
+    /// # Errors
+    /// Returns an error when any publish step fails.
+    pub fn publish(&self, src: &Path) -> Result<ContentKey, StoreError> {
+        let staged = self.stage(src)?;
+        let key = staged.key;
+        staged.sync()?;
+        self.commit(&staged)?;
+        staged.discard()?;
+        Ok(key)
+    }
+
+    /// Makes the staged blob visible. An existing object stays as it is.
+    ///
+    /// # Errors
+    /// Returns an error when the object directory or the link cannot be created.
+    pub fn commit(&self, staged: &Staged) -> Result<(), StoreError> {
+        let target = self.object_path(&staged.key);
+        let shard = target.parent().unwrap_or(&self.root);
+        fs::create_dir_all(shard).map_err(|e| StoreError::io("create", shard, e))?;
+        // rename would replace an existing object; a hard link fails instead, which keeps it immutable.
+        match fs::hard_link(&staged.file, &target) {
+            Ok(()) => sync_dir(shard),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(StoreError::io("link", &target, e)),
+        }
+    }
+
+    /// Clones the object to `dest` and makes the clone writable.
+    ///
+    /// # Errors
+    /// Returns an error when the object is missing, cloning fails or is unsupported,
+    /// or verification finds different content. A failed verification removes `dest`.
+    pub fn materialize(&self, key: &ContentKey, dest: &Path) -> Result<(), StoreError> {
+        let src = self.object_path(key);
+        match fs::remove_file(dest) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(StoreError::io("remove", dest, e)),
+        }
+        clone_file(&src, dest).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound if !src.exists() => StoreError::NotFound(*key),
+            io::ErrorKind::Unsupported => StoreError::CloneUnsupported,
+            _ => StoreError::io("clone", dest, e),
+        })?;
+        let mode = fs::metadata(dest)
+            .map_err(|e| StoreError::io("stat", dest, e))?
+            .permissions()
+            .mode();
+        fs::set_permissions(dest, Permissions::from_mode(mode | 0o200))
+            .map_err(|e| StoreError::io("chmod", dest, e))?;
+        if self.verify == Verify::Full {
+            let actual = hash_file(dest)?;
+            if actual != *key {
+                let _ = fs::remove_file(dest);
+                return Err(StoreError::Corrupt {
+                    expected: *key,
+                    actual,
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Staged {
+    #[must_use]
+    pub fn key(&self) -> ContentKey {
+        self.key
+    }
+
+    /// # Errors
+    /// Returns an error when the staging directory cannot be flushed.
+    pub fn sync(&self) -> Result<(), StoreError> {
+        sync_dir(&self.dir)
+    }
+
+    /// # Errors
+    /// Returns an error when the staging directory cannot be removed.
+    pub fn discard(self) -> Result<(), StoreError> {
+        fs::remove_dir_all(&self.dir).map_err(|e| StoreError::io("remove", &self.dir, e))
+    }
+}
+
+fn attempt_name() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "{}-{nanos}-{}",
+        process::id(),
+        ATTEMPT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+fn sync_dir(dir: &Path) -> Result<(), StoreError> {
+    File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| StoreError::io("fsync", dir, e))
+}
+
+fn hash_file(path: &Path) -> Result<ContentKey, StoreError> {
+    let mut file = File::open(path).map_err(|e| StoreError::io("open", path, e))?;
+    let mut hasher = blake3::Hasher::new();
+    io::copy(&mut file, &mut hasher).map_err(|e| StoreError::io("read", path, e))?;
+    Ok(ContentKey::from_hash(&hasher.finalize()))
+}
