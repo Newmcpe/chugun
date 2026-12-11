@@ -99,6 +99,8 @@ const SAFE_Z: &[&str] = &[
     "threads",
     "checksum-hash-algorithm",
     "embed-metadata",
+    "share-generics",
+    "cache-proc-macros",
 ];
 
 /// Classifies one rustc command line. `Err` holds the passthrough reason.
@@ -332,5 +334,43 @@ impl Unit {
                 (*e, name)
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn argv(parts: &[&str]) -> Vec<OsString> {
+        parts.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn configured_codegen_flags_of_a_library_are_known() {
+        let args = argv(&[
+            "--crate-name=a",
+            "--crate-type=lib",
+            "--emit=dep-info,metadata,link",
+            "--out-dir=out",
+            "-Zshare-generics=y",
+            "-Zcache-proc-macros",
+            "-Zthreads=4",
+            "src/lib.rs",
+        ]);
+        assert!(classify(&args).is_ok());
+    }
+
+    #[test]
+    fn an_unlisted_unstable_flag_is_refused() {
+        let args = argv(&[
+            "--crate-name=a",
+            "--crate-type=lib",
+            "--emit=dep-info,link",
+            "--out-dir=out",
+            "-Zshare-generics=y",
+            "-Zsanitizer=address",
+            "src/lib.rs",
+        ]);
+        assert!(matches!(classify(&args), Err(Unsupported::ZFlag(n)) if n == "sanitizer"));
     }
 }
