@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::delete::{purge_trash, remove_version};
+use crate::delete::{purge_trash, remove_empty_trash, remove_version};
 use crate::lock::{ProfileLock, UnitLock, lock_profile, lock_unit};
 use crate::measure::{Size, measure};
 use crate::plan::{Verdict, plan};
@@ -187,7 +187,7 @@ fn delete_all(
         remove_version(profile, &versions[i])?;
         report.deleted.add(size);
     }
-    Ok(())
+    remove_empty_trash(profile)
 }
 
 pub(crate) fn total_reclaim(reports: &[TargetReport]) -> Bucket {

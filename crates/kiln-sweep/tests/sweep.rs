@@ -170,13 +170,7 @@ fn superseded_versions_go_and_kept_units_stay_fresh() {
     for (unit, dirs) in unit_dirs(&profile) {
         assert_eq!(dirs.len(), 1, "{unit} still has several versions");
     }
-    assert!(
-        !profile.join(".kiln-trash").exists()
-            || fs::read_dir(profile.join(".kiln-trash"))
-                .unwrap()
-                .next()
-                .is_none()
-    );
+    assert!(!profile.join(".kiln-trash").exists());
     assert_fresh(root, &["build"]);
     assert_fresh(root, &["test", "--no-run"]);
 }

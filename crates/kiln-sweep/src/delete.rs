@@ -21,3 +21,17 @@ pub(crate) fn purge_trash(profile: &Path) -> io::Result<()> {
         _ => Ok(()),
     }
 }
+
+pub(crate) fn remove_empty_trash(profile: &Path) -> io::Result<()> {
+    match fs::remove_dir(profile.join(TRASH)) {
+        Err(e)
+            if !matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            Err(e)
+        }
+        _ => Ok(()),
+    }
+}
