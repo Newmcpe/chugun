@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Structural checks: properties that follow from what a file does not contain.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+failed=0
+
+# The key core reads no file, no environment variable and no clock.
+if grep -nE 'std::(fs|env|io|process|time|net)|\bFile\b|Command|current_dir|env::var' \
+  crates/kiln-rustc/src/key.rs; then
+  echo "FAIL key.rs is not pure: it names an input source"; failed=1
+fi
+
+# Delivery clones or writes. Only the store commit links, and only into objects/.
+if grep -n 'hard_link' crates/kiln-action/src/hit.rs; then
+  echo "FAIL hit.rs makes a hard link"; failed=1
+fi
+links=$(awk '/fn /{f=$0} /hard_link/{print f}' crates/kiln-store/src/store.rs)
+if [ "$links" != "    pub fn commit(&self, staged: &Staged) -> Result<(), StoreError> {" ]; then
+  echo "FAIL kiln-store makes a hard link outside Store::commit"; failed=1
+fi
+
+[ $failed = 0 ] && echo "ok   structure: key core pure, delivery without hard links"
+exit $failed

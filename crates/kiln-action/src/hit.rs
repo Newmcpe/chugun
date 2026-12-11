@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fs::{self, File, Permissions};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -158,11 +159,24 @@ fn place(l: &Lookup<'_>, output: &Output) -> Result<()> {
             let template = l.services.store.read(&output.blob.0)?;
             let text = (l.finish_template)(&template)
                 .ok_or_else(|| Error::new("template does not expand"))?;
-            let _ = fs::remove_file(&dest);
-            fs::write(&dest, text).context(dest.display())?;
+            replace_file(&dest, &text)?;
         }
     }
     touch(&dest)
+}
+
+/// A process killed during the write leaves a temp file, never a short file under the
+/// output name. The rename also breaks a hard link that Cargo made to the old file.
+fn replace_file(dest: &Path, bytes: &[u8]) -> Result<()> {
+    let mut name = OsString::from(".");
+    name.push(dest.file_name().unwrap_or_default());
+    name.push(format!(".kiln{}", std::process::id()));
+    let tmp = dest.with_file_name(name);
+    let written = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, dest));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written.context(dest.display())
 }
 
 /// True when `dest` is a plain file with the content and the execute bits of the output.
