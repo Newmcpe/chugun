@@ -20,11 +20,13 @@ use kiln_action::record::{
 };
 use kiln_action::roots::{RootName, absolute};
 use kiln_action::run::Run;
-use kiln_action::snapshot::{Nanos, Snapshot};
+use kiln_action::snapshot::{Answer, Nanos, Refusal, Snapshot, reread};
 
 pub struct Miss<'a> {
     pub allowlist: &'a Allowlist,
     pub snapshot: &'a Snapshot,
+    /// Inputs that the key covers, with the digest that the key used.
+    pub declared: &'a [(PathBuf, Digest)],
     pub run: &'a Run,
     pub run_start: Nanos,
 }
@@ -41,9 +43,14 @@ pub enum Unpublished {
     DepInfoUnreadable,
     ChecksumAlgorithm(String),
     ChecksumMismatch(PathBuf),
-    FileChanged(PathBuf),
+    /// An input moved while rustc ran.
+    Raced(PathBuf),
+    FileRefused(PathBuf, Refusal),
     FileUnreadable(PathBuf),
-    MacroNotAllowlisted { dylib: PathBuf, why: String },
+    MacroNotAllowlisted {
+        dylib: PathBuf,
+        why: String,
+    },
     ExternNotListed(PathBuf),
     OutputMissing(String),
     TokenSeparator,
@@ -60,7 +67,8 @@ impl fmt::Display for Unpublished {
             Self::ChecksumMismatch(p) => {
                 write!(f, "rustc checksum differs from ours for {}", p.display())
             }
-            Self::FileChanged(p) => write!(f, "{} changed during the run", p.display()),
+            Self::Raced(p) => write!(f, "{} changed during the run", p.display()),
+            Self::FileRefused(p, why) => write!(f, "{} cannot be read: {why}", p.display()),
             Self::FileUnreadable(p) => write!(f, "{} cannot be hashed", p.display()),
             Self::MacroNotAllowlisted { dylib, why } => write!(
                 f,
@@ -91,6 +99,16 @@ impl Unpublished {
                     why: why.clone(),
                 })
             }
+            _ => None,
+        }
+    }
+
+    /// The counter key for a refusal that is neither a policy decision nor a store fault.
+    #[must_use]
+    pub fn reason_key(&self) -> Option<String> {
+        match self {
+            Self::Raced(_) => Some("raced".to_owned()),
+            Self::FileRefused(_, why) => Some(format!("refused:{}", why.name())),
             _ => None,
         }
     }
@@ -140,6 +158,7 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     let (Some(stdout), Some(stderr)) = (m.run.stdout.as_deref(), m.run.stderr.as_deref()) else {
         return Err(Unpublished::IncompleteCapture.into());
     };
+    settle(m)?;
     let dep_path = s.out_dir.join(dep_info_name(s));
     let dep_info = fs::read(&dep_path)
         .ok()
@@ -196,6 +215,23 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     })
 }
 
+/// Reads every declared input again. A digest that moved means the run saw another input
+/// than the key names, so nothing is published and nothing is retried.
+fn settle(m: &Miss<'_>) -> Gate<()> {
+    for (path, before) in m.declared {
+        match reread(path) {
+            Answer::Have(now) if now == *before => {}
+            Answer::Have(_) | Answer::Absent => {
+                return Err(Unpublished::Raced(path.clone()).into());
+            }
+            Answer::Refused(why) => {
+                return Err(Unpublished::FileRefused(path.clone(), why).into());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn blob_of(s: &Session<'_>, text: &[u8]) -> Result<Option<BlobKey>> {
     if text.is_empty() {
         return Ok(None);
@@ -219,13 +255,13 @@ fn file_reads(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<Vec<Read>> 
     for file in info.files() {
         let path = absolute(s.cwd, file);
         if !m.snapshot.unchanged(&path, m.run_start) {
-            return Err(Unpublished::FileChanged(path).into());
+            return Err(Unpublished::Raced(path).into());
         }
-        let digest = s
-            .services
-            .digests
-            .file_digest(&path)
-            .map_err(|_| Unpublished::FileUnreadable(path.clone()))?;
+        let digest = match s.services.digests.answer(&path) {
+            Answer::Have(d) => d,
+            Answer::Absent => return Err(Unpublished::Raced(path).into()),
+            Answer::Refused(why) => return Err(Unpublished::FileRefused(path, why).into()),
+        };
         reads.push(Read::File {
             path: s.roots.tokenize_path(file),
             digest,

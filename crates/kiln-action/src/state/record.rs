@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::digest::{ActionKind, Digest, EnvDigest, EnvHasher, EnvName, K1, K2, KeyHasher};
 use crate::error::{Context, Error, Result};
 use crate::roots::{RootName, Roots, TokenPath};
-use crate::snapshot::DigestCache;
+use crate::snapshot::{Answer, DigestCache};
 
 pub const FORMAT_VERSION: u32 = 1;
 const MAX_RECORD_BYTES: u64 = 1 << 20;
@@ -214,13 +214,15 @@ impl Verifier<'_> {
             Read::File { path, digest } => self
                 .roots
                 .resolve(path)
-                .and_then(|p| self.cache.file_digest(&p).ok())
-                .is_some_and(|d| d == *digest),
-            Read::Absent { path } => self.roots.resolve(path).is_some_and(|p| {
-                matches!(fs::symlink_metadata(p), Err(e) if e.kind() == io::ErrorKind::NotFound)
-            }),
+                .is_some_and(|p| self.cache.answer(&p) == Answer::Have(*digest)),
+            Read::Absent { path } => self
+                .roots
+                .resolve(path)
+                .is_some_and(|p| self.cache.answer(&p) == Answer::Absent),
             Read::Env { name, digest } => {
-                self.env_hasher.digest(name, std::env::var_os(&name.0).as_deref()) == *digest
+                self.env_hasher
+                    .digest(name, std::env::var_os(&name.0).as_deref())
+                    == *digest
             }
             Read::Roots { names, digest } => self.roots.digest_of(names) == *digest,
             Read::Derived { spec, digest } => (self.derived)(spec).is_some_and(|d| d == *digest),

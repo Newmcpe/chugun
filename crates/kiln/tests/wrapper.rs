@@ -549,3 +549,75 @@ fn absolute_source_paths_stay_literal_when_the_working_directory_is_remapped() {
     lab.write("w1/data.bin", "two");
     assert_ne!(in_dir("w1").run().event, "hit");
 }
+
+fn shim(lab: &Lab) -> std::path::PathBuf {
+    let path = lab.home().join("rustc-shim");
+    fs::write(
+        &path,
+        "#!/bin/sh\n\"$KILN_TEST_REAL_RUSTC\" \"$@\"\nrc=$?\n\
+         case \"$*\" in *--crate-name*) eval \"$KILN_TEST_AFTER\";; esac\nexit $rc\n",
+    )
+    .unwrap();
+    fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    path
+}
+
+fn after_run<'a>(lab: &'a Lab, shim: &Path, command: &str) -> lab::Unit<'a> {
+    let real = rustc(STABLE).unwrap();
+    lab.unit("w")
+        .rustc(shim)
+        .env("KILN_TEST_REAL_RUSTC", real.to_str().unwrap())
+        .env("KILN_TEST_AFTER", command)
+}
+
+#[test]
+fn input_that_moves_during_the_run_is_raced_and_never_published() {
+    let lab = stable_lab();
+    lab.write("w/src/lib.rs", "pub fn f() -> u32 { 1 }\n");
+    let shim = shim(&lab);
+    let source = lab.work().join("w/src/lib.rs");
+    let append = format!("echo '// moved' >> {}", source.display());
+    let ran = after_run(&lab, &shim, &append).run();
+    assert!(ran.ok, "{}", ran.stderr);
+    assert_eq!(ran.event, "miss-unpublished");
+    assert!(ran.detail.contains("reason=raced"), "{}", ran.detail);
+    assert!(lab.out("w").join("libw-w.rlib").is_file());
+    assert!(!lab.store().join("actions").exists() || walk(&lab.store().join("actions")).is_empty());
+    let counters = fs::read_to_string(lab.store().join("stats/fallbacks")).unwrap();
+    assert_eq!(counters, "raced\n");
+}
+
+#[test]
+fn unreadable_input_after_the_run_is_refused_not_absent() {
+    let lab = stable_lab();
+    lab.write("w/src/lib.rs", "pub fn f() -> u32 { 1 }\n");
+    let shim = shim(&lab);
+    let source = lab.work().join("w/src/lib.rs");
+    let ran = after_run(&lab, &shim, &format!("chmod 000 {}", source.display())).run();
+    fs::set_permissions(&source, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    assert!(ran.ok, "{}", ran.stderr);
+    assert_eq!(ran.event, "miss-unpublished");
+    assert!(
+        ran.detail.contains("reason=refused:io-permission-denied"),
+        "{}",
+        ran.detail
+    );
+    assert!(!lab.store().join("actions").exists() || walk(&lab.store().join("actions")).is_empty());
+}
+
+#[test]
+fn unreadable_path_in_a_record_is_a_miss_at_lookup() {
+    let lab = stable_lab();
+    module_fixture(&lab);
+    let hidden = lab.work().join("lib/src/a");
+    fs::create_dir_all(&hidden).unwrap();
+    assert_eq!(lab.unit("lib").run().event, "miss-published");
+    assert_eq!(lab.unit("lib").run().event, "hit");
+    let set = |mode| {
+        fs::set_permissions(&hidden, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    };
+    set(0o000);
+    let blocked = lab.unit("lib").run();
+    set(0o755);
+    assert_ne!(blocked.event, "hit");
+}

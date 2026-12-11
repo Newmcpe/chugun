@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -7,6 +8,90 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::digest::{Digest, hash_file};
+use crate::error::{Error, Result};
+
+/// Why a file cannot be answered for. The file may exist, so this never means absence.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Refusal {
+    NotAFile,
+    DanglingLink,
+    Io(io::ErrorKind),
+}
+
+impl Refusal {
+    /// Stable name for counters.
+    #[must_use]
+    pub fn name(self) -> String {
+        match self {
+            Self::NotAFile => "not-a-file".to_owned(),
+            Self::DanglingLink => "dangling-link".to_owned(),
+            Self::Io(kind) => format!("io-{kind}").replace(' ', "-"),
+        }
+    }
+}
+
+/// The answer to "what does this file hold". An unreadable file is `Refused`, never `Absent`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Answer {
+    Have(Digest),
+    Absent,
+    Refused(Refusal),
+}
+
+impl Answer {
+    fn of_error(e: &io::Error, path: &Path) -> Self {
+        if e.kind() != io::ErrorKind::NotFound {
+            return Self::Refused(Refusal::Io(e.kind()));
+        }
+        match fs::symlink_metadata(path) {
+            Err(l) if l.kind() == io::ErrorKind::NotFound => Self::Absent,
+            Err(l) => Self::Refused(Refusal::Io(l.kind())),
+            Ok(_) => Self::Refused(Refusal::DanglingLink),
+        }
+    }
+
+    /// The digest, or an error that names the file and the reason.
+    ///
+    /// # Errors
+    /// Returns an error when the answer is not `Have`.
+    pub fn have(self, path: &Path) -> Result<Digest> {
+        match self {
+            Self::Have(d) => Ok(d),
+            Self::Absent => Err(Error::new(format!("{} is absent", path.display()))),
+            Self::Refused(r) => Err(Error::new(format!(
+                "{} is refused: {}",
+                path.display(),
+                r.name()
+            ))),
+        }
+    }
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.name())
+    }
+}
+
+/// Reads the file now. It never uses a cached digest.
+#[must_use]
+pub fn reread(path: &Path) -> Answer {
+    match check_plain_file(path) {
+        Some(answer) => answer,
+        None => match hash_file(path) {
+            Ok(d) => Answer::Have(d),
+            Err(e) => Answer::of_error(&e, path),
+        },
+    }
+}
+
+fn check_plain_file(path: &Path) -> Option<Answer> {
+    match fs::metadata(path) {
+        Err(e) => Some(Answer::of_error(&e, path)),
+        Ok(m) if !m.is_file() => Some(Answer::Refused(Refusal::NotAFile)),
+        Ok(_) => None,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Fingerprint {
@@ -104,9 +189,18 @@ impl DigestCache {
         Self { dir }
     }
 
-    /// # Errors
-    /// Returns an error when the file cannot be read.
-    pub fn file_digest(&self, path: &Path) -> io::Result<Digest> {
+    #[must_use]
+    pub fn answer(&self, path: &Path) -> Answer {
+        if let Some(answer) = check_plain_file(path) {
+            return answer;
+        }
+        match self.digest(path) {
+            Ok(d) => Answer::Have(d),
+            Err(e) => Answer::of_error(&e, path),
+        }
+    }
+
+    fn digest(&self, path: &Path) -> io::Result<Digest> {
         let before = Fingerprint::of(path)?;
         let entry = self
             .dir

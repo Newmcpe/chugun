@@ -112,7 +112,7 @@ impl Toolchain {
                     .unwrap_or(&file)
                     .as_os_str(),
             );
-            h.digest("digest", &cache.file_digest(&file).context(file.display())?);
+            h.digest("digest", &cache.answer(&file).have(&file)?);
         }
         Ok(h.finish())
     }

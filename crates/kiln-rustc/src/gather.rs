@@ -15,7 +15,7 @@ use crate::path_mode::PathMode;
 use crate::session;
 use crate::toolchain::{Channel, Toolchain};
 use kiln_action::digest::{Digest, EnvHasher, EnvName, hash_file};
-use kiln_action::error::{Context, Error, Result};
+use kiln_action::error::{Context, Result};
 use kiln_action::roots::{RootName, Roots, absolute};
 use kiln_action::snapshot::DigestCache;
 
@@ -61,14 +61,15 @@ pub struct Gather<'a> {
 
 pub struct Gathered {
     pub input: KeyInput,
-    pub known_files: Vec<PathBuf>,
+    pub known_files: Vec<(PathBuf, Digest)>,
 }
 
 /// # Errors
 /// Returns an error when an input file cannot be read.
 pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
     let root_path = absolute(g.cwd, &g.unit.input);
-    let mut known_files = vec![root_path.clone()];
+    let root_source = hash_file(&root_path).context("root source")?;
+    let mut known_files = vec![(root_path, root_source)];
     let externs = externs(g, &mut known_files)?;
     let proof = match g.toolchain.channel {
         Channel::Stable => ClosureProof::Argv,
@@ -107,7 +108,7 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
         link_dirs: link_dirs(g),
         search_files,
         env: environment(g),
-        root_source: hash_file(&root_path).context("root source")?,
+        root_source,
         loader_override: loader_override(),
         dylibs: dylibs.into_iter().collect(),
     };
@@ -151,7 +152,7 @@ fn target_spec(g: &Gather<'_>) -> Result<TargetSpec> {
     })
 }
 
-fn externs(g: &Gather<'_>, known: &mut Vec<PathBuf>) -> Result<Vec<ExternInput>> {
+fn externs(g: &Gather<'_>, known: &mut Vec<(PathBuf, Digest)>) -> Result<Vec<ExternInput>> {
     g.unit
         .externs
         .iter()
@@ -159,8 +160,8 @@ fn externs(g: &Gather<'_>, known: &mut Vec<PathBuf>) -> Result<Vec<ExternInput>>
             let digest = match &e.path {
                 Some(path) => {
                     let path = absolute(g.cwd, path);
-                    let d = g.cache.file_digest(&path).context(path.display())?;
-                    known.push(path);
+                    let d = g.cache.answer(&path).have(&path)?;
+                    known.push((path, d));
                     Some(d)
                 }
                 None => None,
@@ -182,7 +183,7 @@ fn externs(g: &Gather<'_>, known: &mut Vec<PathBuf>) -> Result<Vec<ExternInput>>
 fn search_files(
     g: &Gather<'_>,
     proof: &ClosureProof,
-    known: &mut Vec<PathBuf>,
+    known: &mut Vec<(PathBuf, Digest)>,
 ) -> Result<(Vec<SearchFile>, BTreeSet<PathBuf>)> {
     let mut found = Vec::new();
     let mut dylibs = BTreeSet::new();
@@ -213,15 +214,12 @@ fn search_files(
             if is_dylib(&file) {
                 dylibs.insert(file.clone());
             }
-            let digest: Digest = g
-                .cache
-                .file_digest(&file)
-                .map_err(|e| Error::new(format!("{}: {e}", file.display())))?;
+            let digest: Digest = g.cache.answer(&file).have(&file)?;
             found.push(SearchFile {
                 name: file.file_name().unwrap_or_default().to_owned(),
                 digest,
             });
-            known.push(file);
+            known.push((file, digest));
         }
     }
     Ok((found, dylibs))

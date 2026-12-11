@@ -8,7 +8,7 @@ use kiln_action::error::{AtStage, Context, Error, Result, Stage};
 use kiln_action::failopen::{Outcome, Status, drive};
 use kiln_action::fallback::Fallback;
 use kiln_action::hit::{self, Lookup, Probe};
-use kiln_action::log::Event;
+use kiln_action::log::{Event, Log};
 use kiln_action::record::SpecId;
 use kiln_action::roots::{RootName, Roots, absolute};
 use kiln_action::run;
@@ -122,7 +122,7 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
 struct Prepared<'a> {
     k1: kiln_action::digest::K1,
     allowlist: &'a Allowlist,
-    known_files: Vec<PathBuf>,
+    known_files: Vec<(PathBuf, kiln_action::digest::Digest)>,
 }
 
 /// Flags that the wrapper adds to a compile. They sit before the caller flags.
@@ -205,7 +205,7 @@ fn run_and_publish(
     p: &Prepared<'_>,
 ) -> Result<Outcome> {
     let mut snapshot = Snapshot::default();
-    for file in &p.known_files {
+    for (file, _) in &p.known_files {
         snapshot.record(file);
     }
     let mut run_args = injected_args(s);
@@ -228,6 +228,7 @@ fn run_and_publish(
     let miss = Miss {
         allowlist: p.allowlist,
         snapshot: &snapshot,
+        declared: &p.known_files,
         run: &run,
         run_start,
     };
@@ -238,17 +239,7 @@ fn run_and_publish(
             Outcome::Done(status)
         }
         Ok(Ok(Published::Skipped(why))) => {
-            match why.policy().map(Fallback::from) {
-                Some(reason) => {
-                    log.event(
-                        Event::MissUnpublished,
-                        &label,
-                        &format_args!("reason={} {reason}", reason.key()),
-                    );
-                    log.count(&reason.key());
-                }
-                None => log.event(Event::MissUnpublished, &label, &why),
-            }
+            log_unpublished(&log, &label, &why);
             Outcome::Done(status)
         }
         Ok(Err(e)) => Outcome::DoneWithError(status, e.at(Stage::Publish)),
@@ -263,4 +254,22 @@ fn has_binary_dep_depinfo(unit: &args::Unit) -> bool {
     unit.opts.iter().any(|o| {
         o.flag == "-Z" && o.value.as_deref().and_then(OsStr::to_str) == Some("binary-dep-depinfo")
     })
+}
+
+fn log_unpublished(log: &Log, label: &str, why: &publish::Unpublished) {
+    let key = why
+        .policy()
+        .map(|p| Fallback::from(p).key())
+        .or_else(|| why.reason_key());
+    match &key {
+        Some(key) => {
+            log.event(
+                Event::MissUnpublished,
+                label,
+                &format_args!("reason={key} {why}"),
+            );
+            log.count(key);
+        }
+        None => log.event(Event::MissUnpublished, label, why),
+    }
 }
