@@ -1,6 +1,7 @@
 mod lab;
 
 use std::fs;
+use std::path::Path;
 
 use lab::{Lab, NIGHTLY, STABLE, rustc};
 
@@ -376,4 +377,99 @@ fn proc_macro_closure_needs_an_allowlist_entry_on_nightly() {
             "macro change must miss, flag {flag}"
         );
     }
+}
+
+fn registry_chain(lab: &Lab) {
+    let pm = lab.registry_package("pm", "1.0.0");
+    fs::create_dir_all(pm.join("src")).unwrap();
+    fs::write(pm.join("src/lib.rs"), macro_source(42)).unwrap();
+    lab.write("re/src/lib.rs", "pub use pm::forty_two;\n");
+    lab.write("app/src/lib.rs", "pub fn f() -> u32 { re::forty_two!() }\n");
+    lab.unit("pm")
+        .proc_macro()
+        .source(&pm.join("src/lib.rs"))
+        .build_plain();
+    lab.unit("re").externs("pm", "pm", "dylib").run();
+}
+
+fn write_registry_allowlist(lab: &Lab, class: &str) -> String {
+    let path = lab.home().join("allow.toml");
+    let reader = if class == "manifest" {
+        "reader = \"document-features@0.2.12/1\"\n"
+    } else {
+        ""
+    };
+    fs::write(
+        &path,
+        format!("[[macro]]\nname = \"pm\"\nversion = \"1.0.0\"\nclass = \"{class}\"\n{reader}"),
+    )
+    .unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+#[test]
+fn registry_macros_come_only_from_the_global_allowlist() {
+    let Some(nightly) = rustc(NIGHTLY) else {
+        return;
+    };
+    let lab = Lab::new(nightly);
+    registry_chain(&lab);
+    lab.write("kiln.toml", "[[workspace-macro]]\nname = \"pm\"\n");
+    let denied = app_unit(&lab).run();
+    assert_eq!(denied.event, "passthrough");
+    assert!(
+        denied.detail.contains("not on the allowlist"),
+        "{}",
+        denied.detail
+    );
+
+    let listed = write_registry_allowlist(&lab, "safe");
+    let app = || app_unit(&lab).env("KILN_ALLOWLIST", &listed);
+    let first = app().run();
+    assert_eq!(first.event, "miss-published", "{}", first.detail);
+    assert_eq!(app().run().event, "hit");
+}
+
+#[test]
+fn manifest_reading_macro_keys_on_the_manifest() {
+    let Some(nightly) = rustc(NIGHTLY) else {
+        return;
+    };
+    let lab = Lab::new(nightly);
+    registry_chain(&lab);
+    let listed = write_registry_allowlist(&lab, "manifest");
+    let manifest_dir = lab.work().join("app");
+    lab.write("app/Cargo.toml", "[package]\nname = \"app\"\n");
+    let app = || {
+        app_unit(&lab)
+            .env("KILN_ALLOWLIST", &listed)
+            .env("CARGO_MANIFEST_DIR", manifest_dir.to_str().unwrap())
+    };
+    assert_eq!(app().run().event, "miss-published");
+    assert_eq!(app().run().event, "hit");
+
+    lab.write(
+        "app/Cargo.toml",
+        "[package]\nname = \"app\"\n[features]\nx = []\n",
+    );
+    assert_eq!(app().run().event, "miss-published");
+    lab.write("app/Cargo.toml", "[package]\nname = \"app\"\n");
+    assert_eq!(app().run().event, "hit");
+}
+
+#[test]
+fn registry_unit_shares_across_target_directories() {
+    let lab = stable_lab();
+    let pkg = lab.registry_package("dep", "1.0.0");
+    fs::create_dir_all(pkg.join("src")).unwrap();
+    fs::write(pkg.join("src/lib.rs"), "pub fn f() -> u32 { 1 }\n").unwrap();
+    let unit = |out: &str| {
+        lab.unit("dep")
+            .cwd(&pkg)
+            .source(Path::new("src/lib.rs"))
+            .out(&lab.work().join(out))
+    };
+    assert_eq!(unit("tree-a/out").run().event, "miss-published");
+    assert_eq!(unit("tree-b/out").run().event, "hit");
+    assert!(lab.work().join("tree-b/out/libdep-dep.rlib").is_file());
 }

@@ -9,7 +9,6 @@ use crate::depinfo::{ChecksumFault, DepInfo};
 use crate::key::{self, Closure};
 use crate::manifest;
 use crate::session::{self, Session};
-use crate::toolchain::Channel;
 use kiln_action::digest::{ActionKind, Digest, EnvName, K1, hash_file};
 use kiln_action::error::{Context, Error, Result};
 use kiln_action::record::{
@@ -221,7 +220,7 @@ fn check_closure(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<()> {
     let listed: BTreeSet<PathBuf> = info.files().iter().map(|f| absolute(s.cwd, f)).collect();
     for dylib in listed
         .iter()
-        .filter(|p| key::gather::is_dylib(p) && !p.starts_with(&s.toolchain.sysroot))
+        .filter(|p| crate::gather::is_dylib(p) && !p.starts_with(&s.toolchain.sysroot))
     {
         if !m.closure.macro_dylibs.contains(dylib) {
             return Err(Unpublished::MacroOutsideClosure(dylib.clone()).into());
@@ -328,9 +327,7 @@ fn store_outputs(s: &Session<'_>) -> Gate<Stored> {
 
 /// An rlib carries the metadata that dependents read unless rustc keeps it in a separate file.
 fn rlib_exposure(s: &Session<'_>) -> Exposure {
-    let separate =
-        s.unit.emit.contains(&Emit::Metadata) && s.toolchain.channel == Channel::Unstable;
-    if separate {
+    if s.unit.keeps_metadata_separate() {
         Exposure::Implementation
     } else {
         Exposure::Interface

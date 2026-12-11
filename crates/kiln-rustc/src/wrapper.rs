@@ -18,7 +18,7 @@ use kiln_action::snapshot::{Nanos, Snapshot};
 use crate::allowlist::Allowlist;
 use crate::args;
 use crate::depinfo::expand_template;
-use crate::key::gather::{self, Gather};
+use crate::gather::{self, Gather};
 use crate::key::{self, Closure, DepInfoFlag};
 use crate::manifest;
 use crate::policy::RustcPolicy;

@@ -41,7 +41,7 @@ A path is `$TOKEN/relative`, or an absolute path that is outside every root. For
 
 Each output has `role` (`rlib`, `rmeta` or `dep-info`), `exposure`, `form`, `name`, `blob` (a store key, `sha256:<hex>`) and `size`.
 
-- `exposure` tells what dependents read. `interface` means that a dependent reads the output as its input and keys on its digest. `implementation` and `auxiliary` outputs do not enter dependent keys. For rustc, `rmeta` is `interface`. An `rlib` is `implementation` when rustc keeps metadata in a separate file (nightly with `-Zembed-metadata=no`), and `interface` otherwise. The dep-info file is `auxiliary`.
+- `exposure` tells what dependents read. `interface` means that a dependent reads the output as its input and keys on its digest. `implementation` and `auxiliary` outputs do not enter dependent keys. For rustc, `rmeta` is `interface`. An `rlib` is `implementation` when rustc keeps metadata in a separate file (the argument vector has `-Z embed-metadata=no`), and `interface` otherwise. The dep-info file is `auxiliary`.
 - `form` is `file` or `template`. A `template` blob is text with root tokens. The tool finishes it on a hit. The dep-info template has the value of each `# env-dep:` line removed.
 
 A failed run is never stored, so a record has no exit status.

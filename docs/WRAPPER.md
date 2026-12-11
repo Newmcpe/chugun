@@ -17,7 +17,7 @@ cargo build
 - `KILN_ALLOWLIST=<file>` replaces the global proc-macro allowlist.
 - Cargo can run the wrapper with `CARGO_INCREMENTAL=0` or without it. A unit with `-C incremental` is never cached.
 
-The log has one line per wrapper decision: `<ms> pid=<pid> <event> crate=<name> <detail>`.
+The log has one line per wrapper decision: `<ms> pid=<pid> <event> label=<name> <detail>`.
 
 | Event | Meaning |
 |---|---|
@@ -36,6 +36,7 @@ The wrapper caches a rustc call only when all of these hold.
 - The crate type is `lib` or `rlib`.
 - `--emit` lists only `link`, `metadata` and `dep-info`, and includes `dep-info`.
 - Every flag is known. `-C incremental`, `-C lto`, `-C target-cpu=native`, profile flags and `-l static` pass through.
+- A `-L` kind other than `dependency`, `crate` and `native` (including a bare `-L dir`) runs plain rustc. So does `--sysroot`.
 - Only these `-Z` flags are known: `unstable-options`, `macro-backtrace`, `binary-dep-depinfo`, `threads`, `checksum-hash-algorithm`, `embed-metadata`.
 - The environment holds no `DYLD_*` variable except `DYLD_FALLBACK_LIBRARY_PATH`, and no `LD_PRELOAD`.
 - The target is a built-in triple, or a JSON file that kiln can read.
@@ -64,7 +65,7 @@ Phase 1 is `K1`, a digest of the declared inputs:
 - the `rustc -vV` text, the digest of the rustc driver, and the digests of the standard library files for host and target;
 - the target-spec file digest;
 - the full normalized argument list, without `--out-dir`, with `--cfg` and `--check-cfg` sorted;
-- the digest of each `--extern` file, and the digests of all `.rmeta`, `.rlib` (when no `.rmeta` exists) and dynamic library files in every `-L dependency` directory;
+- the digest of each `--extern` file, and the digests of all `.rmeta`, `.rlib` (when no `.rmeta` exists) and dynamic library files in every `-L dependency` and `-L crate` directory, and of all `.a` files in every `-L native` directory;
 - keyed digests of the environment variables that rustc reads on its own, and of all `CARGO_*` variables except a deny list;
 - the digest of the crate root file;
 - the working directory and the Cargo home directory.
@@ -109,6 +110,6 @@ name = "my_macros"
 
 A project `kiln.toml` cannot allow a registry macro.
 
-A macro of class `manifest` reads `Cargo.toml`. The record then holds a `manifest` read. The wrapper uses the projection spec of the allowlist entry, or the digest of `Cargo.toml` and `Cargo.toml.orig` when the spec does not apply.
+A macro of class `manifest` reads `Cargo.toml`. The record then holds a `derived` read. The wrapper uses the projection spec of the allowlist entry, or the digest of `Cargo.toml` and `Cargo.toml.orig` when the spec does not apply.
 
-`-Zbinary-dep-depinfo` makes rustc list the dynamic libraries that it loads. With `KILN_BINARY_DEP_DEPINFO=1` the wrapper uses the list as a publish check. The flag is a tracked rustc option, so it changes the bytes of `.rmeta` and `.rlib` files (16 bytes in the test crate). Cargo accepts the longer dep-info and builds fresh. The flag is off by default for this reason.
+`-Zbinary-dep-depinfo` makes rustc list the dynamic libraries that it loads. With `KILN_BINARY_DEP_DEPINFO=1` the wrapper uses the list as a publish check. The flag is a tracked rustc option, so it changes the bytes of `.rmeta` and `.rlib` files (16 bytes differ in the `.rmeta` of the test crate). Cargo accepts the longer dep-info and builds fresh. The flag is off by default for this reason.

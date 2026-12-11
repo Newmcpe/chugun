@@ -17,6 +17,7 @@ fn cargo(root: &Path, store: &Path, args: &[&str]) -> String {
         .current_dir(root)
         .env("RUSTC_WRAPPER", env!("CARGO_BIN_EXE_kiln"))
         .env("KILN_STORE", store)
+        .env("KILN_STRICT", "1")
         .env("CARGO_INCREMENTAL", "0")
         .env_remove("CARGO_TARGET_DIR")
         .output()
@@ -35,7 +36,7 @@ fn events(store: &Path) -> Vec<String> {
         .filter_map(|l| {
             let mut w = l.split(' ').skip(2);
             let event = w.next()?;
-            let krate = w.next()?.strip_prefix("crate=")?;
+            let krate = w.next()?.strip_prefix("label=")?;
             matches!(event, "hit" | "miss-published").then(|| format!("{event} {krate}"))
         })
         .collect()

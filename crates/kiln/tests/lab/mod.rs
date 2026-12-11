@@ -43,6 +43,16 @@ impl Lab {
         self.dir.path().join("work").canonicalize().unwrap()
     }
 
+    pub fn home(&self) -> PathBuf {
+        self.dir.path().canonicalize().unwrap()
+    }
+
+    pub fn registry_package(&self, name: &str, version: &str) -> PathBuf {
+        self.home()
+            .join(".cargo/registry/src/index.crates.io-0000000000000000")
+            .join(format!("{name}-{version}"))
+    }
+
     pub fn store(&self) -> PathBuf {
         self.dir.path().join("store")
     }
@@ -75,6 +85,8 @@ impl Lab {
             out: self.out(name),
             rustc: self.rustc.clone(),
             crate_type: "lib",
+            source: format!("{name}/src/lib.rs").into(),
+            cwd: self.work(),
         }
     }
 
@@ -93,6 +105,8 @@ pub struct Unit<'a> {
     out: PathBuf,
     rustc: PathBuf,
     crate_type: &'static str,
+    source: PathBuf,
+    cwd: PathBuf,
 }
 
 impl Unit<'_> {
@@ -119,6 +133,16 @@ impl Unit<'_> {
     pub fn proc_macro(mut self) -> Self {
         self.crate_type = "proc-macro";
         self.arg("--extern").arg("proc_macro")
+    }
+
+    pub fn source(mut self, p: &Path) -> Self {
+        self.source = p.to_path_buf();
+        self
+    }
+
+    pub fn cwd(mut self, p: &Path) -> Self {
+        self.cwd = p.to_path_buf();
+        self
     }
 
     pub fn store(mut self, p: &Path) -> Self {
@@ -153,15 +177,15 @@ impl Unit<'_> {
             cmd.arg(&self.rustc);
         }
         fs::create_dir_all(&self.out).unwrap();
-        cmd.current_dir(self.lab.work())
+        cmd.current_dir(&self.cwd)
             .env_clear()
-            .env("HOME", self.lab.dir.path())
+            .env("HOME", self.lab.home())
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("KILN_STORE", &self.store)
             .env("KILN_STRICT", "1")
             .env("KILN_LOG_FILE", self.lab.log_path())
             .args(["--crate-name", name, "--edition=2021"])
-            .arg(format!("{name}/src/lib.rs"))
+            .arg(&self.source)
             .args([
                 "--error-format=json",
                 "--json=diagnostic-rendered-ansi,artifacts",
@@ -193,7 +217,7 @@ impl Unit<'_> {
         let before = self.lab.log_lines().len();
         let out = self.command(true).output().unwrap();
         let lines = self.lab.log_lines();
-        let needle = format!(" crate={} ", self.name);
+        let needle = format!(" label={} ", self.name);
         let line = lines[before..]
             .iter()
             .rev()

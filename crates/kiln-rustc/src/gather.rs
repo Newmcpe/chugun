@@ -6,11 +6,11 @@ use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::{
-    DepInfoFlag, EnvInput, ExternInput, KeyInput, MacroInput, ManifestDir, SearchFile, TargetSpec,
-};
 use crate::allowlist::Allowlist;
 use crate::args::Unit;
+use crate::key::{
+    DepInfoFlag, EnvInput, ExternInput, KeyInput, MacroInput, ManifestDir, SearchFile, TargetSpec,
+};
 use crate::session;
 use crate::toolchain::Toolchain;
 use kiln_action::digest::{Digest, EnvHasher, EnvName, hash_file};
@@ -165,7 +165,8 @@ fn externs(g: &Gather<'_>, known: &mut Vec<PathBuf>) -> Result<Vec<ExternInput>>
 }
 
 /// Every library file in a Rust search directory can be loaded by rustc, so its content
-/// is a key input. A `.rmeta` stands for its `.rlib`, because an rlib may still be in
+/// is a key input. The same holds for static archives in native search directories,
+/// which rustc bundles into an rlib. A `.rmeta` stands for its `.rlib`, because an rlib may still be in
 /// progress while a pipelined dependent starts.
 fn search_files(
     g: &Gather<'_>,
@@ -173,7 +174,12 @@ fn search_files(
 ) -> Result<(Vec<SearchFile>, BTreeSet<PathBuf>)> {
     let mut found = Vec::new();
     let mut dylibs = BTreeSet::new();
-    for dir in g.unit.link_dirs.iter().filter(|d| d.is_rust_search_dir()) {
+    for dir in g
+        .unit
+        .link_dirs
+        .iter()
+        .filter(|d| d.is_rust_search_dir() || d.is_native_dir())
+    {
         let Ok(listing) = fs::read_dir(absolute(g.cwd, &dir.path)) else {
             continue;
         };
@@ -187,7 +193,12 @@ fn search_files(
         for file in files {
             let ext = file.extension().and_then(OsStr::to_str).unwrap_or("");
             let shadowed = ext == "rlib" && file.file_stem().is_some_and(|s| metas.contains(s));
-            if !matches!(ext, "rmeta" | "rlib" | "dylib" | "so") || shadowed || !file.is_file() {
+            let wanted = if dir.is_native_dir() {
+                ext == "a"
+            } else {
+                matches!(ext, "rmeta" | "rlib" | "dylib" | "so")
+            };
+            if !wanted || shadowed || !file.is_file() {
                 continue;
             }
             if is_dylib(&file) {

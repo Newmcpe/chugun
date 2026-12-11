@@ -28,6 +28,7 @@ pub enum Unsupported {
     EmitKind(String),
     NoDepInfo,
     StaticNativeLibrary,
+    LinkSearchKind(String),
     NoCrateName,
     NoOutDir,
 }
@@ -60,6 +61,7 @@ impl Unsupported {
             Self::EmitKind(_) => "emit",
             Self::NoDepInfo => "no-dep-info",
             Self::StaticNativeLibrary => "static-native-library",
+            Self::LinkSearchKind(_) => "link-search-kind",
             Self::NoCrateName => "no-crate-name",
             Self::NoOutDir => "no-out-dir",
         }
@@ -120,6 +122,7 @@ impl fmt::Display for Unsupported {
             Self::EmitKind(kind) => write!(f, "emit {kind}"),
             Self::NoDepInfo => f.write_str("no dep-info output"),
             Self::StaticNativeLibrary => f.write_str("static native library"),
+            Self::LinkSearchKind(kind) => write!(f, "link search kind {kind:?}"),
             Self::NoCrateName => f.write_str("no crate name"),
             Self::NoOutDir => f.write_str("no --out-dir"),
         }

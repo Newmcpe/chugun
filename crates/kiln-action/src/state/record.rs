@@ -117,7 +117,6 @@ pub struct Record {
     pub k2: K2,
     pub tool: String,
     pub kind: ActionKind,
-    #[serde(rename = "crate")]
     pub label: String,
     pub reads: Vec<Read>,
     pub outputs: Vec<Output>,

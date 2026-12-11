@@ -32,7 +32,7 @@ impl Event {
     }
 }
 
-/// Appends one line per wrapper decision. Logging never fails the build.
+/// Appends one line per wrapper decision. Logging never fails the build, but an unwritable log prints a warning.
 pub struct Log {
     path: Option<PathBuf>,
     store_root: Option<PathBuf>,
@@ -60,11 +60,13 @@ impl Log {
             .map_or(0, |d| d.as_millis());
         let detail = detail.to_string().replace('\n', " ");
         let line = format!(
-            "{ms} pid={} {} crate={label} {detail}\n",
+            "{ms} pid={} {} label={label} {detail}\n",
             process::id(),
             event.name()
         );
-        append(path, &line);
+        if !append(path, &line) {
+            warn_unwritable(path);
+        }
     }
 
     /// Logs the fallback and counts its reason. The counter file has one reason per line,
@@ -78,15 +80,28 @@ impl Log {
         self.event(event, label, &format_args!("reason={} {why}", why.key()));
         if let Some(root) = &self.store_root {
             let dir = root.join("stats");
-            if fs::create_dir_all(&dir).is_ok() {
-                append(&dir.join("fallbacks"), &format!("{}\n", why.key()));
+            let file = dir.join("fallbacks");
+            let written =
+                fs::create_dir_all(&dir).is_ok() && append(&file, &format!("{}\n", why.key()));
+            if !written {
+                warn_unwritable(&file);
             }
         }
     }
 }
 
-fn append(path: &Path, line: &str) {
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = file.write_all(line.as_bytes());
-    }
+fn append(path: &Path, line: &str) -> bool {
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(line.as_bytes()))
+        .is_ok()
+}
+
+fn warn_unwritable(path: &Path) {
+    eprintln!(
+        "kiln: cannot write {}; this decision is not recorded",
+        path.display()
+    );
 }

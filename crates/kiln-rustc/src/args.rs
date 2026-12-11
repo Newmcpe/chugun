@@ -27,10 +27,12 @@ pub struct LinkDir {
 impl LinkDir {
     #[must_use]
     pub fn is_rust_search_dir(&self) -> bool {
-        matches!(
-            self.kind.as_deref(),
-            None | Some("dependency" | "crate" | "all")
-        )
+        matches!(self.kind.as_deref(), Some("dependency" | "crate"))
+    }
+
+    #[must_use]
+    pub fn is_native_dir(&self) -> bool {
+        self.kind.as_deref() == Some("native")
     }
 }
 
@@ -79,7 +81,6 @@ const VALUE_LONG: &[&str] = &[
     "--force-warn",
     "--diagnostic-width",
     "--color",
-    "--sysroot",
     "--remap-path-prefix",
     "--remap-path-scope",
 ];
@@ -137,6 +138,14 @@ pub fn classify(args: &[OsString]) -> Result<Unit, Unsupported> {
             }
             _ => {}
         }
+    }
+    if let Some(dir) = unit
+        .link_dirs
+        .iter()
+        .find(|d| !d.is_rust_search_dir() && !d.is_native_dir())
+    {
+        let kind = dir.kind.clone().unwrap_or_default();
+        return Err(Unsupported::LinkSearchKind(kind));
     }
     if has_static_lib {
         return Err(Unsupported::StaticNativeLibrary);
@@ -288,6 +297,14 @@ fn check_z(value: &str) -> Result<(), Unsupported> {
 }
 
 impl Unit {
+    #[must_use]
+    pub fn keeps_metadata_separate(&self) -> bool {
+        self.opts.iter().any(|o| {
+            o.flag == "-Z"
+                && o.value.as_deref().and_then(OsStr::to_str) == Some("embed-metadata=no")
+        })
+    }
+
     #[must_use]
     pub fn output_names(&self) -> Vec<(Emit, String)> {
         let stem = format!("{}{}", self.crate_name, self.extra_filename);

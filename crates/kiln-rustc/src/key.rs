@@ -1,7 +1,5 @@
 //! `K1` as a pure function of an explicit input snapshot. This module reads no file and no
-//! environment variable. `gather` fills the snapshot.
-
-pub mod gather;
+//! environment variable. The module `gather` fills the snapshot.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;

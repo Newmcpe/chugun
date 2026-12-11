@@ -3,6 +3,7 @@
 
 mod args;
 mod depinfo;
+mod gather;
 mod key;
 mod macros;
 mod policy;
