@@ -1,6 +1,6 @@
 # Build coordinator
 
-The coordinator makes one process compile a key while the other processes wait. It also limits the number of rustc processes on the machine. The protocol follows `verification/tla/BuildCoordinator.tla` in the research repository. All state is in `<store>/coord/` and `<store>/stats/`. The kernel releases every lock when its holder dies, so no lock needs stale-lock recovery.
+The coordinator makes one process compile a key while the other processes wait. It also limits the number of rustc processes on the machine. The model of the protocol is `verification/tla/Coordinator.tla`. See `docs/VERIFICATION.md`. All state is in `<store>/coord/` and `<store>/stats/`. The kernel releases every lock when its holder dies, so no lock needs stale-lock recovery.
 
 ## Wrapper flow
 
@@ -60,17 +60,25 @@ Residual risk: a process that is not kiln, for example another Cargo run on the 
 
 | Test | TLA+ property or mutant |
 |---|---|
-| `sixteen_processes_on_one_key_compile_once` | `OneOwner`, `NoDoubleExec`, step 3a (`m_noadmitchk`) |
-| `killed_holder_does_not_block_the_waiter` | `EventualTerminal`, `WaiterWake`, `m_nokernelrel`, dead lease reaped |
-| `failure_of_the_owner_is_not_replayed_to_the_waiter` | `FailOnlyOwn`, `m_trusthint` |
-| `compile_waits_for_the_orphan_of_a_killed_owner` | `OneOwner` for orphans, which the model keeps in staging |
-| `slots_cap_concurrent_compiles` | Not modelled. The model treats `admit` as one step. |
+| `sixteen_processes_on_one_key_compile_once` | `OneOwner`, `NoDoubleExec`, step 3a (`m-no-recheck`) |
+| `killed_holder_does_not_block_the_waiter` | `EventualTerminal`, kernel release in `Kill`, dead lease reaped |
+| `failure_of_the_owner_is_not_replayed_to_the_waiter` | `FailOnlyOwn`, `m-failure-record` |
+| `compile_waits_for_the_orphan_of_a_killed_owner` | `OrphanExclusion`, `m-no-orphan-wait`, `m-no-live-stdin` |
+| `slots_cap_concurrent_compiles` | `SlotCap`, `m-no-slot-lock` |
 | `status_prints_counters` | Not modelled. |
+
+The trace of each test above is checked against the model. See `docs/VERIFICATION.md`.
 
 ## Differences from the model
 
-- The wrapper is the runner (`Detached=FALSE`). Nobody probes the interest lock exclusively, so it has no effect now.
-- No staging directory is used for the flight. The publish path of M2 stays as it is.
-- A SIGKILL of the wrapper leaves its rustc child running. The model puts the writes of such an orphan into a private staging directory. kiln does not stage. Staging changes the output path that rustc sees, and path-neutral bytes are not proven for every output kind. kiln keeps the output directory and excludes the orphan instead. See "Orphans".
-- Slots wait by polling, not by a blocking lock. A blocking lock on one slot file cannot wait for any of N files.
-- The wrapper takes a lease. Garbage collection (M4) is the only reader of leases.
+- Free memory is not modelled. The memory gate passes at any time (`MemOk`), or when no other compile holds a slot (`MemFree`). Only `MemFree` is fair.
+- The model takes any free slot. The code tries the slots in a fixed order from its pid.
+- A record is one variable per key. The model does not hold record contents, read sets or delivery.
+- Faults are SIGKILLs of a wrapper. A power loss is not modelled.
+
+## Known windows
+
+The model checker finds two properties that the code does not have. `verification/tla/check.sh` expects both violations, so a change that closes or widens a window shows up.
+
+- Slots do not limit orphans. A slot lock is close-on-exec, so the rustc of a killed wrapper holds no slot. With orphans, more than N rustc processes can run (`RustcCap`). Each key still has at most one rustc (`OrphanExclusion`).
+- Two waiters can stop each other. A waiter holds the shared lock between its wake and its unlock. The claim of another waiter fails in that gap. A scheduler that alternates the two waiters for ever gives a livelock (`EventualTerminal` with `SplitWake = TRUE`). Real timing ends the alternation after a few rounds. With the wake as one step, every call ends.
