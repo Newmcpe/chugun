@@ -33,6 +33,7 @@ The keys are sorted. Digests are lower-case SHA-256 hex.
 | `absent` | `path` | Nothing exists at the resolved path. |
 | `env` | `name`, `digest` | The HMAC of the current value equals `digest`. `UNSET` means the variable is not set. |
 | `roots` | `names`, `digest` | The digest of the named roots equals the producer one. |
+| `unique` | `files`, `dirs` | No listed directory holds a file with the name of a listed file, except at the path of that file. One entry covers all pairs. |
 | `derived` | `spec`, `digest` | The tool recomputes the digest for `spec` and gets the same value. Today the tool derives the projection of `$CARGO_MANIFEST_DIR/Cargo.toml`. |
 
 A path is `$TOKEN/relative`, or an absolute path that is outside every root. In `remapped` mode (see `WRAPPER.md`) an absolute path under the working directory also stays absolute, because `$CWD` stands for relative paths only. For each file in dep-info there is one `file` read. For each Rust source file that is not the crate root there is one `absent` read for the other module path: `n.rs` gives `n/mod.rs`, and `n/mod.rs` gives `n.rs`. Rustc does not report these candidates.

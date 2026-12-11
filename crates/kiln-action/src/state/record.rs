@@ -1,6 +1,7 @@
-use std::ffi::OsStr;
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::fs;
+use std::fs::{self, DirEntry};
 use std::io;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -61,6 +62,12 @@ pub enum Read {
     Roots {
         names: Vec<RootName>,
         digest: Digest,
+    },
+    /// No listed directory holds a file with the name of a listed file, except at the path
+    /// of that file. The record stores one entry for all pairs.
+    Unique {
+        files: Vec<TokenPath>,
+        dirs: Vec<TokenPath>,
     },
     /// A digest that the tool derives from an input the core does not interpret.
     Derived {
@@ -209,6 +216,38 @@ impl Verifier<'_> {
         reads.iter().all(|r| self.one(r))
     }
 
+    fn unique(&self, files: &[TokenPath], dirs: &[TokenPath]) -> bool {
+        let resolve = |tokens: &[TokenPath]| -> Option<Vec<PathBuf>> {
+            tokens.iter().map(|t| self.roots.resolve(t)).collect()
+        };
+        let (Some(files), Some(dirs)) = (resolve(files), resolve(dirs)) else {
+            return false;
+        };
+        let mut listings = Vec::new();
+        for dir in dirs {
+            let names: HashSet<OsString> = match fs::read_dir(&dir) {
+                Ok(listing) => {
+                    let entries: io::Result<Vec<_>> = listing.collect();
+                    let Ok(entries) = entries else {
+                        return false;
+                    };
+                    entries.iter().map(DirEntry::file_name).collect()
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => HashSet::new(),
+                Err(_) => return false,
+            };
+            listings.push((dir, names));
+        }
+        files.iter().all(|file| {
+            let Some(name) = file.file_name() else {
+                return false;
+            };
+            listings
+                .iter()
+                .all(|(dir, names)| !names.contains(name) || dir.join(name) == *file)
+        })
+    }
+
     fn one(&self, read: &Read) -> bool {
         match read {
             Read::File { path, digest } => self
@@ -219,6 +258,7 @@ impl Verifier<'_> {
                 .roots
                 .resolve(path)
                 .is_some_and(|p| self.cache.answer(&p) == Answer::Absent),
+            Read::Unique { files, dirs } => self.unique(files, dirs),
             Read::Env { name, digest } => {
                 self.env_hasher
                     .digest(name, std::env::var_os(&name.0).as_deref())

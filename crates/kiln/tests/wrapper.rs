@@ -677,3 +677,31 @@ fn lint_level_flags_and_named_backends_are_cached_and_backend_paths_are_not() {
     assert_eq!(ran.event, "passthrough");
     assert!(ran.detail.contains("-Z codegen-backend"), "{}", ran.detail);
 }
+
+#[test]
+fn copy_of_a_loaded_library_in_another_search_directory_stops_the_hit() {
+    let Some(nightly) = rustc(NIGHTLY) else {
+        return;
+    };
+    let lab = Lab::new(nightly);
+    lab.write("base/src/lib.rs", "pub fn b() -> u32 { 1 }\n");
+    lab.write("mid/src/lib.rs", "pub fn m() -> u32 { base::b() }\n");
+    lab.unit("base").run();
+    let extra = lab.work().join("extra");
+    fs::create_dir_all(&extra).unwrap();
+    let mid = || {
+        lab.unit("mid")
+            .externs("base", "base", "rmeta")
+            .arg("-L")
+            .arg(&format!("dependency={}", extra.display()))
+    };
+    assert_eq!(mid().run().event, "miss-published");
+    assert_eq!(mid().run().event, "hit");
+
+    fs::copy(
+        lab.out("base").join("libbase-base.rmeta"),
+        extra.join("libbase-base.rmeta"),
+    )
+    .unwrap();
+    assert_ne!(mid().run().event, "hit", "rustc rejects two candidates");
+}

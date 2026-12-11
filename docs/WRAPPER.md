@@ -78,7 +78,7 @@ The flags that the wrapper adds (`-Zbinary-dep-depinfo` on nightly, and the rema
 
 Phase 2 is the read set of a record. A hit needs one record whose reads all hold. See `ACTION_RECORD.md`.
 
-On nightly, the wrapper always adds `-Zbinary-dep-depinfo`. Rustc then lists in dep-info each rmeta, rlib and dynamic library that it loaded. Each of them is a `file` read with a digest. K1 does not hold the content of the search directories, so a directory with extra files gives the same K1 and the same hit. One K1 can have several records, and a hit needs the record whose reads hold. A file that rustc did not load cannot change the result, with one exception: rustc fails when two files with the same name match in two search directories. For each loaded library, the record holds an `absent` read for the same file name in every other `-L dependency` and `-L crate` directory. Kiln and plain Cargo builds are not interchangeable on nightly, because the flag is a tracked option.
+On nightly, the wrapper always adds `-Zbinary-dep-depinfo`. Rustc then lists in dep-info each rmeta, rlib and dynamic library that it loaded. Each of them is a `file` read with a digest. K1 does not hold the content of the search directories, so a directory with extra files gives the same K1 and the same hit. One K1 can have several records, and a hit needs the record whose reads hold. A file that rustc did not load cannot change the result, with one exception: rustc fails when two files with the same name match in two search directories. The record holds one `unique` read. It states that no `-L dependency` or `-L crate` directory holds a file with the name of a loaded library, except at the loaded path. Kiln and plain Cargo builds are not interchangeable on nightly, because the flag is a tracked option.
 
 ## Publish gates
 
@@ -90,7 +90,7 @@ The wrapper publishes a result only when all of these hold.
 4. Each file in dep-info has the same stat fingerprint (device, inode, size, mtime, ctime) before and after the run. A file that was not known before the run needs a `ctime` older than the run start.
 5. All expected outputs exist.
 6. The captured stdout and stderr hold no token separator byte (0x1f).
-7. On nightly: dep-info lists every `--extern` file, which shows that the flag had effect, and every dynamic library outside the sysroot passes the allowlist. See "Proc macros".
+7. On nightly: dep-info lists at least one library file, which shows that the flag had effect (an `--extern` file that rustc never loaded is not listed, and it stays a key input), and every dynamic library outside the sysroot passes the allowlist. See "Proc macros".
 
 ## Paths
 

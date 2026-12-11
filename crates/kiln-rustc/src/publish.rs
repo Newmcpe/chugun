@@ -77,7 +77,7 @@ impl fmt::Display for Unpublished {
             ),
             Self::ExternNotListed(p) => write!(
                 f,
-                "dep-info does not list extern {}, so the flag had no effect",
+                "dep-info lists no library, so -Zbinary-dep-depinfo had no effect ({} is an extern)",
                 p.display()
             ),
             Self::OutputMissing(name) => write!(f, "expected output {name} is missing"),
@@ -272,18 +272,20 @@ fn file_reads(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<Vec<Read>> 
 
 /// With the dep-info proof, the loaded dynamic libraries are the proc macros that ran.
 /// Each must pass the allowlist, or the result stays out of the store.
-/// A dep-info that lacks an `--extern` file shows that `-Zbinary-dep-depinfo` had no effect.
+/// A dep-info with no library file at all shows that `-Zbinary-dep-depinfo` had no effect.
+/// An `--extern` file that rustc never loaded is not listed. It stays a key input.
 fn macro_readers(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<BTreeSet<String>> {
     let mut readers = BTreeSet::new();
     if s.toolchain.channel == Channel::Stable {
         return Ok(readers);
     }
     let listed: BTreeSet<PathBuf> = info.files().iter().map(|f| absolute(s.cwd, f)).collect();
-    for ext in s.unit.externs.iter().filter_map(|e| e.path.as_ref()) {
-        let ext = absolute(s.cwd, ext);
-        if !listed.contains(&ext) {
-            return Err(Unpublished::ExternNotListed(ext).into());
-        }
+    let lists_libraries = listed.iter().any(|p| {
+        p.extension()
+            .is_some_and(|e| matches!(e.to_str(), Some("rlib" | "rmeta" | "dylib" | "so")))
+    });
+    if !lists_libraries && let Some(ext) = s.unit.externs.iter().find_map(|e| e.path.as_ref()) {
+        return Err(Unpublished::ExternNotListed(absolute(s.cwd, ext)).into());
     }
     for dylib in listed
         .iter()
@@ -305,29 +307,30 @@ fn macro_readers(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<BTreeSet
 
 /// Rustc fails when two files of one crate match in two search directories. A copy of a
 /// loaded library under the same name in another search directory must therefore be absent.
-fn twin_absence(s: &Session<'_>, info: &DepInfo) -> Vec<Read> {
+fn twin_absence(s: &Session<'_>, info: &DepInfo) -> Option<Read> {
     if s.toolchain.channel == Channel::Stable {
-        return Vec::new();
+        return None;
     }
-    let mut facts = BTreeSet::new();
-    for file in info.files() {
-        let is_library = file
-            .extension()
-            .is_some_and(|e| matches!(e.to_str(), Some("rlib" | "rmeta" | "dylib" | "so")));
-        let (true, Some(name)) = (is_library, file.file_name()) else {
-            continue;
-        };
-        for dir in s.unit.link_dirs.iter().filter(|d| d.is_rust_search_dir()) {
-            let twin = dir.path.join(name);
-            if absolute(s.cwd, &twin) != absolute(s.cwd, file) {
-                facts.insert(s.roots.tokenize_path(&twin));
-            }
-        }
-    }
-    facts
-        .into_iter()
-        .map(|path| Read::Absent { path })
-        .collect()
+    let files: BTreeSet<_> = info
+        .files()
+        .iter()
+        .filter(|file| {
+            file.extension()
+                .is_some_and(|e| matches!(e.to_str(), Some("rlib" | "rmeta" | "dylib" | "so")))
+        })
+        .map(|file| s.roots.tokenize_path(file))
+        .collect();
+    let dirs: BTreeSet<_> = s
+        .unit
+        .link_dirs
+        .iter()
+        .filter(|d| d.is_rust_search_dir())
+        .map(|d| s.roots.tokenize_path(&d.path))
+        .collect();
+    (!files.is_empty() && !dirs.is_empty()).then(|| Read::Unique {
+        files: files.into_iter().collect(),
+        dirs: dirs.into_iter().collect(),
+    })
 }
 
 /// Class 13: a module file `n.rs` can be shadowed by a new `n/mod.rs`, and the reverse.
