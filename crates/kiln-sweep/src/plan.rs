@@ -88,6 +88,8 @@ fn group_key(
 
 /// A kept unit records the fingerprints of its dependencies. Removing an
 /// older dependency version that a kept unit still names would force a rebuild.
+/// The walk goes through every version that a newest version needs, also
+/// through an unclassified one, which stays and names its own dependencies.
 fn pin_dependencies(
     versions: &[Version],
     by_fingerprint: &HashMap<u64, Vec<usize>>,
@@ -96,16 +98,24 @@ fn pin_dependencies(
     let mut work: Vec<usize> = (0..versions.len())
         .filter(|&i| verdicts[i] == Verdict::Newest)
         .collect();
+    let mut seen = vec![false; versions.len()];
+    for &i in &work {
+        seen[i] = true;
+    }
     while let Some(i) = work.pop() {
         let Some(id) = &versions[i].identity else {
             continue;
         };
         for dep in &id.deps {
             for &j in by_fingerprint.get(dep).into_iter().flatten() {
+                if seen[j] {
+                    continue;
+                }
+                seen[j] = true;
                 if verdicts[j] == Verdict::Reclaim {
                     verdicts[j] = Verdict::Pinned;
-                    work.push(j);
                 }
+                work.push(j);
             }
         }
     }

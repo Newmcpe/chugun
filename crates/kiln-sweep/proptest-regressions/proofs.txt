@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d7f8437fccabad61682639f6228591d51e1bef50fb932bfb2c368cee51f88ae6 # shrinks to versions = [Version { pkg: "0", hash: "0000000000000000", dir: "", identity: None, mtime: SystemTime { tv_sec: 100, tv_nsec: 0 } }, Version { pkg: "0", hash: "0000000000000001", dir: "", identity: Some(Identity { stem: "lib-a", key: "0", fingerprint: 1, deps: [4] }), mtime: SystemTime { tv_sec: 100, tv_nsec: 0 } }, Version { pkg: "0", hash: "0000000000000002", dir: "", identity: Some(Identity { stem: "lib-a", key: "0", fingerprint: 2, deps: [] }), mtime: SystemTime { tv_sec: 90, tv_nsec: 0 } }, Version { pkg: "0", hash: "0000000000000003", dir: "", identity: None, mtime: SystemTime { tv_sec: 100, tv_nsec: 0 } }, Version { pkg: "0", hash: "0000000000000004", dir: "", identity: Some(Identity { stem: "run-build-script-build-script-build", key: "0", fingerprint: 4, deps: [6, 2] }), mtime: SystemTime { tv_sec: 100, tv_nsec: 0 } }, Version { pkg: "0", hash: "0000000000000005", dir: "", identity: None, mtime: SystemTime { tv_sec: 100, tv_nsec: 0 } }], min_age = 0
