@@ -760,3 +760,30 @@ fn proc_macro_dylib_is_the_same_in_two_target_directories() {
     );
     assert_eq!(dylib(&out_a), dylib(&out_b));
 }
+
+#[test]
+fn macro_dylib_with_a_forbidden_literal_is_not_attested() {
+    let Some(nightly) = rustc(NIGHTLY) else {
+        return;
+    };
+    let lab = Lab::new(nightly);
+    registry_chain(&lab);
+    let list = lab.home().join("forbid.toml");
+    let run_with = |literal: &str| {
+        fs::write(
+            &list,
+            format!(
+                "[[macro]]\nname = \"pm\"\nversion = \"1.0.0\"\nclass = \"safe\"\n\
+                 forbid_literals = [\"{literal}\"]\n"
+            ),
+        )
+        .unwrap();
+        app_unit(&lab)
+            .env("KILN_ALLOWLIST", list.to_str().unwrap())
+            .run()
+    };
+    let denied = run_with("forty_two");
+    assert_eq!(denied.event, "miss-unpublished");
+    assert!(denied.detail.contains("forty_two"), "{}", denied.detail);
+    assert_eq!(run_with("not_in_the_dylib").event, "miss-published");
+}

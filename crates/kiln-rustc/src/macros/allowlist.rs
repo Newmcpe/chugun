@@ -22,6 +22,11 @@ struct Entry {
     version: String,
     class: Class,
     reader: Option<String>,
+    /// Byte strings that the dylib must not hold. A macro crate has a feature that adds impure
+    /// code. That code holds a literal that the feature-off build lacks, so the literal
+    /// shows the feature.
+    #[serde(default)]
+    forbid_literals: Vec<String>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -127,7 +132,7 @@ impl Allowlist {
             .ok_or_else(|| format!("unreadable dep-info for macro {name}"))?;
         let root = absolute(cwd, &root);
         if let Some(pkg) = self.registry_package(&root) {
-            return self.attest_registry(&pkg, name);
+            return self.attest_registry(&pkg, name, dylib);
         }
         let in_project = self
             .project_root
@@ -147,7 +152,12 @@ impl Allowlist {
         Some(parts.next()?.as_os_str().to_str()?.to_owned())
     }
 
-    fn attest_registry(&self, pkg: &str, name: &str) -> std::result::Result<Attested, String> {
+    fn attest_registry(
+        &self,
+        pkg: &str,
+        name: &str,
+        dylib: &Path,
+    ) -> std::result::Result<Attested, String> {
         let (pkg_name, version) = split_package_dir(pkg).ok_or("registry package dir name")?;
         if normalize(pkg_name) != normalize(name) {
             return Err(format!("macro {name} sources belong to {pkg_name}"));
@@ -157,6 +167,18 @@ impl Allowlist {
             .iter()
             .find(|e| normalize(&e.name) == normalize(pkg_name) && e.version == version)
             .ok_or_else(|| format!("macro {pkg} is not on the allowlist"))?;
+        if !entry.forbid_literals.is_empty() {
+            let bytes = fs::read(dylib).map_err(|e| format!("read macro dylib {name}: {e}"))?;
+            if let Some(found) = entry
+                .forbid_literals
+                .iter()
+                .find(|l| holds(&bytes, l.as_bytes()))
+            {
+                return Err(format!(
+                    "macro {pkg} holds the literal {found:?} of a feature that kiln does not support"
+                ));
+            }
+        }
         let reader = (entry.class == Class::Manifest)
             .then(|| entry.reader.clone())
             .flatten();
@@ -165,6 +187,10 @@ impl Allowlist {
         }
         Ok(Attested { reader })
     }
+}
+
+fn holds(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 fn normalize(name: &str) -> String {

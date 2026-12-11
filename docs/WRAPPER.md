@@ -162,6 +162,8 @@ A hit does not look at the allowlist again. K1 therefore holds the digest of the
 
 A macro of class `manifest` reads `Cargo.toml`. The record then holds a `derived` read. The wrapper uses the projection spec of the allowlist entry, or the digest of `Cargo.toml` and `Cargo.toml.orig` when the spec does not apply. A unit with such a macro needs `CARGO_MANIFEST_DIR`; without it the result is not published.
 
+An entry can list `forbid_literals`. The wrapper reads the macro dylib and attests the macro only when the dylib holds none of the byte strings. This detects a Cargo feature of the macro crate that adds an impure code path. `bevy_reflect_derive` 0.20.1 is on the list with class `manifest`. Its feature `auto_register_static` makes derive expansion write files under `target/bevy_reflect_type_registrations` and read `BEVY_REFLECT_AUTO_REGISTER_STATIC`, and makes `load_type_registrations!` read that directory. With the feature off, the dylib holds neither the directory name nor the export name format `_bevy_reflect_register_`, at opt-level 0 and 3. The variable name itself is not a usable literal: the doc comments in the dylib metadata hold it. The other reads of the crate and of `bevy_macro_utils` are `CARGO_MANIFEST_DIR` and `Cargo.toml`, which the manifest projection covers.
+
 ## Read answers and races
 
 A read of a file has one of three answers: `Have(digest)`, `Absent` or `Refused(kind)`. An unreadable file is `Refused`, never `Absent`. At lookup, a `Refused` read makes the record fail, so the call is a miss. At publish, a `Refused` input stops the publish. The log has `reason=refused:<kind>`, and the counter file has the same key.

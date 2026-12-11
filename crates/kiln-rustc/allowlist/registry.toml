@@ -1,5 +1,5 @@
 # Registry proc macros that kiln may cache through. Source: proc-macro census, tiers 1 and 3.
-# bevy_reflect_derive is absent on purpose: its auto_register_static feature is not detected yet.
+# bevy_reflect_derive carries forbid_literals: see its entry.
 
 [[macro]]
 name = "asn1-rs-derive"
@@ -205,3 +205,14 @@ name = "document-features"
 version = "0.2.12"
 class = "manifest"
 reader = "document-features@0.2.12/1"
+
+# bevy_reflect_derive reads files, an environment variable and a random UUID only with the
+# feature auto_register_static (src/impls/common.rs and src/lib.rs of 0.20.1). Without the
+# feature, the first literal is absent from the dylib at opt-level 0 and 3. The literals
+# are the registration directory name and the export name format.
+[[macro]]
+name = "bevy_reflect_derive"
+version = "0.20.1"
+class = "manifest"
+reader = "bevy_macro_utils@0.20.1/1"
+forbid_literals = ["bevy_reflect_type_registrations", "_bevy_reflect_register_"]
