@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::args::Unit;
 
 pub const CWD_TOKEN: &str = "/kiln/cwd";
+pub const TARGET_TOKEN: &str = "/kiln/target";
 
 /// How the working directory reaches the outputs of one rustc call.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -31,27 +32,31 @@ impl PathMode {
     }
 
     /// Flags that go before the caller arguments, so a later user flag has precedence.
+    /// The target flag comes last among ours: rustc uses the last mapping that matches, and
+    /// the target directory often sits inside the working directory.
     #[must_use]
-    pub fn flags(self, spellings: &[PathBuf]) -> Vec<OsString> {
-        if self == Self::Pinned {
-            return Vec::new();
-        }
+    pub fn flags(self, spellings: &[PathBuf], target: Option<&Path>) -> Vec<OsString> {
         let mut flags: Vec<OsString> = Vec::new();
-        for dir in spellings {
-            let mut flag = OsString::from("--remap-path-prefix=");
-            flag.push(dir);
-            flag.push("=");
-            flag.push(CWD_TOKEN);
-            flags.push(flag);
+        if self == Self::Remapped {
+            flags.extend(spellings.iter().map(|dir| remap_flag(dir, CWD_TOKEN)));
         }
+        flags.extend(target.map(|dir| remap_flag(dir, TARGET_TOKEN)));
         flags
     }
 
     #[must_use]
     pub fn key_marker(self) -> String {
         match self {
-            Self::Remapped => format!("remap/v1 {CWD_TOKEN}"),
-            Self::Pinned => "pinned".to_owned(),
+            Self::Remapped => format!("remap/v2 {CWD_TOKEN} {TARGET_TOKEN}"),
+            Self::Pinned => format!("pinned/v2 {TARGET_TOKEN}"),
         }
     }
+}
+
+fn remap_flag(dir: &Path, token: &str) -> OsString {
+    let mut flag = OsString::from("--remap-path-prefix=");
+    flag.push(dir);
+    flag.push("=");
+    flag.push(token);
+    flag
 }

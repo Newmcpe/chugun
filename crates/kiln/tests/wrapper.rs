@@ -705,3 +705,27 @@ fn copy_of_a_loaded_library_in_another_search_directory_stops_the_hit() {
     .unwrap();
     assert_ne!(mid().run().event, "hit", "rustc rejects two candidates");
 }
+
+#[test]
+fn generated_source_under_the_target_directory_leaves_no_target_path_in_the_rlib() {
+    let lab = stable_lab();
+    let target = lab.work().join("tree-a/debug");
+    let generated = target.join("build/g/out/gen.rs");
+    lab.write(
+        "tree-a/debug/build/g/out/gen.rs",
+        "pub const F: &str = file!();\n",
+    );
+    lab.write(
+        "w/src/lib.rs",
+        &format!("include!({:?});\n", generated.display().to_string()),
+    );
+    let unit = lab.unit("w").out(&target.join("deps"));
+    fs::create_dir_all(target.join("deps")).unwrap();
+    assert_eq!(unit.run().event, "miss-published");
+    let rlib = fs::read(target.join("deps/libw-w.rlib")).unwrap();
+    let holds = |needle: &str| rlib.windows(needle.len()).any(|w| w == needle.as_bytes());
+    assert!(holds("/kiln/target/build/g/out/gen.rs"));
+    assert!(!holds(&target.display().to_string()));
+    let dep_info = fs::read_to_string(target.join("deps/w-w.d")).unwrap();
+    assert!(dep_info.contains(&generated.display().to_string()));
+}

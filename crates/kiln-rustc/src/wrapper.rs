@@ -137,7 +137,8 @@ struct Prepared<'a> {
 fn injected_args(s: &Session<'_>) -> Vec<OsString> {
     let mut spellings = vec![s.cwd.to_path_buf()];
     spellings.extend(pwd_alias(s.cwd));
-    s.path_mode.flags(&spellings)
+    let target = s.roots.root(&RootName::new(session::TARGET));
+    s.path_mode.flags(&spellings, target)
 }
 
 fn with_lookup<T>(s: &Session<'_>, f: impl FnOnce(&Lookup<'_>) -> T) -> T {
