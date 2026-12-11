@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
-use kiln_store::{ContentKey, Store, StoreError, Verify};
+use kiln_store::{ContentKey, ParseKeyError, Store, StoreError, Verify};
 use tempfile::TempDir;
 
 fn fixture(verify: Verify) -> (TempDir, Store) {
@@ -21,7 +21,10 @@ fn write(dir: &TempDir, name: &str, bytes: &[u8]) -> PathBuf {
 
 fn objects(root: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    for shard in fs::read_dir(root.join("objects")).unwrap() {
+    let Ok(shards) = fs::read_dir(root.join("objects/sha256")) else {
+        return found;
+    };
+    for shard in shards {
         for obj in fs::read_dir(shard.unwrap().path()).unwrap() {
             found.push(obj.unwrap().path());
         }
@@ -30,12 +33,18 @@ fn objects(root: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn publish_names_blob_by_blake3_and_makes_it_read_only() {
+fn publish_names_blob_by_sha256_and_makes_it_read_only() {
     let (dir, store) = fixture(Verify::Full);
     let src = write(&dir, "in", b"hello");
     let key = store.publish(&src).unwrap();
-    assert_eq!(key.to_hex(), blake3::hash(b"hello").to_hex().to_string());
+    assert_eq!(
+        key.to_string(),
+        "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    );
     let obj = store.object_path(&key);
+    assert!(obj.ends_with(
+        "objects/sha256/2c/f24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    ));
     assert_eq!(fs::read(&obj).unwrap(), b"hello");
     assert_eq!(
         fs::metadata(&obj).unwrap().permissions().mode() & 0o777,
@@ -138,9 +147,20 @@ fn verify_on_read_detects_corruption_and_off_skips_it() {
 #[test]
 fn materialize_of_missing_object_is_not_found() {
     let (dir, store) = fixture(Verify::Full);
-    let key = blake3::hash(b"absent").to_hex().parse().unwrap();
+    let key = format!("sha256:{}", "ab".repeat(32)).parse().unwrap();
     assert!(matches!(
         store.materialize(&key, &dir.path().join("o")),
         Err(StoreError::NotFound(_))
     ));
+}
+
+#[test]
+fn parsing_a_key_with_an_unknown_algorithm_fails() {
+    let hex = "0".repeat(64);
+    assert_eq!(
+        format!("md5:{hex}").parse::<ContentKey>(),
+        Err(ParseKeyError::UnknownAlgorithm("md5".to_owned()))
+    );
+    let key: ContentKey = format!("sha256:{hex}").parse().unwrap();
+    assert_eq!(key.to_string(), format!("sha256:{hex}"));
 }

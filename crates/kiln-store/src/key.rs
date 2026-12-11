@@ -1,23 +1,69 @@
 use std::fmt;
 use std::str::FromStr;
 
+use sha2::digest::Output;
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Algorithm {
+    Sha256,
+}
+
+impl Algorithm {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sha256 => "sha256",
+        }
+    }
+}
+
+impl FromStr for Algorithm {
+    type Err = ParseKeyError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "sha256" => Ok(Self::Sha256),
+            _ => Err(ParseKeyError::UnknownAlgorithm(s.to_owned())),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ContentKey([u8; 32]);
+pub struct ContentKey {
+    algorithm: Algorithm,
+    digest: [u8; 32],
+}
 
 impl ContentKey {
-    pub(crate) fn from_hash(hash: &blake3::Hash) -> Self {
-        Self(*hash.as_bytes())
+    pub(crate) fn from_sha256(hasher: Sha256) -> Self {
+        let digest: Output<Sha256> = hasher.finalize();
+        Self {
+            algorithm: Algorithm::Sha256,
+            digest: digest.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn algorithm(&self) -> Algorithm {
+        self.algorithm
     }
 
     #[must_use]
     pub fn to_hex(&self) -> String {
-        blake3::Hash::from_bytes(self.0).to_hex().to_string()
+        use fmt::Write;
+        self.digest
+            .iter()
+            .fold(String::with_capacity(64), |mut out, b| {
+                let _ = write!(out, "{b:02x}");
+                out
+            })
     }
 }
 
 impl fmt::Display for ContentKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_hex())
+        write!(f, "{}:{}", self.algorithm.name(), self.to_hex())
     }
 }
 
@@ -31,18 +77,36 @@ impl FromStr for ContentKey {
     type Err = ParseKeyError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        blake3::Hash::from_hex(s)
-            .map(|hash| Self(*hash.as_bytes()))
-            .map_err(|_| ParseKeyError)
+        let (name, hex) = s.split_once(':').ok_or(ParseKeyError::MissingAlgorithm)?;
+        let algorithm: Algorithm = name.parse()?;
+        let bytes = hex.as_bytes();
+        if bytes.len() != 64 || !bytes.iter().all(u8::is_ascii_hexdigit) {
+            return Err(ParseKeyError::InvalidDigest);
+        }
+        let (pairs, _) = bytes.as_chunks::<2>();
+        let mut digest = [0; 32];
+        for (out, pair) in digest.iter_mut().zip(pairs) {
+            let pair = std::str::from_utf8(pair).map_err(|_| ParseKeyError::InvalidDigest)?;
+            *out = u8::from_str_radix(pair, 16).map_err(|_| ParseKeyError::InvalidDigest)?;
+        }
+        Ok(Self { algorithm, digest })
     }
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct ParseKeyError;
+pub enum ParseKeyError {
+    MissingAlgorithm,
+    UnknownAlgorithm(String),
+    InvalidDigest,
+}
 
 impl fmt::Display for ParseKeyError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("content key must be 64 lowercase or uppercase hex digits")
+        match self {
+            Self::MissingAlgorithm => f.write_str("content key must start with an algorithm tag"),
+            Self::UnknownAlgorithm(name) => write!(f, "unknown hash algorithm `{name}`"),
+            Self::InvalidDigest => f.write_str("content key digest must be 64 hex digits"),
+        }
     }
 }
 

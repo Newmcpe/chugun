@@ -6,6 +6,8 @@ use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
+
 use crate::clone::clone_file;
 use crate::{ContentKey, StoreError};
 
@@ -49,7 +51,11 @@ impl Store {
     #[must_use]
     pub fn object_path(&self, key: &ContentKey) -> PathBuf {
         let hex = key.to_hex();
-        self.root.join("objects").join(&hex[..2]).join(&hex[2..])
+        self.root
+            .join("objects")
+            .join(key.algorithm().name())
+            .join(&hex[..2])
+            .join(&hex[2..])
     }
 
     #[must_use]
@@ -70,7 +76,7 @@ impl Store {
             .mode(0o444)
             .open(&file)
             .map_err(|e| StoreError::io("create", &file, e))?;
-        let mut hasher = blake3::Hasher::new();
+        let mut hasher = Sha256::new();
         let mut buf = vec![0; 1 << 16];
         loop {
             let n = input
@@ -88,7 +94,7 @@ impl Store {
             .sync_all()
             .map_err(|e| StoreError::io("fsync", &file, e))?;
         Ok(Staged {
-            key: ContentKey::from_hash(&hasher.finalize()),
+            key: ContentKey::from_sha256(hasher),
             dir,
             file,
         })
@@ -198,7 +204,7 @@ fn sync_dir(dir: &Path) -> Result<(), StoreError> {
 
 fn hash_file(path: &Path) -> Result<ContentKey, StoreError> {
     let mut file = File::open(path).map_err(|e| StoreError::io("open", path, e))?;
-    let mut hasher = blake3::Hasher::new();
+    let mut hasher = Sha256::new();
     io::copy(&mut file, &mut hasher).map_err(|e| StoreError::io("read", path, e))?;
-    Ok(ContentKey::from_hash(&hasher.finalize()))
+    Ok(ContentKey::from_sha256(hasher))
 }
