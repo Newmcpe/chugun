@@ -6,6 +6,7 @@ mod depinfo;
 mod gather;
 mod key;
 mod macros;
+mod path_mode;
 mod policy;
 mod publish;
 mod session;

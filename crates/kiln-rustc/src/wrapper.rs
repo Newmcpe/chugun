@@ -19,8 +19,9 @@ use crate::allowlist::Allowlist;
 use crate::args;
 use crate::depinfo::expand_template;
 use crate::gather::{self, Gather};
-use crate::key::{self, Closure, DepInfoFlag};
+use crate::key;
 use crate::manifest;
+use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
 use crate::publish::{self, Miss, Published};
 use crate::session::{self, Session};
@@ -72,9 +73,15 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
         .map_err(internal(Stage::Setup))?;
     let cargo_home = cargo_home();
     let out_dir = absolute(&cwd, &unit.out_dir);
-    let roots = build_roots(&cwd, &out_dir, cargo_home.as_deref(), &toolchain.sysroot);
+    let path_mode = PathMode::choose(&unit, &cwd, cargo_home.as_deref());
+    let roots = build_roots(
+        &cwd,
+        &out_dir,
+        cargo_home.as_deref(),
+        &toolchain.sysroot,
+        path_mode,
+    );
     let allowlist = Allowlist::load(&cwd, cargo_home.clone()).map_err(internal(Stage::Setup))?;
-    let depinfo_flag = depinfo_flag(&toolchain);
     let gathered = gather::gather(&Gather {
         unit: &unit,
         toolchain: &toolchain,
@@ -83,10 +90,10 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
         env_hasher: &services.env_hasher,
         allowlist: &allowlist,
         cwd: &cwd,
-        depinfo_flag,
+        path_mode,
     })
     .map_err(internal(Stage::Key))?;
-    let closure = key::check_policy(&gathered.input)?;
+    key::check_policy(&gathered.input)?;
     let k1 = key::derive(&gathered.input);
     let session = Session {
         services: &services,
@@ -96,6 +103,7 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
         cwd: &cwd,
         cargo_home: cargo_home.as_deref(),
         out_dir,
+        path_mode,
     };
     if lookup(&session, &k1).map_err(Fallback::Internal)? == Probe::Hit {
         services
@@ -105,27 +113,23 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
     }
     let prepared = Prepared {
         k1,
-        closure,
+        allowlist: &allowlist,
         known_files: gathered.known_files,
-        depinfo_flag,
     };
     run_and_publish(&session, rustc, rest, &prepared).map_err(internal(Stage::Setup))
 }
 
-struct Prepared {
+struct Prepared<'a> {
     k1: kiln_action::digest::K1,
-    closure: Closure,
+    allowlist: &'a Allowlist,
     known_files: Vec<PathBuf>,
-    depinfo_flag: DepInfoFlag,
 }
 
-fn depinfo_flag(toolchain: &Toolchain) -> DepInfoFlag {
-    let wanted = std::env::var_os("KILN_BINARY_DEP_DEPINFO").is_some_and(|v| v == "1");
-    if wanted && toolchain.channel == Channel::Unstable {
-        DepInfoFlag::On
-    } else {
-        DepInfoFlag::Off
-    }
+/// Flags that the wrapper adds to a compile. They sit before the caller flags.
+fn injected_args(s: &Session<'_>) -> Vec<OsString> {
+    let mut spellings = vec![s.cwd.to_path_buf()];
+    spellings.extend(pwd_alias(s.cwd));
+    s.path_mode.flags(&spellings)
 }
 
 fn lookup(s: &Session<'_>, k1: &kiln_action::digest::K1) -> Result<Probe> {
@@ -150,7 +154,13 @@ fn lookup(s: &Session<'_>, k1: &kiln_action::digest::K1) -> Result<Probe> {
     .at(Stage::Lookup)
 }
 
-fn build_roots(cwd: &Path, out_dir: &Path, cargo_home: Option<&Path>, sysroot: &Path) -> Roots {
+fn build_roots(
+    cwd: &Path,
+    out_dir: &Path,
+    cargo_home: Option<&Path>,
+    sysroot: &Path,
+    path_mode: PathMode,
+) -> Roots {
     let name = RootName::new;
     let mut entries = vec![(name(session::CWD), cwd.to_path_buf())];
     if let Some(alias) = pwd_alias(cwd) {
@@ -162,7 +172,11 @@ fn build_roots(cwd: &Path, out_dir: &Path, cargo_home: Option<&Path>, sysroot: &
     entries.push((name(session::OUT), out_dir.to_path_buf()));
     entries.extend(cargo_home.map(|c| (name(session::CARGO_HOME), c.to_path_buf())));
     entries.push((name(session::SYSROOT), sysroot.to_path_buf()));
-    Roots::new(cwd, entries)
+    let roots = Roots::new(cwd, entries);
+    match path_mode {
+        PathMode::Remapped => roots.relative_only(name(session::CWD)),
+        PathMode::Pinned => roots,
+    }
 }
 
 fn target_root(out_dir: &Path) -> Option<PathBuf> {
@@ -188,14 +202,15 @@ fn run_and_publish(
     s: &Session<'_>,
     rustc: &OsString,
     rest: &[OsString],
-    p: &Prepared,
+    p: &Prepared<'_>,
 ) -> Result<Outcome> {
     let mut snapshot = Snapshot::default();
     for file in &p.known_files {
         snapshot.record(file);
     }
-    let mut run_args = rest.to_vec();
-    if p.depinfo_flag == DepInfoFlag::On {
+    let mut run_args = injected_args(s);
+    run_args.extend_from_slice(rest);
+    if s.toolchain.channel == Channel::Unstable && !has_binary_dep_depinfo(s.unit) {
         run_args.push("-Zbinary-dep-depinfo".into());
     }
     let run_start = Nanos::now();
@@ -211,11 +226,10 @@ fn run_and_publish(
         return Ok(Outcome::Done(status));
     }
     let miss = Miss {
-        closure: &p.closure,
+        allowlist: p.allowlist,
         snapshot: &snapshot,
         run: &run,
         run_start,
-        depinfo_flag: p.depinfo_flag,
     };
     let result = panic::catch_unwind(AssertUnwindSafe(|| publish::publish(s, &p.k1, &miss)));
     Ok(match result {
@@ -224,7 +238,17 @@ fn run_and_publish(
             Outcome::Done(status)
         }
         Ok(Ok(Published::Skipped(why))) => {
-            log.event(Event::MissUnpublished, &label, &why);
+            match why.policy().map(Fallback::from) {
+                Some(reason) => {
+                    log.event(
+                        Event::MissUnpublished,
+                        &label,
+                        &format_args!("reason={} {reason}", reason.key()),
+                    );
+                    log.count(&reason.key());
+                }
+                None => log.event(Event::MissUnpublished, &label, &why),
+            }
             Outcome::Done(status)
         }
         Ok(Err(e)) => Outcome::DoneWithError(status, e.at(Stage::Publish)),
@@ -232,5 +256,11 @@ fn run_and_publish(
             status,
             Error::new("panic while publishing").at(Stage::Publish),
         ),
+    })
+}
+
+fn has_binary_dep_depinfo(unit: &args::Unit) -> bool {
+    unit.opts.iter().any(|o| {
+        o.flag == "-Z" && o.value.as_deref().and_then(OsStr::to_str) == Some("binary-dep-depinfo")
     })
 }

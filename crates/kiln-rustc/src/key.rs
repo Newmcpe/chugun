@@ -1,21 +1,25 @@
 //! `K1` as a pure function of an explicit input snapshot. This module reads no file and no
 //! environment variable. The module `gather` fills the snapshot.
 
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::args::Opt;
-use kiln_action::digest::{ActionKind, Digest, EnvDigest, EnvName, K1, KeyHasher};
-
-pub const KIND: &str = "rustc-compile/v1";
+use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
 use crate::toolchain::Channel;
+use kiln_action::digest::{ActionKind, Digest, EnvDigest, EnvName, K1, KeyHasher};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DepInfoFlag {
-    Off,
-    On,
+pub const KIND: &str = "rustc-compile/v2";
+
+/// How the wrapper proves which proc macros ran.
+pub enum ClosureProof {
+    /// Stable: any proc-macro dylib in reach means pass-through, and K1 holds the search
+    /// directory contents.
+    Argv,
+    /// Unstable: binary dep-info lists the files that rustc loaded. They become reads of the
+    /// record. The digest names the allowlist that judged the macros of the record.
+    DepInfo(Digest),
 }
 
 pub enum TargetSpec {
@@ -37,80 +41,52 @@ pub struct SearchFile {
     pub digest: Digest,
 }
 
+pub struct LinkDirInput {
+    pub kind: String,
+    pub path: String,
+}
+
 pub struct EnvInput {
     pub name: EnvName,
     pub digest: EnvDigest,
 }
 
-/// Result of the allowlist check for one proc-macro dylib. `Ok` holds the manifest reader spec.
-pub struct MacroInput {
-    pub dylib: PathBuf,
-    pub attestation: Result<Option<String>, String>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ManifestDir {
-    Present,
-    Missing,
-}
-
 pub struct KeyInput {
     pub toolchain: Digest,
     pub channel: Channel,
+    pub sysroot: PathBuf,
     pub target_spec: TargetSpec,
     pub roots: Digest,
-    pub depinfo_flag: DepInfoFlag,
+    pub path_mode: PathMode,
+    pub proof: ClosureProof,
     pub opts: Vec<Opt>,
     pub input_path: OsString,
     pub externs: Vec<ExternInput>,
+    pub link_dirs: Vec<LinkDirInput>,
     pub search_files: Vec<SearchFile>,
     pub env: Vec<EnvInput>,
     pub root_source: Digest,
     pub loader_override: Option<String>,
-    pub macros: Vec<MacroInput>,
-    pub manifest_dir: ManifestDir,
-}
-
-/// What the proc-macro closure of a unit requires from the record.
-pub struct Closure {
-    pub macro_dylibs: BTreeSet<PathBuf>,
-    pub manifest_readers: BTreeSet<String>,
+    pub dylibs: Vec<PathBuf>,
 }
 
 /// Policy checks that decide whether the unit may enter the cache at all.
 ///
 /// # Errors
 /// Returns the policy that disables caching for this unit.
-pub fn check_policy(input: &KeyInput) -> Result<Closure, RustcPolicy> {
+pub fn check_policy(input: &KeyInput) -> Result<(), RustcPolicy> {
     if let Some(name) = &input.loader_override {
         return Err(RustcPolicy::LoaderEnvironment(name.clone()));
     }
     if let TargetSpec::Ambiguous(_) = input.target_spec {
         return Err(RustcPolicy::TargetNameViaSearchPath);
     }
-    let mut closure = Closure {
-        macro_dylibs: BTreeSet::new(),
-        manifest_readers: BTreeSet::new(),
-    };
-    for m in &input.macros {
-        if input.channel == Channel::Stable {
-            return Err(RustcPolicy::ProcMacroOnStable(m.dylib.clone()));
-        }
-        match &m.attestation {
-            Ok(reader) => closure.manifest_readers.extend(reader.clone()),
-            Err(why) => {
-                return Err(RustcPolicy::ProcMacroNotAllowlisted {
-                    dylib: m.dylib.clone(),
-                    why: why.clone(),
-                });
-            }
-        }
-        closure.macro_dylibs.insert(m.dylib.clone());
+    if input.channel == Channel::Stable
+        && let Some(dylib) = input.dylibs.first()
+    {
+        return Err(RustcPolicy::ProcMacroOnStable(dylib.clone()));
     }
-    if !closure.manifest_readers.is_empty() && input.manifest_dir == ManifestDir::Missing {
-        return Err(RustcPolicy::ManifestDirMissing);
-    }
-    Ok(closure)
+    Ok(())
 }
 
 #[must_use]
@@ -119,13 +95,15 @@ pub fn derive(input: &KeyInput) -> K1 {
     h.str("phase", "k1");
     h.digest("toolchain", &input.toolchain);
     h.digest("roots", &input.roots);
-    h.str(
-        "binary-dep-depinfo",
-        match input.depinfo_flag {
-            DepInfoFlag::On => "1",
-            DepInfoFlag::Off => "0",
-        },
-    );
+    h.os("sysroot", input.sysroot.as_os_str());
+    h.str("path-mode", &input.path_mode.key_marker());
+    match &input.proof {
+        ClosureProof::Argv => h.str("closure-proof", "argv"),
+        ClosureProof::DepInfo(allowlist) => {
+            h.str("closure-proof", "dep-info");
+            h.digest("allowlist", allowlist);
+        }
+    }
     match &input.target_spec {
         TargetSpec::Unspecified => h.str("target", ""),
         TargetSpec::Builtin(t) | TargetSpec::Ambiguous(t) => h.str("target-builtin", t),
@@ -138,6 +116,10 @@ pub fn derive(input: &KeyInput) -> K1 {
         if let Some(d) = &e.digest {
             h.digest("extern-digest", d);
         }
+    }
+    for dir in &input.link_dirs {
+        h.str("link-dir-kind", &dir.kind);
+        h.str("link-dir", &dir.path);
     }
     for f in &input.search_files {
         h.os("search-file", &f.name);

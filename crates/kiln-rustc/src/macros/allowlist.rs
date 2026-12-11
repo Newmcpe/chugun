@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::depinfo::DepInfo;
+use kiln_action::digest::{Digest, KeyHasher};
 use kiln_action::error::{Context, Result};
 use kiln_action::roots::absolute;
 
@@ -46,6 +47,7 @@ pub struct Allowlist {
     workspace: Vec<String>,
     project_root: Option<PathBuf>,
     cargo_home: Option<PathBuf>,
+    identity: Digest,
 }
 
 /// A macro that passed the allowlist. `reader` names the manifest projection spec, if any.
@@ -72,9 +74,12 @@ impl Allowlist {
             .ancestors()
             .map(|d| d.join("kiln.toml"))
             .find(|p| p.is_file());
+        let mut identity = KeyHasher::new("allowlist/v1");
+        identity.str("global", &global);
         let (workspace, project_root) = match project {
             Some(file) => {
                 let text = fs::read_to_string(&file).context(file.display())?;
+                identity.str("project", &text);
                 let parsed: ProjectFile = toml::from_str(&text).context(file.display())?;
                 let names = parsed
                     .macros
@@ -90,7 +95,14 @@ impl Allowlist {
             workspace,
             project_root,
             cargo_home,
+            identity: identity.finish(),
         })
+    }
+
+    /// Digest of the list texts. A change of a list changes every key that relies on it.
+    #[must_use]
+    pub fn identity(&self) -> Digest {
+        self.identity
     }
 
     /// Resolves the identity of a proc-macro dylib and checks it against the lists.

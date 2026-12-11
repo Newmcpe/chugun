@@ -16,7 +16,7 @@ One `K1` can have several records. A reader tries them newest first. The first p
 | `k1` | hex | Digest of the declared inputs. |
 | `k2` | hex | Digest of `k1` and the `reads` array. |
 | `tool` | string | First line of `rustc -vV`. For people only. |
-| `kind` | string | Action kind and schema version, `rustc-compile/v1`. Every key preimage starts with it. |
+| `kind` | string | Action kind and schema version, `rustc-compile/v2`. Every key preimage starts with it. |
 | `crate` | string | Crate name. For people only. |
 | `reads` | array | Facts that a consumer must check. |
 | `outputs` | array | Files that a hit writes to `--out-dir`. |
@@ -35,7 +35,7 @@ The keys are sorted. Digests are lower-case SHA-256 hex.
 | `roots` | `names`, `digest` | The digest of the named roots equals the producer one. |
 | `derived` | `spec`, `digest` | The tool recomputes the digest for `spec` and gets the same value. Today the tool derives the projection of `$CARGO_MANIFEST_DIR/Cargo.toml`. |
 
-A path is `$TOKEN/relative`, or an absolute path that is outside every root. For each file in dep-info there is one `file` read. For each Rust source file that is not the crate root there is one `absent` read for the other module path: `n.rs` gives `n/mod.rs`, and `n/mod.rs` gives `n.rs`. Rustc does not report these candidates.
+A path is `$TOKEN/relative`, or an absolute path that is outside every root. In `remapped` mode (see `WRAPPER.md`) an absolute path under the working directory also stays absolute, because `$CWD` stands for relative paths only. For each file in dep-info there is one `file` read. For each Rust source file that is not the crate root there is one `absent` read for the other module path: `n.rs` gives `n/mod.rs`, and `n/mod.rs` gives `n.rs`. Rustc does not report these candidates.
 
 ## Outputs
 

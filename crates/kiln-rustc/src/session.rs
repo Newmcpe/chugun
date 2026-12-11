@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::args::Unit;
+use crate::path_mode::PathMode;
 use crate::toolchain::Toolchain;
 use kiln_action::roots::Roots;
 use kiln_action::services::Services;
@@ -19,4 +20,5 @@ pub struct Session<'a> {
     pub cwd: &'a Path,
     pub cargo_home: Option<&'a Path>,
     pub out_dir: PathBuf,
+    pub path_mode: PathMode,
 }

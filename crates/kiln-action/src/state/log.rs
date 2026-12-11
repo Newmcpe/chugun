@@ -78,11 +78,15 @@ impl Log {
             Event::Passthrough
         };
         self.event(event, label, &format_args!("reason={} {why}", why.key()));
+        self.count(&why.key());
+    }
+
+    /// Counts one reason key in the store. The key names a fallback reason.
+    pub fn count(&self, key: &str) {
         if let Some(root) = &self.store_root {
             let dir = root.join("stats");
             let file = dir.join("fallbacks");
-            let written =
-                fs::create_dir_all(&dir).is_ok() && append(&file, &format!("{}\n", why.key()));
+            let written = fs::create_dir_all(&dir).is_ok() && append(&file, &format!("{key}\n"));
             if !written {
                 warn_unwritable(&file);
             }

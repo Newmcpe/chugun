@@ -10,7 +10,6 @@ pub enum RustcPolicy {
     NestedWrapper,
     LoaderEnvironment(String),
     TargetNameViaSearchPath,
-    ManifestDirMissing,
     ProcMacroOnStable(PathBuf),
     ProcMacroNotAllowlisted { dylib: PathBuf, why: String },
 }
@@ -40,7 +39,6 @@ impl RustcPolicy {
             Self::NestedWrapper => "nested-wrapper".into(),
             Self::LoaderEnvironment(_) => "loader-environment".into(),
             Self::TargetNameViaSearchPath => "target-name-via-search-path".into(),
-            Self::ManifestDirMissing => "manifest-dir-missing".into(),
             Self::ProcMacroOnStable(_) => "proc-macro-on-stable".into(),
             Self::ProcMacroNotAllowlisted { .. } => "proc-macro-not-allowlisted".into(),
         }
@@ -88,9 +86,6 @@ impl fmt::Display for RustcPolicy {
             Self::LoaderEnvironment(name) => write!(f, "loader environment variable {name}"),
             Self::TargetNameViaSearchPath => {
                 f.write_str("target name may resolve through RUST_TARGET_PATH")
-            }
-            Self::ManifestDirMissing => {
-                f.write_str("manifest reader macro without CARGO_MANIFEST_DIR")
             }
             Self::ProcMacroOnStable(p) => write!(
                 f,

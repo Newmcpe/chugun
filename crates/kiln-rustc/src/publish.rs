@@ -4,11 +4,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::allowlist::Allowlist;
 use crate::args::Emit;
 use crate::depinfo::{ChecksumFault, DepInfo};
-use crate::key::{self, Closure};
+use crate::key;
 use crate::manifest;
+use crate::path_mode::PathMode;
+use crate::policy::RustcPolicy;
 use crate::session::{self, Session};
+use crate::toolchain::Channel;
 use kiln_action::digest::{ActionKind, Digest, EnvName, K1, hash_file};
 use kiln_action::error::{Context, Error, Result};
 use kiln_action::record::{
@@ -19,11 +23,10 @@ use kiln_action::run::Run;
 use kiln_action::snapshot::{Nanos, Snapshot};
 
 pub struct Miss<'a> {
-    pub closure: &'a Closure,
+    pub allowlist: &'a Allowlist,
     pub snapshot: &'a Snapshot,
     pub run: &'a Run,
     pub run_start: Nanos,
-    pub depinfo_flag: key::DepInfoFlag,
 }
 
 pub enum Published {
@@ -40,7 +43,7 @@ pub enum Unpublished {
     ChecksumMismatch(PathBuf),
     FileChanged(PathBuf),
     FileUnreadable(PathBuf),
-    MacroOutsideClosure(PathBuf),
+    MacroNotAllowlisted { dylib: PathBuf, why: String },
     ExternNotListed(PathBuf),
     OutputMissing(String),
     TokenSeparator,
@@ -59,9 +62,11 @@ impl fmt::Display for Unpublished {
             }
             Self::FileChanged(p) => write!(f, "{} changed during the run", p.display()),
             Self::FileUnreadable(p) => write!(f, "{} cannot be hashed", p.display()),
-            Self::MacroOutsideClosure(p) => {
-                write!(f, "macro {} is outside the computed closure", p.display())
-            }
+            Self::MacroNotAllowlisted { dylib, why } => write!(
+                f,
+                "proc macro {} is not on the allowlist: {why}",
+                dylib.display()
+            ),
             Self::ExternNotListed(p) => write!(
                 f,
                 "dep-info does not list extern {}, so the flag had no effect",
@@ -71,6 +76,22 @@ impl fmt::Display for Unpublished {
             Self::TokenSeparator => f.write_str("captured text holds a token separator"),
             Self::BuildDirLeak => f.write_str("an output holds a build directory path"),
             Self::ManifestDirMissing => f.write_str("CARGO_MANIFEST_DIR is not set"),
+        }
+    }
+}
+
+impl Unpublished {
+    /// The policy reason for a refusal that is a decision, not a fault of the run.
+    #[must_use]
+    pub fn policy(&self) -> Option<RustcPolicy> {
+        match self {
+            Self::MacroNotAllowlisted { dylib, why } => {
+                Some(RustcPolicy::ProcMacroNotAllowlisted {
+                    dylib: dylib.clone(),
+                    why: why.clone(),
+                })
+            }
+            _ => None,
         }
     }
 }
@@ -125,16 +146,24 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
         .and_then(|t| DepInfo::parse(&t))
         .ok_or(Unpublished::DepInfoUnreadable)?;
     let mut reads = file_reads(s, m, &dep_info)?;
+    let readers = macro_readers(s, m, &dep_info)?;
+    reads.extend(twin_absence(s, &dep_info));
     reads.extend(absence_facts(s, &dep_info));
     reads.extend(env_facts(s, &dep_info));
-    if !m.closure.manifest_readers.is_empty() {
-        reads.extend(manifest_facts(s, m)?);
+    if !readers.is_empty() {
+        reads.extend(manifest_facts(s, &readers)?);
     }
     let (mut outputs, paths) = store_outputs(s)?;
-    reads.extend(leak_fact(s, &paths)?);
     let template = dep_info
         .template(s.roots)
         .ok_or(Unpublished::TokenSeparator)?;
+    let (Some(out), Some(err)) = (
+        s.roots.tokenize_bytes(stdout),
+        s.roots.tokenize_bytes(stderr),
+    ) else {
+        return Err(Unpublished::TokenSeparator.into());
+    };
+    reads.extend(leak_fact(s, &paths, &[&template, &out, &err])?);
     outputs.push(Output {
         role: Role::new("dep-info"),
         exposure: Exposure::Auxiliary,
@@ -143,12 +172,6 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
         blob: BlobKey(s.services.publish_bytes(&template)?),
         size: template.len() as u64,
     });
-    let (Some(out), Some(err)) = (
-        s.roots.tokenize_bytes(stdout),
-        s.roots.tokenize_bytes(stderr),
-    ) else {
-        return Err(Unpublished::TokenSeparator.into());
-    };
     let kind = ActionKind(key::KIND.to_owned());
     Ok(Record {
         v: FORMAT_VERSION,
@@ -192,7 +215,6 @@ fn file_reads(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<Vec<Read>> 
             ChecksumFault::Unreadable(p) => Unpublished::FileUnreadable(p),
             ChecksumFault::Mismatch(p) => Unpublished::ChecksumMismatch(p),
         })?;
-    check_closure(s, m, info)?;
     let mut reads = Vec::new();
     for file in info.files() {
         let path = absolute(s.cwd, file);
@@ -205,34 +227,71 @@ fn file_reads(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<Vec<Read>> 
             .file_digest(&path)
             .map_err(|_| Unpublished::FileUnreadable(path.clone()))?;
         reads.push(Read::File {
-            path: s.roots.tokenize_path(&path),
+            path: s.roots.tokenize_path(file),
             digest,
         });
     }
     Ok(reads)
 }
 
-/// Canary for the closure derived from argv. Needs `-Zbinary-dep-depinfo`.
-fn check_closure(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<()> {
-    if m.depinfo_flag == key::DepInfoFlag::Off {
-        return Ok(());
+/// With the dep-info proof, the loaded dynamic libraries are the proc macros that ran.
+/// Each must pass the allowlist, or the result stays out of the store.
+/// A dep-info that lacks an `--extern` file shows that `-Zbinary-dep-depinfo` had no effect.
+fn macro_readers(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<BTreeSet<String>> {
+    let mut readers = BTreeSet::new();
+    if s.toolchain.channel == Channel::Stable {
+        return Ok(readers);
     }
     let listed: BTreeSet<PathBuf> = info.files().iter().map(|f| absolute(s.cwd, f)).collect();
-    for dylib in listed
-        .iter()
-        .filter(|p| crate::gather::is_dylib(p) && !p.starts_with(&s.toolchain.sysroot))
-    {
-        if !m.closure.macro_dylibs.contains(dylib) {
-            return Err(Unpublished::MacroOutsideClosure(dylib.clone()).into());
-        }
-    }
     for ext in s.unit.externs.iter().filter_map(|e| e.path.as_ref()) {
         let ext = absolute(s.cwd, ext);
         if !listed.contains(&ext) {
             return Err(Unpublished::ExternNotListed(ext).into());
         }
     }
-    Ok(())
+    for dylib in listed
+        .iter()
+        .filter(|p| crate::gather::is_dylib(p) && !p.starts_with(&s.toolchain.sysroot))
+    {
+        match m.allowlist.attest(dylib, s.cwd) {
+            Ok(attested) => readers.extend(attested.reader),
+            Err(why) => {
+                return Err(Unpublished::MacroNotAllowlisted {
+                    dylib: dylib.clone(),
+                    why,
+                }
+                .into());
+            }
+        }
+    }
+    Ok(readers)
+}
+
+/// Rustc fails when two files of one crate match in two search directories. A copy of a
+/// loaded library under the same name in another search directory must therefore be absent.
+fn twin_absence(s: &Session<'_>, info: &DepInfo) -> Vec<Read> {
+    if s.toolchain.channel == Channel::Stable {
+        return Vec::new();
+    }
+    let mut facts = BTreeSet::new();
+    for file in info.files() {
+        let is_library = file
+            .extension()
+            .is_some_and(|e| matches!(e.to_str(), Some("rlib" | "rmeta" | "dylib" | "so")));
+        let (true, Some(name)) = (is_library, file.file_name()) else {
+            continue;
+        };
+        for dir in s.unit.link_dirs.iter().filter(|d| d.is_rust_search_dir()) {
+            let twin = dir.path.join(name);
+            if absolute(s.cwd, &twin) != absolute(s.cwd, file) {
+                facts.insert(s.roots.tokenize_path(&twin));
+            }
+        }
+    }
+    facts
+        .into_iter()
+        .map(|path| Read::Absent { path })
+        .collect()
 }
 
 /// Class 13: a module file `n.rs` can be shadowed by a new `n/mod.rs`, and the reverse.
@@ -244,7 +303,7 @@ fn absence_facts(s: &Session<'_>, info: &DepInfo) -> Vec<Read> {
         if path == root || path.extension().is_none_or(|e| e != "rs") {
             continue;
         }
-        if let Some(other) = module_complement(&path) {
+        if let Some(other) = module_complement(file) {
             facts.insert(s.roots.tokenize_path(&other));
         }
     }
@@ -280,17 +339,15 @@ fn env_facts(s: &Session<'_>, info: &DepInfo) -> Vec<Read> {
         .collect()
 }
 
-fn manifest_facts(s: &Session<'_>, m: &Miss<'_>) -> Gate<Vec<Read>> {
+fn manifest_facts(s: &Session<'_>, readers: &BTreeSet<String>) -> Gate<Vec<Read>> {
     let dir = std::env::var_os("CARGO_MANIFEST_DIR").ok_or(Unpublished::ManifestDirMissing)?;
-    Ok(
-        manifest::choose(&m.closure.manifest_readers, Path::new(&dir), s.cargo_home)
-            .into_iter()
-            .map(|(spec, digest)| Read::Derived {
-                spec: SpecId(spec),
-                digest,
-            })
-            .collect(),
-    )
+    Ok(manifest::choose(readers, Path::new(&dir), s.cargo_home)
+        .into_iter()
+        .map(|(spec, digest)| Read::Derived {
+            spec: SpecId(spec),
+            digest,
+        })
+        .collect())
 }
 
 type Stored = (Vec<Output>, Vec<PathBuf>);
@@ -335,21 +392,32 @@ fn rlib_exposure(s: &Session<'_>) -> Exposure {
 }
 
 /// Class 6.4, post-run part: a root that K1 does not pin must not sit in the artifact
-/// unless the record pins it too.
-fn leak_fact(s: &Session<'_>, paths: &[PathBuf]) -> Gate<Option<Read>> {
+/// unless the record pins it too. With a remapped working directory, the key does not pin it,
+/// so its path in an output (for example from `env!("CARGO_MANIFEST_DIR")`) pins the record.
+/// `texts` are the tokenized text outputs.
+fn leak_fact(s: &Session<'_>, paths: &[PathBuf], texts: &[&[u8]]) -> Gate<Option<Read>> {
     let floating = [RootName::new(session::TARGET), RootName::new(session::OUT)];
+    let cwd = [RootName::new(session::CWD)];
+    let remapped = s.path_mode == PathMode::Remapped;
+    let mut pinned = Vec::new();
+    let mut in_cwd = false;
     for path in paths {
         let bytes = fs::read(path).context(path.display())?;
-        if s.roots.contains_root_text(&bytes, &floating) {
-            let target = [RootName::new(session::TARGET)];
-            if s.roots.root(&target[0]).is_none() {
+        if s.roots.contains_root_text(&bytes, &floating) && pinned.is_empty() {
+            let target = RootName::new(session::TARGET);
+            if s.roots.root(&target).is_none() {
                 return Err(Unpublished::BuildDirLeak.into());
             }
-            return Ok(Some(Read::Roots {
-                digest: s.roots.digest_of(&target),
-                names: target.to_vec(),
-            }));
+            pinned.push(target);
         }
+        in_cwd |= remapped && s.roots.contains_root_text(&bytes, &cwd);
     }
-    Ok(None)
+    in_cwd |= remapped && texts.iter().any(|t| s.roots.contains_root_text(t, &cwd));
+    if in_cwd {
+        pinned.extend(cwd);
+    }
+    Ok((!pinned.is_empty()).then(|| Read::Roots {
+        digest: s.roots.digest_of(&pinned),
+        names: pinned,
+    }))
 }

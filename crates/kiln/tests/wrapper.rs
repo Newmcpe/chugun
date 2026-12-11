@@ -179,7 +179,7 @@ fn hit_replays_diagnostics_and_rewrites_the_output_directory() {
     assert_eq!(miss.event, "miss-published");
     assert!(miss.stderr.contains("unused variable"));
     let record = fs::read_to_string(&walk(&lab.store().join("actions"))[0]).unwrap();
-    assert!(record.contains("\"kind\":\"rustc-compile/v1\""));
+    assert!(record.contains("\"kind\":\"rustc-compile/v2\""));
     assert!(record.contains("\"exposure\":\"interface\",\"form\":\"file\""));
     let hit = lab.unit("w").out(&second_out).run();
     assert_eq!(hit.event, "hit");
@@ -353,30 +353,32 @@ fn proc_macro_closure_needs_an_allowlist_entry_on_nightly() {
     let Some(nightly) = rustc(NIGHTLY) else {
         return;
     };
-    for flag in ["0", "1"] {
-        let lab = Lab::new(nightly.clone());
-        macro_chain(&lab);
-        let app = || app_unit(&lab).env("KILN_BINARY_DEP_DEPINFO", flag);
-        let denied = app().run();
-        assert_eq!(denied.event, "passthrough");
-        assert!(
-            denied.detail.contains("not on the allowlist"),
-            "{}",
-            denied.detail
-        );
+    let lab = Lab::new(nightly);
+    macro_chain(&lab);
+    let denied = app_unit(&lab).run();
+    assert_eq!(denied.event, "miss-unpublished");
+    assert!(
+        denied
+            .detail
+            .contains("reason=policy:proc-macro-not-allowlisted")
+            && denied.detail.contains("not on the allowlist"),
+        "{}",
+        denied.detail
+    );
+    let counters = fs::read_to_string(lab.store().join("stats/fallbacks")).unwrap();
+    assert!(
+        counters
+            .lines()
+            .all(|l| l == "policy:proc-macro-not-allowlisted")
+    );
 
-        lab.write("kiln.toml", "[[workspace-macro]]\nname = \"pm\"\n");
-        assert_eq!(app().run().event, "miss-published", "flag {flag}");
-        assert_eq!(app().run().event, "hit", "flag {flag}");
+    lab.write("kiln.toml", "[[workspace-macro]]\nname = \"pm\"\n");
+    assert_eq!(app_unit(&lab).run().event, "miss-published");
+    assert_eq!(app_unit(&lab).run().event, "hit");
 
-        lab.write("pm/src/lib.rs", &macro_source(43));
-        lab.unit("pm").proc_macro().build_plain();
-        assert_ne!(
-            app().run().event,
-            "hit",
-            "macro change must miss, flag {flag}"
-        );
-    }
+    lab.write("pm/src/lib.rs", &macro_source(43));
+    lab.unit("pm").proc_macro().build_plain();
+    assert_ne!(app_unit(&lab).run().event, "hit", "macro change must miss");
 }
 
 fn registry_chain(lab: &Lab) {
@@ -416,7 +418,7 @@ fn registry_macros_come_only_from_the_global_allowlist() {
     registry_chain(&lab);
     lab.write("kiln.toml", "[[workspace-macro]]\nname = \"pm\"\n");
     let denied = app_unit(&lab).run();
-    assert_eq!(denied.event, "passthrough");
+    assert_eq!(denied.event, "miss-unpublished");
     assert!(
         denied.detail.contains("not on the allowlist"),
         "{}",
@@ -472,4 +474,78 @@ fn registry_unit_shares_across_target_directories() {
     assert_eq!(unit("tree-a/out").run().event, "miss-published");
     assert_eq!(unit("tree-b/out").run().event, "hit");
     assert!(lab.work().join("tree-b/out/libdep-dep.rlib").is_file());
+}
+
+#[test]
+fn nightly_keys_on_loaded_files_not_on_the_search_directory() {
+    let Some(nightly) = rustc(NIGHTLY) else {
+        return;
+    };
+    let lab = Lab::new(nightly);
+    lab.write("base/src/lib.rs", "pub fn b() -> u32 { 1 }\n");
+    lab.write("mid/src/lib.rs", "pub fn m() -> u32 { base::b() }\n");
+    lab.write("app/src/lib.rs", "pub fn f() -> u32 { mid::m() }\n");
+    lab.unit("base").run();
+    lab.unit("mid").externs("base", "base", "rmeta").run();
+    let app = || {
+        lab.unit("app")
+            .externs("mid", "mid", "rmeta")
+            .search("base")
+    };
+    assert_eq!(app().run().event, "miss-published");
+    assert_eq!(app().run().event, "hit");
+
+    let deps = lab.out("base");
+    fs::write(deps.join("libunrelated-1.rlib"), "junk").unwrap();
+    fs::write(deps.join("libunrelated-1.dylib"), "junk").unwrap();
+    assert_eq!(
+        app().run().event,
+        "hit",
+        "an unrelated file changed the key"
+    );
+
+    fs::copy(
+        deps.join("libbase-base.rmeta"),
+        deps.join("libbase-base.rlib"),
+    )
+    .unwrap();
+    assert_eq!(
+        app().run().event,
+        "hit",
+        "a copy that rustc did not load must not matter"
+    );
+
+    lab.write("base/src/lib.rs", "pub fn b() -> u32 { 5 }\n");
+    lab.unit("base").run();
+    assert_ne!(
+        app().run().event,
+        "hit",
+        "a changed file that rustc loaded must miss"
+    );
+}
+
+#[test]
+fn absolute_source_paths_stay_literal_when_the_working_directory_is_remapped() {
+    let lab = stable_lab();
+    let data = lab.work().join("w1/data.bin");
+    for dir in ["w1", "w2"] {
+        lab.write(
+            &format!("{dir}/lib/src/lib.rs"),
+            &format!(
+                "pub const D: &[u8] = include_bytes!({:?});\n",
+                data.display().to_string()
+            ),
+        );
+    }
+    lab.write("w1/data.bin", "one");
+    let in_dir = |dir: &str| lab.unit("lib").cwd(&lab.work().join(dir));
+    assert_eq!(in_dir("w1").run().event, "miss-published");
+    assert_eq!(in_dir("w1").run().event, "hit");
+    assert_ne!(
+        in_dir("w2").run().event,
+        "hit",
+        "a record that names the old directory in its text needs that directory"
+    );
+    lab.write("w1/data.bin", "two");
+    assert_ne!(in_dir("w1").run().event, "hit");
 }

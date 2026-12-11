@@ -13,7 +13,6 @@ cargo build
 - `KILN_STORE` sets the store directory. The default is `~/Library/Caches/kiln` on macOS and `$XDG_CACHE_HOME/kiln` elsewhere.
 - `KILN_LOG_FILE` sets the log file. The default is `<store>/kiln.log`. `KILN_LOG=off` stops logging.
 - `KILN_STRICT=1` makes an internal kiln error fail the rustc call with exit status 70 and a message. See "Fail-open".
-- `KILN_BINARY_DEP_DEPINFO=1` makes the wrapper add `-Zbinary-dep-depinfo` to rustc on nightly. See "Proc macros".
 - `KILN_ALLOWLIST=<file>` replaces the global proc-macro allowlist.
 - Cargo can run the wrapper with `CARGO_INCREMENTAL=0` or without it. A unit with `-C incremental` is never cached.
 
@@ -58,19 +57,25 @@ With `KILN_STRICT=1`, an internal error fails the call: kiln prints the reason o
 
 ## Key phases
 
-A key is a pure function of an input snapshot (`key::KeyInput`). The module `key` reads no file and no environment variable. The module `key::gather` fills the snapshot. Every key starts with the action kind and schema version, `rustc-compile/v1`.
+A key is a pure function of an input snapshot (`key::KeyInput`). The module `key` reads no file and no environment variable. The module `key::gather` fills the snapshot. Every key starts with the action kind and schema version, `rustc-compile/v2`.
 
 Phase 1 is `K1`, a digest of the declared inputs:
 
 - the `rustc -vV` text, the digest of the rustc driver, and the digests of the standard library files for host and target;
 - the target-spec file digest;
 - the full normalized argument list, without `--out-dir`, with `--cfg` and `--check-cfg` sorted;
-- the digest of each `--extern` file, and the digests of all `.rmeta`, `.rlib` (when no `.rmeta` exists) and dynamic library files in every `-L dependency` and `-L crate` directory, and of all `.a` files in every `-L native` directory;
+- the digest of each `--extern` file, the kind and tokenized path of each `-L` directory, and the digests of all `.a` files in every `-L native` directory;
+- on stable only: the digests of all `.rmeta`, `.rlib` (when no `.rmeta` exists) and dynamic library files in every `-L dependency` and `-L crate` directory;
+- on nightly only: the digest of the allowlist texts;
 - keyed digests of the environment variables that rustc reads on its own, and of all `CARGO_*` variables except a deny list;
-- the digest of the crate root file;
-- the working directory and the Cargo home directory.
+- the digest of the crate root file, and the path of the sysroot;
+- the path mode, which names the token that stands for the working directory (see "Paths"), or `pinned` and the Cargo home and working directory paths.
+
+The flags that the wrapper adds (`-Zbinary-dep-depinfo` on nightly, and the remap flags) are not part of the argument list. The channel, the allowlist digest and the path mode stand for them in K1.
 
 Phase 2 is the read set of a record. A hit needs one record whose reads all hold. See `ACTION_RECORD.md`.
+
+On nightly, the wrapper always adds `-Zbinary-dep-depinfo`. Rustc then lists in dep-info each rmeta, rlib and dynamic library that it loaded. Each of them is a `file` read with a digest. K1 does not hold the content of the search directories, so a directory with extra files gives the same K1 and the same hit. One K1 can have several records, and a hit needs the record whose reads hold. A file that rustc did not load cannot change the result, with one exception: rustc fails when two files with the same name match in two search directories. For each loaded library, the record holds an `absent` read for the same file name in every other `-L dependency` and `-L crate` directory. Kiln and plain Cargo builds are not interchangeable on nightly, because the flag is a tracked option.
 
 ## Publish gates
 
@@ -82,15 +87,51 @@ The wrapper publishes a result only when all of these hold.
 4. Each file in dep-info has the same stat fingerprint (device, inode, size, mtime, ctime) before and after the run. A file that was not known before the run needs a `ctime` older than the run start.
 5. All expected outputs exist.
 6. The captured stdout and stderr hold no token separator byte (0x1f).
-7. With `KILN_BINARY_DEP_DEPINFO=1`: every dynamic library in dep-info is in the closure that argv gave, and dep-info lists every `--extern`.
+7. On nightly: dep-info lists every `--extern` file, which shows that the flag had effect, and every dynamic library outside the sysroot passes the allowlist. See "Proc macros".
 
 ## Paths
-
-K1 pins the working directory and the Cargo home. A unit in another working directory misses. Registry crates run in their package directory, so they share across worktrees. Workspace members do not share across worktrees in M2a, because the remap strategy is not built.
 
 A record names every path by token: `$CWD`, `$CARGO_HOME`, `$TARGET`, `$OUT`, `$SYSROOT`. A hit resolves tokens against the roots of the new call. `$OUT` is `--out-dir`. `$TARGET` is the parent of the `build` or `deps` directory above `--out-dir`. Captured stderr, stdout and dep-info are stored with tokens and expanded on a hit. The new `--out-dir` therefore appears in replayed artifact messages.
 
 If an output holds the text of `$TARGET`, the record gets a `roots` read. A consumer then needs the same target directory.
+
+### Path modes
+
+The wrapper has two path modes for the working directory.
+
+- `remapped`: the input path is relative, the working directory is outside the Cargo home, and the caller gave no `--remap-path-scope`. The wrapper puts `--remap-path-prefix=<cwd>=/kiln/cwd` before the caller arguments, for the working directory and for the `PWD` spelling of it. A later caller flag wins. K1 holds the token and not the working directory, so workspace members share across worktrees. Cargo gives a relative input path to workspace members only.
+- `pinned`: all other calls, such as registry crates. K1 holds the working directory and the Cargo home, as before. Registry crates run in their package directory, so they share across worktrees in any case.
+
+The wrapper keeps the default remap scope. The metadata of a crate holds its source paths with the diagnostics scope applied. A narrower scope leaves the real path in the rmeta, and the unit cannot share.
+
+A `$CWD` token applies to relative paths only. A relative path that rustc reads (dep-info, `-L` directories) becomes `$CWD/<path>` in a read. An absolute path under the working directory comes from source text, such as `include_bytes!("/abs/file")`. It stays literal in reads, in dep-info and in captured output, because the same source text reads the same file in every worktree. The sysroot path is a key input. Rustc writes it into debuginfo when `rust-src` is installed.
+
+After the run, the wrapper looks for the working directory path in the outputs (rlib, rmeta, dep-info, stdout and stderr). A hit makes a `roots` read for `$CWD`, so the record needs the same path. This is a safety net for what the remap does not cover.
+
+### Environment values that hold a path
+
+`CARGO_*` variables such as `CARGO_MANIFEST_DIR` and `CARGO_MANIFEST_PATH` hold the worktree path. In `remapped` mode, K1 holds the digest of the value with the working directory replaced by a token. This is safe only because of this rule: a variable that dep-info lists in a `# env-dep:` line (read through `env!` or `option_env!`) gets an `env` read with the digest of the real value. A unit that embeds `env!("CARGO_MANIFEST_DIR")` therefore hits only in the same directory. Other variables, such as the ones in `KEY_ENV`, keep their real value in K1.
+
+Allowlisted proc macros assume this: a `safe` macro reads no environment variable and no file and calls no `current_dir`. A `manifest` macro reads only `$CARGO_MANIFEST_DIR/Cargo.toml` and puts no path in its output. A macro that breaks this assumption leaks a path that kiln does not see.
+
+### Other path sources
+
+- `file!()`, `Location::caller()` and `#[track_caller]` use the relative input path, or the token path after the remap.
+- `include_str!` and `include_bytes!` put the file content in the output. Dep-info lists the file, and the record has a `file` read.
+- Debuginfo uses the token for the working directory.
+- The dep-info that a hit writes holds the paths of the new call: the relative source paths stay relative, `$TARGET` and `$OUT` expand, and `# env-dep:` values come from the current environment. Cargo reads it as fresh. A test checks this.
+
+### Debugger cost
+
+Backtraces, panic locations from debuginfo, and debugger paths show `/kiln/cwd/...` instead of the worktree path for workspace members. Diagnostics of rustc for spans in another workspace crate also show the token. In lldb, map the token back:
+
+```
+settings set target.source-map /kiln/cwd /path/to/worktree
+```
+
+Put the command in `~/.lldbinit`, or in a project `.lldbinit`, for the worktree that you debug. With gdb, use `set substitute-path /kiln/cwd /path/to/worktree`.
+
+Proc-macro crates, binaries and build scripts pass through and are built without the remap. A workspace proc-macro dylib therefore holds the worktree path, and dependents that load it do not share across worktrees.
 
 ## Environment
 
@@ -98,10 +139,12 @@ The wrapper starts rustc with the environment that Cargo gave. It does not clear
 
 ## Proc macros
 
-A proc-macro dynamic library can reach a unit by `--extern` or by a `-L` directory. The wrapper finds every such library in argv and puts its digest in K1.
+A proc-macro dynamic library can reach a unit by `--extern` or by a `-L` directory.
 
-- Stable toolchain: any such library means pass through. This is conservative, because stable gives no way to prove the closure.
-- Nightly toolchain: each library must pass the allowlist. The wrapper reads the identity from the `.d` file that Cargo leaves next to the library. A registry macro must be in the global list (`allowlist/registry.toml`) with the same version. A workspace macro must be in the nearest `kiln.toml` above the working directory.
+- Stable toolchain: any such library in argv or in a search directory means pass through. This is conservative, because stable gives no way to prove the closure.
+- Nightly toolchain: the wrapper does not decide before the run. A lookup runs first, and a hit needs the record reads to hold, among them the digest of each loaded macro library. On a miss, rustc runs, and the dynamic libraries in the binary dep-info (outside the sysroot) are the macros that ran. Each must pass the allowlist. If one does not, the wrapper publishes nothing, logs `miss-unpublished` with `reason=policy:proc-macro-not-allowlisted`, and counts the reason in `<store>/stats/fallbacks`.
+
+The wrapper reads the identity of a macro from the `.d` file that Cargo leaves next to the library. A registry macro must be in the global list (`allowlist/registry.toml`) with the same version. A workspace macro must be in the nearest `kiln.toml` above the working directory.
 
 ```toml
 [[workspace-macro]]
@@ -110,6 +153,6 @@ name = "my_macros"
 
 A project `kiln.toml` cannot allow a registry macro.
 
-A macro of class `manifest` reads `Cargo.toml`. The record then holds a `derived` read. The wrapper uses the projection spec of the allowlist entry, or the digest of `Cargo.toml` and `Cargo.toml.orig` when the spec does not apply.
+A hit does not look at the allowlist again. K1 therefore holds the digest of the allowlist texts. A change of a list, such as the removal of a macro, gives new keys, and old records cannot hit.
 
-`-Zbinary-dep-depinfo` makes rustc list the dynamic libraries that it loads. With `KILN_BINARY_DEP_DEPINFO=1` the wrapper uses the list as a publish check. The flag is a tracked rustc option, so it changes the bytes of `.rmeta` and `.rlib` files (16 bytes differ in the `.rmeta` of the test crate). Cargo accepts the longer dep-info and builds fresh. The flag is off by default for this reason.
+A macro of class `manifest` reads `Cargo.toml`. The record then holds a `derived` read. The wrapper uses the projection spec of the allowlist entry, or the digest of `Cargo.toml` and `Cargo.toml.orig` when the spec does not apply. A unit with such a macro needs `CARGO_MANIFEST_DIR`; without it the result is not published.

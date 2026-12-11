@@ -37,6 +37,7 @@ const SEP: u8 = 0x1f;
 pub struct Roots {
     entries: Vec<(RootName, PathBuf)>,
     cwd: PathBuf,
+    relative_only: Option<RootName>,
 }
 
 impl Roots {
@@ -53,7 +54,20 @@ impl Roots {
         Self {
             entries: ordered,
             cwd: cwd.to_path_buf(),
+            relative_only: None,
         }
+    }
+
+    /// Makes the named root resolve and tokenize relative paths only. An absolute path or
+    /// text under that root stays literal, because rustc read it as a literal.
+    #[must_use]
+    pub fn relative_only(mut self, name: RootName) -> Self {
+        self.relative_only = Some(name);
+        self
+    }
+
+    fn skipped(&self, name: &RootName, include_relative_only: bool) -> bool {
+        !include_relative_only && self.relative_only.as_ref() == Some(name)
     }
 
     #[must_use]
@@ -66,8 +80,12 @@ impl Roots {
 
     #[must_use]
     pub fn tokenize_path(&self, path: &Path) -> TokenPath {
+        let relative = path.is_relative();
         let abs = absolute(&self.cwd, path);
         for (name, root) in &self.entries {
+            if self.skipped(name, relative) {
+                continue;
+            }
             if let Ok(rest) = abs.strip_prefix(root) {
                 return TokenPath(if rest.as_os_str().is_empty() {
                     format!("${name}")
@@ -97,11 +115,25 @@ impl Roots {
     /// already holds a token separator, because the expansion would then be ambiguous.
     #[must_use]
     pub fn tokenize_bytes(&self, text: &[u8]) -> Option<Vec<u8>> {
+        self.tokenize_text(text, false)
+    }
+
+    /// Like `tokenize_bytes`, but also replaces text under the relative-only root.
+    /// For values that only a key reads, never for text that a consumer expands.
+    #[must_use]
+    pub fn tokenize_everywhere(&self, text: &[u8]) -> Option<Vec<u8>> {
+        self.tokenize_text(text, true)
+    }
+
+    fn tokenize_text(&self, text: &[u8], everywhere: bool) -> Option<Vec<u8>> {
         if text.contains(&SEP) {
             return None;
         }
         let mut out = text.to_vec();
         for (name, root) in &self.entries {
+            if self.skipped(name, everywhere) {
+                continue;
+            }
             out = replace_all(&out, root.as_os_str().as_bytes(), &name.marker());
         }
         Some(out)

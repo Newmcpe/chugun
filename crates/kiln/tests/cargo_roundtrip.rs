@@ -12,10 +12,14 @@ fn write(root: &Path, rel: &str, text: &str) {
 }
 
 fn cargo(root: &Path, store: &Path, args: &[&str]) -> String {
+    cargo_with(Path::new(env!("CARGO_BIN_EXE_kiln")), root, store, args)
+}
+
+fn cargo_with(wrapper: &Path, root: &Path, store: &Path, args: &[&str]) -> String {
     let out = Command::new("cargo")
         .args(args)
         .current_dir(root)
-        .env("RUSTC_WRAPPER", env!("CARGO_BIN_EXE_kiln"))
+        .env("RUSTC_WRAPPER", wrapper)
         .env("KILN_STORE", store)
         .env("KILN_STRICT", "1")
         .env("CARGO_INCREMENTAL", "0")
@@ -85,4 +89,135 @@ fn cargo_accepts_delivered_outputs_as_fresh() {
     let again = cargo(&root, &store, &["build"]);
     assert!(!again.contains("Compiling"), "{again}");
     assert_eq!(events(&store).len(), 4);
+}
+
+fn workspace(root: &Path) {
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"a\", \"b\", \"c\"]\nresolver = \"3\"\n",
+    );
+    let manifest = |name: &str, deps: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n{deps}"
+        )
+    };
+    let a_dep = "a = { path = \"../a\" }\n";
+    write(root, "a/Cargo.toml", &manifest("a", ""));
+    write(root, "b/Cargo.toml", &manifest("b", a_dep));
+    write(root, "c/Cargo.toml", &manifest("c", a_dep));
+    write(
+        root,
+        "a/src/lib.rs",
+        "pub fn a() -> u32 { let v: Vec<u32> = Vec::new(); v[std::hint::black_box(0)] }\n\
+         pub const WHERE: &str = file!();\n",
+    );
+    write(root, "b/src/lib.rs", "pub fn b() -> u32 { a::a() + 1 }\n");
+    write(
+        root,
+        "c/src/lib.rs",
+        "pub const DIR: &str = env!(\"CARGO_MANIFEST_DIR\");\npub fn c() -> u32 { a::a() }\n",
+    );
+}
+
+fn sorted_events(store: &Path, from: usize) -> Vec<String> {
+    let mut events = events(store)[from..].to_vec();
+    events.sort();
+    events
+}
+
+fn library_bytes(root: &Path, krate: &str) -> Vec<(String, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.join("target/debug/build").join(krate)];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if path.is_dir() {
+                stack.push(path);
+            } else if name.starts_with(&format!("lib{krate}-"))
+                && matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("rlib" | "rmeta")
+                )
+            {
+                found.push((name, fs::read(path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn contains(haystack: &[u8], needle: &Path) -> bool {
+    let needle = needle.as_os_str().as_encoded_bytes();
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn workspace_members_share_across_worktrees_and_stay_correct() {
+    let dir = TempDir::new().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let store = base.join("store");
+    let one = base.join("one/ws");
+    let two = base.join("another-longer-name/ws");
+    workspace(&one);
+    workspace(&two);
+
+    cargo(&one, &store, &["build"]);
+    assert_eq!(
+        sorted_events(&store, 0),
+        ["miss-published a", "miss-published b", "miss-published c"]
+    );
+
+    let seen = events(&store).len();
+    cargo(&two, &store, &["build"]);
+    assert_eq!(
+        sorted_events(&store, seen),
+        ["hit a", "hit b", "miss-published c"],
+        "members share, and the member that embeds CARGO_MANIFEST_DIR does not"
+    );
+    let again = cargo(&two, &store, &["build"]);
+    assert!(!again.contains("Compiling"), "{again}");
+
+    let hit_bytes: Vec<_> = ["a", "b", "c"].map(|k| library_bytes(&two, k)).into();
+    for (krate, files) in ["a", "b", "c"].iter().zip(&hit_bytes) {
+        assert!(!files.is_empty(), "no output for {krate}");
+        for (name, bytes) in files {
+            assert!(!contains(bytes, &one), "{name} holds the other worktree");
+        }
+    }
+    assert!(
+        hit_bytes[2]
+            .iter()
+            .any(|(_, b)| contains(b, &two.join("c")))
+    );
+
+    let shim = base.join("remap-only.sh");
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nr=\"$1\"; shift\nexec \"$r\" --remap-path-prefix={}=/kiln/cwd \"$@\"\n",
+            two.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    cargo(&two, &store, &["clean"]);
+    cargo_with(&shim, &two, &store, &["build"]);
+    for (krate, hit) in ["a", "b", "c"].iter().zip(&hit_bytes) {
+        assert!(
+            library_bytes(&two, krate) == *hit,
+            "hit output of {krate} differs from a plain build with the same remap flags"
+        );
+    }
+
+    let seen = events(&store).len();
+    cargo(&one, &store, &["clean"]);
+    cargo(&one, &store, &["build"]);
+    assert_eq!(
+        sorted_events(&store, seen),
+        ["hit a", "hit b", "hit c"],
+        "the same path still hits for the env-embedding member"
+    );
 }

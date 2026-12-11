@@ -3,16 +3,17 @@
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use crate::allowlist::Allowlist;
 use crate::args::Unit;
 use crate::key::{
-    DepInfoFlag, EnvInput, ExternInput, KeyInput, MacroInput, ManifestDir, SearchFile, TargetSpec,
+    ClosureProof, EnvInput, ExternInput, KeyInput, LinkDirInput, SearchFile, TargetSpec,
 };
+use crate::path_mode::PathMode;
 use crate::session;
-use crate::toolchain::Toolchain;
+use crate::toolchain::{Channel, Toolchain};
 use kiln_action::digest::{Digest, EnvHasher, EnvName, hash_file};
 use kiln_action::error::{Context, Error, Result};
 use kiln_action::roots::{RootName, Roots, absolute};
@@ -55,7 +56,7 @@ pub struct Gather<'a> {
     pub env_hasher: &'a EnvHasher,
     pub allowlist: &'a Allowlist,
     pub cwd: &'a Path,
-    pub depinfo_flag: DepInfoFlag,
+    pub path_mode: PathMode,
 }
 
 pub struct Gathered {
@@ -69,9 +70,12 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
     let root_path = absolute(g.cwd, &g.unit.input);
     let mut known_files = vec![root_path.clone()];
     let externs = externs(g, &mut known_files)?;
-    let (search_files, dylibs) = search_files(g, &mut known_files)?;
-    let mut dylib_set = dylibs;
-    dylib_set.extend(
+    let proof = match g.toolchain.channel {
+        Channel::Stable => ClosureProof::Argv,
+        Channel::Unstable => ClosureProof::DepInfo(g.allowlist.identity()),
+    };
+    let (search_files, mut dylibs) = search_files(g, &proof, &mut known_files)?;
+    dylibs.extend(
         g.unit
             .externs
             .iter()
@@ -79,40 +83,46 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
             .filter(|p| is_dylib(p))
             .map(|p| absolute(g.cwd, p)),
     );
-    let macros = dylib_set
-        .into_iter()
-        .map(|dylib| MacroInput {
-            attestation: g.allowlist.attest(&dylib, g.cwd).map(|a| a.reader),
-            dylib,
-        })
-        .collect();
+    let roots_pinned: &[RootName] = match g.path_mode {
+        PathMode::Pinned => &[
+            RootName::new(session::CWD),
+            RootName::new(session::CARGO_HOME),
+        ],
+        PathMode::Remapped => &[RootName::new(session::CARGO_HOME)],
+    };
     let input = KeyInput {
         toolchain: g
             .toolchain
             .identity(g.unit.target.as_deref(), g.cache)
             .context("toolchain identity")?,
         channel: g.toolchain.channel,
+        sysroot: g.toolchain.sysroot.clone(),
         target_spec: target_spec(g)?,
-        roots: g.roots.digest_of(&[
-            RootName::new(session::CWD),
-            RootName::new(session::CARGO_HOME),
-        ]),
-        depinfo_flag: g.depinfo_flag,
+        roots: g.roots.digest_of(roots_pinned),
+        path_mode: g.path_mode,
+        proof,
         opts: g.unit.opts.clone(),
         input_path: g.unit.input.clone().into_os_string(),
         externs,
+        link_dirs: link_dirs(g),
         search_files,
-        env: environment(g.env_hasher),
+        env: environment(g),
         root_source: hash_file(&root_path).context("root source")?,
         loader_override: loader_override(),
-        macros,
-        manifest_dir: if std::env::var_os("CARGO_MANIFEST_DIR").is_some() {
-            ManifestDir::Present
-        } else {
-            ManifestDir::Missing
-        },
+        dylibs: dylibs.into_iter().collect(),
     };
     Ok(Gathered { input, known_files })
+}
+
+fn link_dirs(g: &Gather<'_>) -> Vec<LinkDirInput> {
+    g.unit
+        .link_dirs
+        .iter()
+        .map(|d| LinkDirInput {
+            kind: d.kind.clone().unwrap_or_default(),
+            path: g.roots.tokenize_path(&d.path).to_string(),
+        })
+        .collect()
 }
 
 fn loader_override() -> Option<String> {
@@ -164,22 +174,21 @@ fn externs(g: &Gather<'_>, known: &mut Vec<PathBuf>) -> Result<Vec<ExternInput>>
         .collect()
 }
 
-/// Every library file in a Rust search directory can be loaded by rustc, so its content
-/// is a key input. The same holds for static archives in native search directories,
-/// which rustc bundles into an rlib. A `.rmeta` stands for its `.rlib`, because an rlib may still be in
-/// progress while a pipelined dependent starts.
+/// With the argv proof, every library file in a Rust search directory can be loaded by rustc,
+/// so its content is a key input. With the dep-info proof, only the files that rustc loaded
+/// matter, and the record reads them. Static archives in native search directories stay key
+/// inputs in both cases, because rustc bundles them into an rlib. A `.rmeta` stands for its
+/// `.rlib`, because an rlib may still be in progress while a pipelined dependent starts.
 fn search_files(
     g: &Gather<'_>,
+    proof: &ClosureProof,
     known: &mut Vec<PathBuf>,
 ) -> Result<(Vec<SearchFile>, BTreeSet<PathBuf>)> {
     let mut found = Vec::new();
     let mut dylibs = BTreeSet::new();
-    for dir in g
-        .unit
-        .link_dirs
-        .iter()
-        .filter(|d| d.is_rust_search_dir() || d.is_native_dir())
-    {
+    for dir in g.unit.link_dirs.iter().filter(|d| {
+        d.is_native_dir() || (d.is_rust_search_dir() && matches!(proof, ClosureProof::Argv))
+    }) {
         let Ok(listing) = fs::read_dir(absolute(g.cwd, &dir.path)) else {
             continue;
         };
@@ -225,7 +234,10 @@ pub fn is_dylib(path: &Path) -> bool {
     )
 }
 
-fn environment(hasher: &EnvHasher) -> Vec<EnvInput> {
+/// A `CARGO_*` value with a path in it may only differ by the working directory. The key
+/// then holds the tokenized value. A unit that reads the variable with `env!` gets an `env`
+/// read of the real value, so such a record still needs the same path.
+fn environment(g: &Gather<'_>) -> Vec<EnvInput> {
     let mut names: BTreeSet<EnvName> = KEY_ENV.iter().map(|n| EnvName((*n).to_owned())).collect();
     names.extend(
         std::env::vars_os()
@@ -235,9 +247,20 @@ fn environment(hasher: &EnvHasher) -> Vec<EnvInput> {
     );
     names
         .into_iter()
-        .map(|name| EnvInput {
-            digest: hasher.digest(&name, std::env::var_os(&name.0).as_deref()),
-            name,
+        .map(|name| {
+            let value = std::env::var_os(&name.0);
+            let tokenized = (g.path_mode == PathMode::Remapped && name.0.starts_with("CARGO_"))
+                .then(|| {
+                    let text = g.roots.tokenize_everywhere(value.as_deref()?.as_bytes())?;
+                    Some(OsString::from_vec(text))
+                })
+                .flatten();
+            EnvInput {
+                digest: g
+                    .env_hasher
+                    .digest(&name, tokenized.as_deref().or(value.as_deref())),
+                name,
+            }
         })
         .collect()
 }
