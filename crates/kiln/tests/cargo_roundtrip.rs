@@ -221,3 +221,93 @@ fn workspace_members_share_across_worktrees_and_stay_correct() {
         "the same path still hits for the env-embedding member"
     );
 }
+
+const NIGHTLY: &str = "nightly-2026-09-02";
+
+fn nightly_installed() -> bool {
+    Command::new("rustup")
+        .args(["which", "--toolchain", NIGHTLY, "rustc"])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn read_gap_workspace(root: &Path, base_alias: &str) {
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"base\", \"mid\", \"top\"]\nresolver = \"3\"\n",
+    );
+    let manifest = |name: &str, deps: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\n{deps}"
+        )
+    };
+    write(root, "base/Cargo.toml", &manifest("base", ""));
+    write(
+        root,
+        "mid/Cargo.toml",
+        &manifest("mid", "base = { path = \"../base\" }\n"),
+    );
+    write(
+        root,
+        "top/Cargo.toml",
+        &manifest("top", "mid = { path = \"../mid\" }\n"),
+    );
+    write(
+        root,
+        "base/src/lib.rs",
+        &format!("pub type Id = {base_alias};\n"),
+    );
+    write(root, "mid/src/lib.rs", "pub fn make() -> base::Id { 7 }\n");
+    write(
+        root,
+        "top/src/lib.rs",
+        "pub fn size() -> usize { std::mem::size_of_val(&mid::make()) }\n",
+    );
+}
+
+#[test]
+fn read_gap_edit_through_types_never_hits_and_returning_hits() {
+    if !nightly_installed() {
+        return;
+    }
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("ws");
+    let store = dir.path().join("store");
+    let build = || {
+        let kiln = Path::new(env!("CARGO_BIN_EXE_kiln"));
+        cargo_with(kiln, &root, &store, &[&format!("+{NIGHTLY}"), "build"]);
+    };
+
+    read_gap_workspace(&root, "u32");
+    build();
+    assert_eq!(
+        sorted_events(&store, 0),
+        [
+            "miss-published base",
+            "miss-published mid",
+            "miss-published top"
+        ]
+    );
+
+    let seen = events(&store).len();
+    read_gap_workspace(&root, "u64");
+    build();
+    assert_eq!(
+        sorted_events(&store, seen),
+        [
+            "miss-published base",
+            "miss-published mid",
+            "miss-published top"
+        ],
+        "top has the same source and reaches base only through types"
+    );
+
+    let seen = events(&store).len();
+    read_gap_workspace(&root, "u32");
+    build();
+    assert_eq!(
+        sorted_events(&store, seen),
+        ["hit base", "hit mid", "hit top"]
+    );
+}
