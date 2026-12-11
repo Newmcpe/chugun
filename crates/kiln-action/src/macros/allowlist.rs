@@ -1,0 +1,173 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::depinfo::DepInfo;
+use crate::error::{Context, Result};
+use crate::roots::absolute;
+
+const GLOBAL: &str = include_str!("../../allowlist/registry.toml");
+
+#[derive(Deserialize)]
+struct GlobalFile {
+    #[serde(default, rename = "macro")]
+    entries: Vec<Entry>,
+}
+
+#[derive(Deserialize, Clone)]
+struct Entry {
+    name: String,
+    version: String,
+    class: Class,
+    reader: Option<String>,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Class {
+    Safe,
+    Manifest,
+}
+
+#[derive(Deserialize)]
+struct ProjectFile {
+    #[serde(default, rename = "workspace-macro")]
+    macros: Vec<ProjectEntry>,
+}
+
+#[derive(Deserialize)]
+struct ProjectEntry {
+    name: String,
+}
+
+pub struct Allowlist {
+    registry: Vec<Entry>,
+    workspace: Vec<String>,
+    project_root: Option<PathBuf>,
+    cargo_home: Option<PathBuf>,
+}
+
+/// A macro that passed the allowlist. `reader` names the manifest projection spec, if any.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Attested {
+    pub reader: Option<String>,
+}
+
+impl Allowlist {
+    /// Loads the global list and the nearest project `kiln.toml` above `cwd`.
+    /// The project file lists workspace macros only. Registry macros come from the global list.
+    ///
+    /// # Errors
+    /// Returns an error when a list file cannot be read or parsed.
+    pub fn load(cwd: &Path, cargo_home: Option<PathBuf>) -> Result<Self> {
+        let global = match std::env::var_os("KILN_ALLOWLIST") {
+            Some(path) => fs::read_to_string(&path).context("read KILN_ALLOWLIST")?,
+            None => GLOBAL.to_owned(),
+        };
+        let registry = toml::from_str::<GlobalFile>(&global)
+            .context("parse global allowlist")?
+            .entries;
+        let project = cwd
+            .ancestors()
+            .map(|d| d.join("kiln.toml"))
+            .find(|p| p.is_file());
+        let (workspace, project_root) = match project {
+            Some(file) => {
+                let text = fs::read_to_string(&file).context(file.display())?;
+                let parsed: ProjectFile = toml::from_str(&text).context(file.display())?;
+                let names = parsed
+                    .macros
+                    .into_iter()
+                    .map(|m| normalize(&m.name))
+                    .collect();
+                (names, file.parent().map(Path::to_path_buf))
+            }
+            None => (Vec::new(), None),
+        };
+        Ok(Self {
+            registry,
+            workspace,
+            project_root,
+            cargo_home,
+        })
+    }
+
+    /// Resolves the identity of a proc-macro dylib and checks it against the lists.
+    /// Identity comes from the dep-info file that Cargo leaves next to the dylib.
+    /// A macro whose identity cannot be resolved is not attested.
+    ///
+    /// # Errors
+    /// Returns the reason when the macro is not attested.
+    pub fn attest(&self, dylib: &Path, cwd: &Path) -> std::result::Result<Attested, String> {
+        let stem = dylib
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_prefix("lib"))
+            .ok_or("macro dylib name")?;
+        let (name, _hash) = stem
+            .rsplit_once('-')
+            .ok_or("macro dylib name has no hash")?;
+        let dep_file = dylib.with_file_name(format!("{stem}.d"));
+        let text = fs::read(&dep_file).map_err(|_| format!("no dep-info for macro {name}"))?;
+        let root = DepInfo::parse(&text)
+            .and_then(|d| d.files().first().cloned())
+            .ok_or_else(|| format!("unreadable dep-info for macro {name}"))?;
+        let root = absolute(cwd, &root);
+        if let Some(pkg) = self.registry_package(&root) {
+            return self.attest_registry(&pkg, name);
+        }
+        let in_project = self
+            .project_root
+            .as_ref()
+            .is_some_and(|p| root.starts_with(p));
+        if in_project && self.workspace.contains(&normalize(name)) {
+            return Ok(Attested { reader: None });
+        }
+        Err(format!("macro {name} is not on the allowlist"))
+    }
+
+    fn registry_package(&self, source: &Path) -> Option<String> {
+        let base = self.cargo_home.as_ref()?.join("registry").join("src");
+        let rest = source.strip_prefix(base).ok()?;
+        let mut parts = rest.components();
+        parts.next()?;
+        Some(parts.next()?.as_os_str().to_str()?.to_owned())
+    }
+
+    fn attest_registry(&self, pkg: &str, name: &str) -> std::result::Result<Attested, String> {
+        let (pkg_name, version) = split_package_dir(pkg).ok_or("registry package dir name")?;
+        if normalize(pkg_name) != normalize(name) {
+            return Err(format!("macro {name} sources belong to {pkg_name}"));
+        }
+        let entry = self
+            .registry
+            .iter()
+            .find(|e| normalize(&e.name) == normalize(pkg_name) && e.version == version)
+            .ok_or_else(|| format!("macro {pkg} is not on the allowlist"))?;
+        let reader = (entry.class == Class::Manifest)
+            .then(|| entry.reader.clone())
+            .flatten();
+        if entry.class == Class::Manifest && reader.is_none() {
+            return Err(format!("macro {pkg} has no manifest reader spec"));
+        }
+        Ok(Attested { reader })
+    }
+}
+
+fn normalize(name: &str) -> String {
+    name.replace('-', "_")
+}
+
+/// Splits `name-1.2.3` at the first dash that is followed by a semantic version.
+fn split_package_dir(dir: &str) -> Option<(&str, &str)> {
+    dir.match_indices('-').find_map(|(at, _)| {
+        let version = &dir[at + 1..];
+        let core = version.split(['-', '+']).next()?;
+        let numeric = core.split('.').count() == 3
+            && core
+                .split('.')
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        numeric.then(|| (&dir[..at], version))
+    })
+}

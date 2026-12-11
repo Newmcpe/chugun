@@ -1,0 +1,84 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use kiln_store::{Store, Verify};
+
+use crate::digest::EnvHasher;
+use crate::error::{Context, Error, Result};
+use crate::log::Log;
+use crate::record::ActionCache;
+use crate::snapshot::DigestCache;
+
+static TEMP: AtomicU64 = AtomicU64::new(0);
+
+pub struct Services {
+    pub root: PathBuf,
+    pub store: Store,
+    pub actions: ActionCache,
+    pub digests: DigestCache,
+    pub env_hasher: EnvHasher,
+}
+
+impl Services {
+    /// The store root comes from `KILN_STORE`, or the platform cache directory.
+    ///
+    /// # Errors
+    /// Returns an error when no location can be found or the directories cannot be created.
+    pub fn open() -> Result<Self> {
+        let root = store_root()?;
+        let store = Store::open(&root, Verify::Full)?;
+        let env_hasher = EnvHasher::open(&root.join("hmac.key"))?;
+        Ok(Self {
+            actions: ActionCache::new(root.join("actions")),
+            digests: DigestCache::new(root.join("statcache")),
+            store,
+            env_hasher,
+            root,
+        })
+    }
+
+    #[must_use]
+    pub fn log(&self) -> Log {
+        Log::new(Some(&self.root))
+    }
+
+    #[must_use]
+    pub fn probe_dir(&self) -> PathBuf {
+        self.root.join("probe")
+    }
+
+    /// Writes `bytes` to a private temporary file and publishes it as a blob.
+    ///
+    /// # Errors
+    /// Returns an error when the blob cannot be written.
+    pub fn publish_bytes(&self, bytes: &[u8]) -> Result<kiln_store::ContentKey> {
+        let dir = self.root.join("tmp");
+        fs::create_dir_all(&dir).context(dir.display())?;
+        let file = dir.join(format!(
+            "{}-{}",
+            process::id(),
+            TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::write(&file, bytes).context(file.display())?;
+        let key = self.store.publish(&file);
+        let _ = fs::remove_file(&file);
+        Ok(key?)
+    }
+}
+
+fn store_root() -> Result<PathBuf> {
+    if let Some(dir) = std::env::var_os("KILN_STORE") {
+        return Ok(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("HOME").ok_or_else(|| Error::new("HOME is not set"))?;
+    let home = Path::new(&home);
+    Ok(if cfg!(target_os = "macos") {
+        home.join("Library/Caches/kiln")
+    } else {
+        std::env::var_os("XDG_CACHE_HOME")
+            .map_or_else(|| home.join(".cache"), PathBuf::from)
+            .join("kiln")
+    })
+}

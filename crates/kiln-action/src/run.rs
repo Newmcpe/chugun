@@ -1,0 +1,51 @@
+use std::ffi::OsString;
+use std::io::{self, Read, Write};
+use std::process::{Command, Stdio};
+use std::thread;
+
+pub struct Run {
+    pub code: Option<i32>,
+    pub stdout: Option<Vec<u8>>,
+    pub stderr: Option<Vec<u8>>,
+}
+
+/// Runs rustc and copies its output to ours while it runs, so Cargo sees pipelined
+/// artifact notifications at the same time as with plain rustc.
+///
+/// # Errors
+/// Returns an error when rustc cannot be started.
+pub fn tee(rustc: &OsString, args: &[OsString]) -> io::Result<Run> {
+    let mut child = Command::new(rustc)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let out = child
+        .stdout
+        .take()
+        .map(|s| thread::spawn(move || forward(s, io::stdout())));
+    let err = child
+        .stderr
+        .take()
+        .map(|s| thread::spawn(move || forward(s, io::stderr())));
+    let status = child.wait()?;
+    let collect = |h: Option<thread::JoinHandle<Option<Vec<u8>>>>| h?.join().ok()?;
+    Ok(Run {
+        code: status.code(),
+        stdout: collect(out),
+        stderr: collect(err),
+    })
+}
+
+fn forward(mut from: impl Read, mut to: impl Write) -> Option<Vec<u8>> {
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = from.read(&mut buf).ok()?;
+        if n == 0 {
+            return Some(seen);
+        }
+        seen.extend_from_slice(&buf[..n]);
+        let _ = to.write_all(&buf[..n]).and_then(|()| to.flush());
+    }
+}

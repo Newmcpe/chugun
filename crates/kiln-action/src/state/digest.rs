@@ -1,0 +1,183 @@
+use std::ffi::OsStr;
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+use std::process;
+
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::{Digest as _, Sha256};
+
+use crate::error::{Error, Result};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Digest([u8; 32]);
+
+impl Digest {
+    #[must_use]
+    pub fn of(bytes: &[u8]) -> Self {
+        Self(Sha256::digest(bytes).into())
+    }
+
+    #[must_use]
+    pub fn to_hex(self) -> String {
+        use fmt::Write as _;
+        self.0.iter().fold(String::with_capacity(64), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+    }
+
+    #[must_use]
+    pub fn from_hex(s: &str) -> Option<Self> {
+        if s.len() != 64 || !s.is_ascii() {
+            return None;
+        }
+        let mut out = [0u8; 32];
+        for (i, byte) in out.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+        }
+        Some(Self(out))
+    }
+}
+
+impl fmt::Display for Digest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_hex())
+    }
+}
+
+impl fmt::Debug for Digest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Digest({})", self.to_hex())
+    }
+}
+
+impl Serialize for Digest {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for Digest {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Self::from_hex(&s).ok_or_else(|| serde::de::Error::custom("bad digest"))
+    }
+}
+
+/// Length-prefixed field hasher. Every field has a tag, so no two field sequences collide.
+pub struct KeyHasher(Sha256);
+
+impl KeyHasher {
+    #[must_use]
+    pub fn new(domain: &str) -> Self {
+        let mut h = Self(Sha256::new());
+        h.bytes("domain", domain.as_bytes());
+        h
+    }
+
+    pub fn bytes(&mut self, tag: &str, value: &[u8]) {
+        self.0.update((tag.len() as u64).to_le_bytes());
+        self.0.update(tag.as_bytes());
+        self.0.update((value.len() as u64).to_le_bytes());
+        self.0.update(value);
+    }
+
+    pub fn str(&mut self, tag: &str, value: &str) {
+        self.bytes(tag, value.as_bytes());
+    }
+
+    pub fn os(&mut self, tag: &str, value: &OsStr) {
+        self.bytes(tag, value.as_bytes());
+    }
+
+    pub fn digest(&mut self, tag: &str, value: &Digest) {
+        self.bytes(tag, &value.0);
+    }
+
+    #[must_use]
+    pub fn finish(self) -> Digest {
+        Digest(self.0.finalize().into())
+    }
+}
+
+/// # Errors
+/// Returns an error when the file cannot be read.
+pub fn hash_file(path: &Path) -> io::Result<Digest> {
+    let mut file = File::open(path)?;
+    let mut hasher = Sha256::new();
+    io::copy(&mut file, &mut hasher)?;
+    Ok(Digest(hasher.finalize().into()))
+}
+
+/// Keyed digest for environment values. Records never hold the values themselves.
+pub struct EnvHasher([u8; 32]);
+
+impl EnvHasher {
+    /// # Errors
+    /// Returns an error when the key file cannot be read or created.
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Ok(bytes) = fs::read(path) {
+            return Self::from_bytes(&bytes);
+        }
+        let mut key = [0u8; 32];
+        io::Read::read_exact(&mut File::open("/dev/urandom")?, &mut key)?;
+        let tmp = path.with_extension(format!("tmp{}", process::id()));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(&key)?;
+        file.sync_all()?;
+        let linked = fs::hard_link(&tmp, path);
+        let _ = fs::remove_file(&tmp);
+        match linked {
+            Ok(()) => Ok(Self(key)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                Self::from_bytes(&fs::read(path)?)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let key: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| Error::new("hmac key file has the wrong length"))?;
+        Ok(Self(key))
+    }
+
+    #[must_use]
+    pub fn digest(&self, name: &str, value: Option<&OsStr>) -> EnvDigest {
+        let Some(value) = value else {
+            return EnvDigest::Unset;
+        };
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.0).expect("any key length");
+        mac.update(name.as_bytes());
+        mac.update(&[0]);
+        mac.update(value.as_bytes());
+        EnvDigest::Set(Digest(mac.finalize().into_bytes().into()))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EnvDigest {
+    Unset,
+    Set(Digest),
+}
+
+impl EnvDigest {
+    #[must_use]
+    pub fn to_text(self) -> String {
+        match self {
+            Self::Unset => "UNSET".to_owned(),
+            Self::Set(d) => d.to_hex(),
+        }
+    }
+}

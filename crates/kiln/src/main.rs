@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::process::ExitCode;
 
 const HELP: &str = "\
@@ -11,6 +12,10 @@ Commands:
 ";
 
 fn main() -> ExitCode {
+    let wrapper_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if kiln_action::is_wrapper_invocation(&wrapper_args) {
+        return kiln_action::wrapper_main(&wrapper_args);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         None | Some("help" | "--help" | "-h") => {

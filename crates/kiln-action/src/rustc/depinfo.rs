@@ -1,0 +1,253 @@
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
+
+use crate::roots::Roots;
+
+const ENV_MARKER: &[u8] = b"\x1fENV\x1f";
+const ENV_PREFIX: &[u8] = b"# env-dep:";
+const CHECKSUM_PREFIX: &[u8] = b"# checksum:";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Checksum {
+    pub algorithm: String,
+    pub hex: String,
+    pub path: PathBuf,
+}
+
+#[derive(Debug)]
+pub struct DepInfo {
+    files: Vec<PathBuf>,
+    checksums: Vec<Checksum>,
+    env: Vec<(String, Option<OsString>)>,
+    text: Vec<u8>,
+}
+
+impl DepInfo {
+    #[must_use]
+    pub fn files(&self) -> &[PathBuf] {
+        &self.files
+    }
+
+    #[must_use]
+    pub fn checksums(&self) -> &[Checksum] {
+        &self.checksums
+    }
+
+    pub fn env_names(&self) -> impl Iterator<Item = &str> {
+        self.env.iter().map(|(name, _)| name.as_str())
+    }
+
+    #[must_use]
+    pub fn parse(text: &[u8]) -> Option<Self> {
+        let mut files = None;
+        let mut checksums = Vec::new();
+        let mut env = Vec::new();
+        for line in text.split(|b| *b == b'\n') {
+            if let Some(rest) = line.strip_prefix(ENV_PREFIX) {
+                env.push(parse_env(rest)?);
+            } else if let Some(rest) = line.strip_prefix(CHECKSUM_PREFIX) {
+                checksums.push(parse_checksum(rest)?);
+            } else if files.is_none() && !line.is_empty() && !line.starts_with(b"#") {
+                files = Some(parse_rule(line)?);
+            }
+        }
+        Some(Self {
+            files: files?,
+            checksums,
+            env,
+            text: text.to_vec(),
+        })
+    }
+
+    /// Text with root paths replaced by tokens and env values removed.
+    #[must_use]
+    pub fn template(&self, roots: &Roots) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(self.text.len());
+        for (i, line) in self.text.split(|b| *b == b'\n').enumerate() {
+            if i > 0 {
+                out.push(b'\n');
+            }
+            if let Some(rest) = line.strip_prefix(ENV_PREFIX) {
+                out.extend_from_slice(ENV_PREFIX);
+                let name_end = rest.iter().position(|b| *b == b'=');
+                out.extend_from_slice(&rest[..name_end.unwrap_or(rest.len())]);
+                if name_end.is_some() {
+                    out.push(b'=');
+                    out.extend_from_slice(ENV_MARKER);
+                }
+            } else {
+                out.extend_from_slice(&roots.tokenize_bytes(line)?);
+            }
+        }
+        Some(out)
+    }
+}
+
+/// Rebuilds dep-info text from a template for the current roots and environment.
+#[must_use]
+pub fn expand_template(
+    template: &[u8],
+    roots: &Roots,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(template.len());
+    for (i, line) in template.split(|b| *b == b'\n').enumerate() {
+        if i > 0 {
+            out.push(b'\n');
+        }
+        let Some(rest) = line.strip_prefix(ENV_PREFIX) else {
+            out.extend_from_slice(&roots.expand_bytes(line)?);
+            continue;
+        };
+        out.extend_from_slice(ENV_PREFIX);
+        match rest.strip_suffix(ENV_MARKER) {
+            Some(named) => {
+                let name = named.strip_suffix(b"=")?;
+                out.extend_from_slice(name);
+                out.push(b'=');
+                let value = env(std::str::from_utf8(name).ok()?)?;
+                out.extend_from_slice(&escape_env(value.as_bytes()));
+            }
+            None => out.extend_from_slice(rest),
+        }
+    }
+    Some(out)
+}
+
+fn escape_env(value: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(value.len());
+    for &b in value {
+        match b {
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            _ => out.push(b),
+        }
+    }
+    out
+}
+
+fn unescape_env(value: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(value.len());
+    let mut bytes = value.iter().copied();
+    while let Some(b) = bytes.next() {
+        if b != b'\\' {
+            out.push(b);
+            continue;
+        }
+        match bytes.next() {
+            Some(b'n') => out.push(b'\n'),
+            Some(b'r') => out.push(b'\r'),
+            Some(other) => out.push(other),
+            None => out.push(b'\\'),
+        }
+    }
+    out
+}
+
+fn parse_env(rest: &[u8]) -> Option<(String, Option<OsString>)> {
+    match rest.iter().position(|b| *b == b'=') {
+        Some(at) => Some((
+            String::from_utf8(rest[..at].to_vec()).ok()?,
+            Some(OsString::from_vec(unescape_env(&rest[at + 1..]))),
+        )),
+        None => Some((String::from_utf8(rest.to_vec()).ok()?, None)),
+    }
+}
+
+fn parse_checksum(rest: &[u8]) -> Option<Checksum> {
+    let text = std::str::from_utf8(rest).ok()?;
+    let (algo_hex, tail) = text.split_once(' ')?;
+    let (_len, path) = tail.split_once(' ')?;
+    let (algorithm, hex) = algo_hex.split_once('=')?;
+    Some(Checksum {
+        algorithm: algorithm.to_owned(),
+        hex: hex.to_owned(),
+        path: PathBuf::from(unescape_path(path)),
+    })
+}
+
+fn parse_rule(line: &[u8]) -> Option<Vec<PathBuf>> {
+    let at = memchr::memmem::find(line, b": ")?;
+    let mut files = Vec::new();
+    let mut current = Vec::new();
+    let mut bytes = line[at + 2..].iter().copied();
+    while let Some(b) = bytes.next() {
+        match b {
+            b'\\' => current.push(bytes.next()?),
+            b' ' => {
+                if !current.is_empty() {
+                    files.push(PathBuf::from(OsString::from_vec(std::mem::take(
+                        &mut current,
+                    ))));
+                }
+            }
+            _ => current.push(b),
+        }
+    }
+    if !current.is_empty() {
+        files.push(PathBuf::from(OsString::from_vec(current)));
+    }
+    Some(files)
+}
+
+fn unescape_path(text: &str) -> OsString {
+    let mut out = Vec::new();
+    let mut bytes = text.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'\\' {
+            out.extend(bytes.next());
+        } else {
+            out.push(b);
+        }
+    }
+    OsStr::from_bytes(&out).to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    const TEXT: &[u8] = b"/o/x.d: src/lib.rs /my\\ dir/a.rs\n\nsrc/lib.rs:\n\
+        # checksum:sha256=ab file_len:3 src/lib.rs\n\
+        # env-dep:SECRET=line\\none\\\\\n# env-dep:UNSET_ONE\n";
+
+    #[test]
+    fn parses_escaped_paths_and_env_values() {
+        let info = DepInfo::parse(TEXT).unwrap();
+        assert_eq!(
+            info.files(),
+            [PathBuf::from("src/lib.rs"), PathBuf::from("/my dir/a.rs")]
+        );
+        assert_eq!(info.checksums()[0].hex, "ab");
+        assert_eq!(info.env[0].1.as_deref(), Some(OsStr::new("line\none\\")));
+        assert_eq!(info.env[1].1, None);
+    }
+
+    #[test]
+    fn template_drops_values_and_expands_from_the_current_environment() {
+        let roots = Roots::new(
+            Path::new("/w"),
+            None,
+            Some(Path::new("/o")),
+            None,
+            Path::new("/s"),
+        );
+        let template = DepInfo::parse(TEXT).unwrap().template(&roots).unwrap();
+        assert!(!String::from_utf8_lossy(&template).contains("line"));
+        let env = |name: &str| (name == "SECRET").then(|| OsString::from("line\none\\"));
+        let other = Roots::new(
+            Path::new("/w2"),
+            None,
+            Some(Path::new("/o2")),
+            None,
+            Path::new("/s"),
+        );
+        let text = expand_template(&template, &other, &env).unwrap();
+        assert_eq!(&text[..10], b"/o2/x.d: s");
+        assert!(text.ends_with(b"# env-dep:SECRET=line\\none\\\\\n# env-dep:UNSET_ONE\n"));
+    }
+}

@@ -10,3 +10,5 @@ Status: early development. See `PLAN.md` in `rust-compile-research` for the mile
 scripts/install-hooks.sh   # once per clone
 scripts/check.sh           # fmt, clippy pedantic, deslop-please, tests
 ```
+
+See `docs/WRAPPER.md` to run kiln as `RUSTC_WRAPPER`, and `docs/ACTION_RECORD.md` for the record format.
