@@ -62,8 +62,13 @@ fn proc_macro_args(rustc: &OsString, rest: &[OsString]) -> Option<Vec<OsString>>
     let mut spellings = vec![cwd.clone()];
     spellings.extend(pwd_alias(&cwd));
     let mut flags = mode.flags(&spellings, target_root(&out_dir).as_deref());
-    if toolchain.channel == Channel::Unstable && toolchain.host.ends_with("-apple-darwin") {
-        flags.push("-Zosx-rpath-install-name".into());
+    if toolchain.host.ends_with("-apple-darwin") {
+        let mut oso_prefix = OsString::from("-Clink-arg=-Wl,-oso_prefix,");
+        oso_prefix.push(out_dir.join(""));
+        flags.push(oso_prefix);
+        if toolchain.channel == Channel::Unstable {
+            flags.push("-Zosx-rpath-install-name".into());
+        }
     }
     flags.extend_from_slice(rest);
     Some(flags)

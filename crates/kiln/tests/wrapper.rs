@@ -743,19 +743,37 @@ fn proc_macro_dylib_is_the_same_in_two_target_directories() {
     let dylib = |out: &Path| fs::read(out.join("libpm-pm.dylib")).unwrap();
     let out_a = lab.work().join("tree-a/debug/deps");
     let out_b = lab.work().join("deeper/tree-b/debug/deps");
-    lab.unit("pm").proc_macro().out(&out_a).build_plain();
-    lab.unit("pm").proc_macro().out(&out_b).build_plain();
+    lab.unit("pm")
+        .proc_macro()
+        .args(&["-C", "debuginfo=1"])
+        .out(&out_a)
+        .build_plain();
+    lab.unit("pm")
+        .proc_macro()
+        .args(&["-C", "debuginfo=1"])
+        .out(&out_b)
+        .build_plain();
     assert_ne!(
         dylib(&out_a),
         dylib(&out_b),
         "plain rustc embeds the output path"
     );
     assert_eq!(
-        lab.unit("pm").proc_macro().out(&out_a).run().event,
+        lab.unit("pm")
+            .proc_macro()
+            .args(&["-C", "debuginfo=1"])
+            .out(&out_a)
+            .run()
+            .event,
         "passthrough"
     );
     assert_eq!(
-        lab.unit("pm").proc_macro().out(&out_b).run().event,
+        lab.unit("pm")
+            .proc_macro()
+            .args(&["-C", "debuginfo=1"])
+            .out(&out_b)
+            .run()
+            .event,
         "passthrough"
     );
     assert_eq!(dylib(&out_a), dylib(&out_b));
