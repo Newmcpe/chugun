@@ -264,3 +264,20 @@ fn compile_waits_for_the_orphan_of_a_killed_owner() {
     assert_eq!(built, delivered);
     assert_eq!(totals(&env.store()).counts["orphan-wait"], 1);
 }
+
+#[test]
+fn orphan_of_a_killed_wrapper_keeps_its_slot() {
+    let env = Env::new();
+    let mut owner = env.spawn("one", &[("KILN_SLOTS", "1"), ("SHIM_SLEEP", "1.5")]);
+    env.wait_for_compile_start(1);
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    let successor = env.spawn("two", &[("KILN_SLOTS", "1"), ("SHIM_SLEEP", "0.1")]);
+    assert_eq!(exit_code(successor), Some(0));
+    let events: Vec<String> = env
+        .state_lines("events")
+        .iter()
+        .map(|l| l.split(' ').next().unwrap().to_owned())
+        .collect();
+    assert_eq!(events, ["start", "end", "start", "end"]);
+}

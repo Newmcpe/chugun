@@ -52,7 +52,7 @@ A changed input or an existing probed path at publish time stops the publish. Se
 
 `K1` is the SHA-256 of the action kind and a sequence of fields. Each field is the tag length, the tag, the value length and the value. The lengths are 8-byte little-endian integers. The framing makes one sequence decode in one way only.
 
-An `--extern` input has two fields, `extern-prefix` (for example `noprelude:`, or empty) and `extern` (the crate name). A prefix and a name cannot move bytes into each other. The `library-path` field holds the value of `LIBRARY_PATH` when it is set with absolute entries. `kiln-rustc/src/key.rs` lists all fields in order.
+An `--extern` input has two fields, `extern-prefix` (for example `noprelude:`, or empty) and `extern` (the crate name). A prefix and a name cannot move bytes into each other. An executable adds the `link-identity` field. Its digest covers the value of `LIBRARY_PATH` when it is set with absolute entries. `kiln-rustc/src/key.rs` lists all fields in order.
 
 ## Outputs
 

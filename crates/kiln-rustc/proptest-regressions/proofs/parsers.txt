@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 7aa7be510b59b49c3bc6839dd882221d25901f15d18de7883ff7c76c0f1ef1e7 # shrinks to argv = ["-é"]
+cc c4430b3731b2e000fdff4a97ae9bb60df13d3a28917d7475977cacc32d6bf3b9 # shrinks to files = [("", " ")], env = [("T", ""), ("T", "\n")]

@@ -16,11 +16,6 @@ pub struct Owner {
     live: File,
 }
 
-pub enum Claim {
-    Owner(Owner),
-    Busy(Flight),
-}
-
 /// A shared lock that marks a process as interested in a key.
 pub struct Interest {
     _file: File,
@@ -76,34 +71,27 @@ impl Coord {
 }
 
 impl Flight {
-    /// # Errors
-    /// Returns an error when the lock call fails for a reason other than a busy lock.
-    pub fn claim(self) -> Result<Claim> {
-        match self.0.try_lock() {
-            Ok(()) => {
-                trace::event(format_args!("claim won"));
-                Ok(Claim::Owner(Owner {
-                    _file: self.0,
-                    live: self.1,
-                }))
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                trace::event(format_args!("claim busy"));
-                Ok(Claim::Busy(self))
-            }
-            Err(std::fs::TryLockError::Error(e)) => Err(e).context("flight lock"),
-        }
-    }
-
-    /// Blocks until the owner releases the lock, then releases the shared lock at once.
+    /// Takes the exclusive flight lock. A busy lock blocks the call until the lock is free.
+    /// One blocking call, not a retry loop, so waiters cannot make the attempts of each
+    /// other fail for ever.
     ///
     /// # Errors
     /// Returns an error when the lock call fails.
-    pub fn wait(self) -> Result<Self> {
-        self.0.lock_shared().context("flight wait")?;
-        self.0.unlock().context("flight unlock")?;
-        trace::event(format_args!("woke"));
-        Ok(self)
+    pub fn claim(self, stats: &Stats) -> Result<Owner> {
+        match self.0.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let start = Instant::now();
+                self.0.lock().context("flight lock")?;
+                stats.add(Stat::FlightWait(start.elapsed()));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e).context("flight lock"),
+        }
+        trace::event(format_args!("claim won"));
+        Ok(Owner {
+            _file: self.0,
+            live: self.1,
+        })
     }
 }
 
@@ -120,28 +108,14 @@ pub fn resolve(
     if traced(lookup, "lookup")? {
         return Ok(Resolved::Hit);
     }
-    let mut flight = flight;
-    loop {
-        match flight.claim()? {
-            Claim::Owner(owner) => {
-                if traced(lookup, "recheck")? {
-                    drop(owner);
-                    trace::event(format_args!("release"));
-                    return Ok(Resolved::Hit);
-                }
-                owner.await_orphans(stats)?;
-                return Ok(Resolved::Compile(owner));
-            }
-            Claim::Busy(busy) => {
-                let start = Instant::now();
-                flight = busy.wait()?;
-                stats.add(Stat::FlightWait(start.elapsed()));
-                if traced(lookup, "lookup")? {
-                    return Ok(Resolved::Hit);
-                }
-            }
-        }
+    let owner = flight.claim(stats)?;
+    if traced(lookup, "recheck")? {
+        drop(owner);
+        trace::event(format_args!("release"));
+        return Ok(Resolved::Hit);
     }
+    owner.await_orphans(stats)?;
+    Ok(Resolved::Compile(owner))
 }
 
 fn traced(lookup: &mut dyn FnMut() -> Result<bool>, step: &str) -> Result<bool> {

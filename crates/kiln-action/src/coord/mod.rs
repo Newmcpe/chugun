@@ -17,9 +17,9 @@ use crate::digest::K1;
 use crate::error::{Context, Result};
 
 pub use admit::{Admitted, admit};
-pub use flight::{Claim, Flight, Interest, Owner, Resolved, resolve};
+pub use flight::{Flight, Interest, Owner, Resolved, resolve};
 pub use lease::{Lease, LeaseScan};
-pub use slots::{SlotGuard, Slots, slot_count};
+pub use slots::{SlotGuard, SlotHandover, Slots, slot_count};
 
 pub struct Coord {
     root: PathBuf,

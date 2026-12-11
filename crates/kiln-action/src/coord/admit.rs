@@ -2,7 +2,7 @@ use std::process;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::slots::{SlotGuard, slot_count};
+use super::slots::{SlotGuard, SlotHandover, slot_count};
 use super::stats::{Stat, Stats};
 use super::{Coord, memory, trace};
 use crate::error::Result;
@@ -12,7 +12,15 @@ const MEMORY_POLL: Duration = Duration::from_millis(500);
 
 /// A compile slot. The slot ends on drop or on process death.
 pub struct Admitted {
-    _slot: SlotGuard,
+    slot: SlotGuard,
+}
+
+impl Admitted {
+    /// # Errors
+    /// Returns an error when the descriptor cannot be prepared for a child.
+    pub fn handover(&self) -> Result<SlotHandover> {
+        self.slot.handover()
+    }
 }
 
 /// Waits until free memory is above the floor, then takes a slot.
@@ -44,7 +52,7 @@ pub fn admit(coord: &Coord, stats: &Stats) -> Result<Admitted> {
                 stats.add(Stat::SlotWait(slot_wait.elapsed()));
             }
             trace::event(format_args!("slot"));
-            return Ok(Admitted { _slot: slot });
+            return Ok(Admitted { slot });
         }
         slot_waited = true;
         thread::sleep(SLOT_POLL);

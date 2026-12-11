@@ -7,7 +7,8 @@
 (*                                                                         *)
 (* One process is one wrapper call. Its rustc child is a separate process  *)
 (* that outlives a killed wrapper. Every lock is a flock that the kernel   *)
-(* releases when the last descriptor closes.                               *)
+(* releases when the last descriptor closes. Rustc inherits the live lock  *)
+(* and the slot lock.                               *)
 (*                                                                         *)
 (* Each Boolean switch turns one guard of the code on. A mutant cfg turns  *)
 (* one switch off, and TLC must find a violation.                          *)
@@ -30,11 +31,12 @@ CONSTANTS
   AwaitOrphans,   \* the owner takes the live lock before rustc starts
   LiveInherit,    \* rustc inherits the live lock as standard input
   SlotLock,       \* a slot is taken only when its lock is free
+  SlotInherit,    \* rustc inherits the slot lock, so an orphan keeps the slot
   MemEscape,      \* the memory wait ends when no other compile holds a slot
   BlobsFirst,     \* blobs are committed before the record
   LinkPublish,    \* the record is written to a temp file and hard-linked
   OwnFailOnly,    \* a failed owner writes no failure record
-  SplitWake       \* TRUE as built: the shared wait lock is held for one step
+  BlockClaim      \* TRUE as built: one blocking exclusive lock. FALSE: try, wait shared, retry
 
 None == "none"
 Slots == 1..N
@@ -109,14 +111,16 @@ Ready(p) == ~Logged \/ pend[p] = <<>>
 
 Goto(p, s) == pc' = [pc EXCEPT ![p] = s]
 
-\* Every lock of the wrapper process closes with it. The rustc child keeps its copy.
+\* Every lock of the wrapper process closes with it. The rustc child keeps its copy
+\* of the live lock and, with SlotInherit, of the slot lock.
 Release(p) ==
   /\ lease' = [lease EXCEPT ![p] = FALSE]
   /\ interest' = [k \in Keys |-> interest[k] \ {p}]
   /\ flight' = [k \in Keys |-> IF flight[k] = p THEN None ELSE flight[k]]
   /\ flightSh' = [k \in Keys |-> flightSh[k] \ {p}]
   /\ liveOwn' = [liveOwn EXCEPT ![p] = FALSE]
-  /\ slot' = [s \in Slots |-> IF slot[s] = p THEN None ELSE slot[s]]
+  /\ slot' = [s \in Slots |->
+               IF slot[s] = p /\ ~(SlotInherit /\ rustc[p] = "running") THEN None ELSE slot[s]]
 
 \* The call returns and the process exits. The lease and interest locks guard
 \* nothing in the model, so their release is part of the last step of the call.
@@ -162,12 +166,14 @@ Lookup(p) ==
         /\ UNCHANGED <<got, lease, interest, flight, flightSh, liveOwn, slot>>
   /\ UNCHANGED <<want, rustc, blobs, rec, failRec, runs, excuse, faults>>
 
-\* Step 4: try the exclusive flight lock. A shared waiter also makes it busy.
+\* Step 4: take the exclusive flight lock. With BlockClaim the call blocks until the
+\* lock is free. Without it the call tries once, and a shared waiter makes it busy.
 Claim(p) ==
   LET k == want[p]
-      free == ~FlightExcl \/ (flight[k] = None /\ flightSh[k] = {})
+      free == ~FlightExcl \/ (flight[k] = None /\ (BlockClaim \/ flightSh[k] = {}))
   IN
   /\ pc[p] = "claim" /\ Ready(p)
+  /\ BlockClaim => free
   /\ IF free
        THEN /\ flight' = [flight EXCEPT ![k] = p]
             /\ Goto(p, "recheck")
@@ -178,20 +184,15 @@ Claim(p) ==
   /\ UNCHANGED <<want, got, lease, interest, flightSh, liveOwn, slot, rustc, blobs, rec,
                  failRec, runs, excuse, faults>>
 
-\* Step 5: block on a shared lock until the owner releases the flight lock.
-\* Without SplitWake the lock and the unlock are one step, which hides the
-\* window in which a waiter makes the claim of another waiter fail.
+\* Step 5, only without BlockClaim: block on a shared lock until the owner releases
+\* the flight lock. The lock and the unlock are two steps.
 WaitShared(p) ==
   LET k == want[p] IN
   /\ pc[p] = "wait" /\ Ready(p)
   /\ flight[k] = None
-  /\ IF SplitWake
-       THEN /\ flightSh' = [flightSh EXCEPT ![k] = @ \cup {p}]
-            /\ Goto(p, "unwait")
-            /\ Quiet(p)
-       ELSE /\ Goto(p, "lookup")
-            /\ Note(p, <<"woke">>)
-            /\ UNCHANGED flightSh
+  /\ flightSh' = [flightSh EXCEPT ![k] = @ \cup {p}]
+  /\ Goto(p, "unwait")
+  /\ Quiet(p)
   /\ UNCHANGED <<want, got, lease, interest, flight, liveOwn, slot, rustc, blobs, rec,
                  failRec, runs, excuse, faults>>
 
@@ -265,10 +266,11 @@ Spawn(p) ==
 \* The rustc child ends. It also ends when its wrapper is dead (an orphan).
 RustcEnd(p) ==
   /\ rustc[p] = "running"
+  /\ slot' = [s \in Slots |-> IF slot[s] = p /\ pc[p] = "dead" THEN None ELSE slot[s]]
   /\ \E r \in {"ok", "failed"} :
        /\ rustc' = [rustc EXCEPT ![p] = r]
        /\ excuse' = IF r = "failed" THEN [excuse EXCEPT ![want[p]] = @ + 1] ELSE excuse
-  /\ UNCHANGED <<pc, want, got, lease, interest, flight, flightSh, liveOwn, slot, blobs, rec,
+  /\ UNCHANGED <<pc, want, got, lease, interest, flight, flightSh, liveOwn, blobs, rec,
                  failRec, runs, faults, pend>>
 
 \* The wrapper sees the exit status.
@@ -386,7 +388,7 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 \* Free memory may stay low forever, so MemOk has no fairness. MemFree has.
-\* Kill has none. Slot polling is fair only in the weak sense.
+\* Kill has none. Every other step has weak fairness.
 Fair(p) ==
   /\ WF_vars(Start(p) \/ TakeInterest(p) \/ Lookup(p) \/ Claim(p) \/ WaitShared(p)
              \/ Unwait(p) \/ Recheck3a(p) \/ TakeLive(p) \/ TakeSlot(p) \/ Spawn(p)
@@ -431,11 +433,8 @@ FailOnlyOwn == \A p \in Procs : got[p] = "fail" => rustc[p] = "failed"
 OrphanExclusion ==
   \A k \in Keys : Cardinality({p \in Procs : want[p] = k /\ rustc[p] = "running"}) <= 1
 
-\* Compiles of live wrappers never exceed the slot count.
-SlotCap == Cardinality({p \in Procs : Alive(p) /\ rustc[p] = "running"}) <= N
-
-\* Known gap: an orphan rustc holds no slot, so all rustc processes can exceed N.
-RustcCap == Cardinality({p \in Procs : rustc[p] = "running"}) <= N
+\* All rustc processes, orphans included, never exceed the slot count.
+SlotCap == Cardinality({p \in Procs : rustc[p] = "running"}) <= N
 
 \* A record under its final name is complete, and its blobs are in the store.
 NoPartialRecord == \A k \in Keys : rec[k] # "partial"

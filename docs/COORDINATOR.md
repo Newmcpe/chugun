@@ -7,11 +7,10 @@ The coordinator makes one process compile a key while the other processes wait. 
 1. Derive `K1`. Create a session lease and append `K1` to it.
 2. Take the shared interest lock of the key.
 3. Look up the key. On a hit, deliver and stop. A hit takes no slot.
-4. Try the exclusive flight lock of the key.
-5. If the lock is busy, wait on it with a blocking shared lock. Release it at once. Go to step 3.
-6. If the lock is won, look up the key again (step 3a). On a hit, stop.
-7. Wait for memory admission. Take a slot.
-8. Run rustc and publish. Release the slot, then the flight lock.
+4. Take the exclusive flight lock of the key. If the lock is busy, one blocking call waits for it.
+5. Look up the key again (step 3a). On a hit, stop.
+6. Take the live lock. Wait for memory admission. Take a slot.
+7. Run rustc and publish. Release the slot, then the flight lock.
 
 A passthrough call and a probe such as `-vV` never reach step 1. They take no lock and no slot.
 
@@ -23,15 +22,15 @@ A passthrough call and a probe such as `-vV` never reach step 1. They take no lo
 | `coord/flight/<xx>/<rest>.interest` | Each interested process, shared | Interest in one key. |
 | `coord/leases/<pid>-<ns>` | Session, exclusive | Body lists the keys that the session read. |
 | `coord/flight/<xx>/<rest>.live` | Owner and its rustc, exclusive | Live compile of one key. |
-| `coord/slots/<n>.lock` | Compile, exclusive | One running compile. |
+| `coord/slots/<n>.lock` | Compile and its rustc, exclusive | One running compile. |
 | `stats/events` | Nobody | Append-only counter lines. |
 | `stats/fallbacks` | Nobody | Append-only fallback reasons. |
 
-Every lock file is opened with close-on-exec. Rustc does not inherit a lock.
+Every lock file is opened with close-on-exec. Rustc inherits two locks: the live lock as standard input, and the slot lock as a copy of the slot descriptor. See "Orphans".
 
 ## Failure hints
 
-The owner writes no failure record. A waiter that wakes after a failed compile looks up the key, wins the flight lock, and compiles itself. The owner returns its own failure only. This satisfies `FailOnlyOwn`.
+The owner writes no failure record. A waiter that gets the flight lock after a failed compile looks up the key again, finds no record, and compiles itself. The owner returns its own failure only. This satisfies `FailOnlyOwn`.
 
 ## Slots
 
@@ -50,6 +49,8 @@ The check uses system-wide free memory. Per-process footprint accounting (`ri_ph
 
 The owner holds an exclusive lock on `coord/flight/<xx>/<rest>.live`. The wrapper gives the descriptor to rustc as standard input, so rustc and its children keep the lock after the wrapper dies. A new owner takes the same lock before it starts rustc. If an orphan holds the lock, the new owner waits until the orphan exits. Two rustc processes never write one key at the same time, and the new compile overwrites any partial output. The wait is counted as `orphan-wait`.
 
+The slot works the same way. Just before rustc starts, the wrapper makes a copy of the slot descriptor and clears its close-on-exec flag, with the safe `rustix` call `fcntl_setfd`. `Command` cannot pass an extra descriptor without unsafe code. The child inherits the copy, and the wrapper closes its copy at once after the spawn, so no later child gets the slot. The slot stays held until rustc and its children exit, also when the wrapper dies first. A killed wrapper then cannot raise the number of rustc processes above N.
+
 Residual risk: a process that is not kiln, for example another Cargo run on the same output directory, is not excluded. Cargo holds its own build lock against that case.
 
 ## Counters
@@ -65,6 +66,7 @@ Residual risk: a process that is not kiln, for example another Cargo run on the 
 | `failure_of_the_owner_is_not_replayed_to_the_waiter` | `FailOnlyOwn`, `m-failure-record` |
 | `compile_waits_for_the_orphan_of_a_killed_owner` | `OrphanExclusion`, `m-no-orphan-wait`, `m-no-live-stdin` |
 | `slots_cap_concurrent_compiles` | `SlotCap`, `m-no-slot-lock` |
+| `orphan_of_a_killed_wrapper_keeps_its_slot` | `SlotCap`, `m-no-slot-inherit` |
 | `status_prints_counters` | Not modelled. |
 
 The trace of each test above is checked against the model. See `docs/VERIFICATION.md`.
@@ -92,8 +94,7 @@ The trace of each test above is checked against the model. See `docs/VERIFICATIO
 | `lease <K1>` | The lease holds `K1`. |
 | `interest` | The shared interest lock is held. |
 | `lookup hit`, `lookup miss` | Step 3. |
-| `claim won`, `claim busy` | Step 4. |
-| `woke` | Step 5: the shared wait lock was taken and released. |
+| `claim won` | Step 4: the flight lock is held. |
 | `recheck hit`, `recheck miss` | Step 3a. |
 | `live` | The live lock is held. |
 | `mem <N>` | Memory admission passed. N is the slot count. |
@@ -105,9 +106,10 @@ The trace of each test above is checked against the model. See `docs/VERIFICATIO
 
 With `KILN_TRACE_DIR=<dir>`, `crates/kiln/tests/coordinator.rs` gives each test its own log, `<dir>/<test name>.log`. `verification/tla/trace.sh` checks the logs against the model.
 
+## Fair acquisition
+
+The flight lock is one blocking exclusive `flock`, not a loop of tries. A waiter that makes a try can fail because another waiter holds a lock for a moment. A scheduler that alternates two such waiters for ever then gives a livelock. A blocking call has no such gap. Each call takes the flight lock at most once and then ends, so under weak fairness of each process step every call ends (`EventualTerminal`). The mutant `m-try-claim` is the old try-and-retry protocol, and TLC finds the livelock in it.
+
 ## Known windows
 
-The model checker finds two properties that the code does not have. `verification/tla/check.sh` expects both violations, so a change that closes or widens a window shows up.
-
-- Slots do not limit orphans. A slot lock is close-on-exec, so the rustc of a killed wrapper holds no slot. With orphans, more than N rustc processes can run (`RustcCap`). Each key still has at most one rustc (`OrphanExclusion`).
-- Two waiters can stop each other. A waiter holds the shared lock between its wake and its unlock. The claim of another waiter fails in that gap. A scheduler that alternates the two waiters for ever gives a livelock (`EventualTerminal` with `SplitWake = TRUE`). Real timing ends the alternation after a few rounds. With the wake as one step, every call ends.
+The model has no known window. Every property of `docs/VERIFICATION.md` holds for the code as built.

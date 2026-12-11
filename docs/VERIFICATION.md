@@ -39,8 +39,8 @@ The fault model is a SIGKILL of any process at any step. A power loss is not par
 | 10 | Single flight: at most one live wrapper compiles a key. A rerun needs a lost or failed compile. | `coord::resolve`, flight lock, step 3a | Model-checked (`OneOwner`, `NoDoubleExec`), mutants `m-no-flight-lock`, `m-no-recheck`. Trace-validated. | `Coordinator.tla`; `kiln/tests/coordinator.rs` | Fast |
 | 11 | A failure is never replayed to another process (`FailOnlyOwn`). | `wrapper.rs` | Model-checked, mutant `m-failure-record`. Trace-validated. | `Coordinator.tla`; `failure_of_the_owner_is_not_replayed_to_the_waiter` | Fast |
 | 12 | Orphan exclusion: two rustc processes never write one key at the same time. | `Owner::await_orphans`, live lock as rustc stdin | Model-checked (`OrphanExclusion`), mutants `m-no-orphan-wait`, `m-no-live-stdin`. Trace-validated. | `Coordinator.tla`; `compile_waits_for_the_orphan_of_a_killed_owner` | Fast |
-| 13 | Compiles of live wrappers never exceed N slots. | `coord::admit`, `Slots` | Model-checked (`SlotCap`), mutant `m-no-slot-lock`. Trace-validated. | `Coordinator.tla`; `slots_cap_concurrent_compiles` | Fast |
-| 14 | Every call ends: the memory wait ends when no other compile holds a slot. | `coord::admit` | Model-checked (`EventualTerminal`) with a one-step wake, mutant `m-no-mem-escape` | `cfg/live-fast.cfg`, `cfg/live.cfg` | Fast, larger on demand |
+| 13 | All rustc processes, orphans included, never exceed N slots. | `coord::admit`, `Slots`, `SlotGuard::handover` | Model-checked (`SlotCap`), mutants `m-no-slot-lock`, `m-no-slot-inherit`. Trace-validated. | `Coordinator.tla`; `slots_cap_concurrent_compiles`, `orphan_of_a_killed_wrapper_keeps_its_slot` | Fast |
+| 14 | Every call ends under weak fairness of each step: the memory wait ends when no other compile holds a slot, and the flight lock is one blocking call. | `coord::admit`, `Flight::claim` | Model-checked (`EventualTerminal`, also 3 calls on 1 key), mutants `m-no-mem-escape`, `m-try-claim` | `cfg/live-fast.cfg`, `cfg/live.cfg` | Fast, larger on demand |
 | 15 | Sweep never removes the newest version of a group, a version that the newest versions need through dependencies, an unclassified version, or a version younger than the minimum age. | `plan::plan` | Property-tested against the inputs | `kiln-sweep/src/proofs.rs` | Fast |
 | 16 | Sweep never touches a profile or a unit whose Cargo lock is held. | `lock.rs`, `profile::delete_all` | Example tests | `kiln-sweep/tests/sweep.rs` `held_lock_skips_the_profile`, `a_busy_unit_lock_keeps_the_unit` | Fast |
 | 17 | `superseded()` returns exactly the grouped records that are not the newest of their group and that no live root references. | `retention::superseded` | Property-tested against the inputs | `kiln-action/src/proofs.rs` | Fast |
@@ -50,10 +50,7 @@ The fault model is a SIGKILL of any process at any step. A power loss is not par
 
 ## Known windows
 
-TLC finds two properties that the code does not have. `verification/tla/check.sh` expects both violations. See `docs/COORDINATOR.md`, "Known windows".
-
-- `RustcCap`: an orphan rustc holds no slot, so all rustc processes together can exceed N.
-- `EventualTerminal` with the two-step shared wake: two waiters can make the claims of each other fail for ever under an adversarial scheduler.
+None. `verification/tla/check.sh` expects every property to hold for the code as built.
 
 ## Limits
 
@@ -69,7 +66,7 @@ TLC finds two properties that the code does not have. `verification/tla/check.sh
 
 | Command | What it runs | Wall time (M-series, warm) |
 |---|---|---|
-| `verification/tla/check.sh fast` | Safety and liveness on small configs, 9 mutants, 2 windows | 5 s, parallel with the Rust checks |
+| `verification/tla/check.sh fast` | Safety and liveness on small configs, 11 mutants | 5 s, parallel with the Rust checks |
 | `verification/tla/trace.sh <logs>` | 5 coordinator test logs and 3 negative logs | 6 s |
 | `cargo kani -p kiln-action` | The framing proof | 3 s |
 | `cargo test --lib proofs` | Property tests, 64 cases each | 3 s |

@@ -2,7 +2,7 @@
 # Model-checks Coordinator.tla. Usage: check.sh fast|full
 # fast: the gate tier. full: larger configs, on demand.
 # A row passes only when TLC ends as expected: "No error has been found" for a
-# property that must hold, or the exact violation line for a mutant or a window.
+# property that must hold, or the exact violation line for a mutant.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -56,11 +56,12 @@ violated() { echo "Error: Invariant $1 is violated."; }
 TEMPORAL="Error: Temporal properties were violated."
 
 mutant() {
-  local name=$1 prop=$2 switch=$3
+  local name=$1 prop=$2
+  shift 2
   if [ "$prop" = EventualTerminal ]; then
-    row "$name" "$(derive "$name" live-fast PROPERTY "$prop" "$switch")" "$TEMPORAL"
+    row "$name" "$(derive "$name" live-fast PROPERTY "$prop" "$@")" "$TEMPORAL"
   else
-    row "$name" "$(derive "$name" fast INVARIANT "$prop" "$switch")" "$(violated "$prop")"
+    row "$name" "$(derive "$name" fast INVARIANT "$prop" "$@")" "$(violated "$prop")"
   fi
 }
 
@@ -72,20 +73,24 @@ else
   row liveness-fast "$here/cfg/live-fast.cfg" "$PASS"
 fi
 
-# Known windows: these properties do not hold for the code as built.
-row window-orphan-slots "$(derive window-orphan-slots fast INVARIANT RustcCap)" "$(violated RustcCap)"
-row window-wake-livelock "$(derive window-wake-livelock live-fast PROPERTY EventualTerminal SplitWake=TRUE 'Procs={"p1", "p2", "p3"}' 'Keys={"k1"}')" "$TEMPORAL"
+# Every call ends with three callers on one key. Two callers on two keys cannot show a livelock.
+THREE='Procs={"p1", "p2", "p3"}'
+ONE_KEY='Keys={"k1"}'
+row liveness-one-key "$(derive liveness-one-key live-fast PROPERTY EventualTerminal "$THREE" "$ONE_KEY")" "$PASS"
 
 # Mutants: each removes one guard of the code.
 mutant m-no-flight-lock   OneOwner          FlightExcl=FALSE
 mutant m-no-recheck       NoDoubleExec      Recheck=FALSE
-mutant m-no-orphan-wait   OrphanExclusion   AwaitOrphans=FALSE
-mutant m-no-live-stdin    OrphanExclusion   LiveInherit=FALSE
+# With one slot an inherited slot already keeps a second rustc of the key out, so these use two.
+mutant m-no-orphan-wait   OrphanExclusion   AwaitOrphans=FALSE N=2
+mutant m-no-live-stdin    OrphanExclusion   LiveInherit=FALSE N=2
 mutant m-no-slot-lock     SlotCap           SlotLock=FALSE
+mutant m-no-slot-inherit  SlotCap           SlotInherit=FALSE
 mutant m-no-mem-escape    EventualTerminal  MemEscape=FALSE
 mutant m-record-first     RecordHasBlobs    BlobsFirst=FALSE
 mutant m-write-in-place   NoPartialRecord   LinkPublish=FALSE
 mutant m-failure-record   FailOnlyOwn       OwnFailOnly=FALSE
+row m-try-claim "$(derive m-try-claim live-fast PROPERTY EventualTerminal BlockClaim=FALSE "$THREE" "$ONE_KEY")" "$TEMPORAL"
 
 failed=0
 for i in "${!pids[@]}"; do

@@ -3,6 +3,8 @@ use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
 use std::thread;
 
+use crate::coord::SlotHandover;
+
 pub struct Run {
     pub code: Option<i32>,
     pub stdout: Option<Vec<u8>>,
@@ -11,16 +13,23 @@ pub struct Run {
 
 /// Runs a tool and copies its output to ours while it runs, so the caller sees progress
 /// messages at the same time as with the plain tool. The tool reads `stdin` as its standard input.
+/// The tool inherits `handover` and keeps the slot behind it. The copy closes after the spawn.
 ///
 /// # Errors
 /// Returns an error when the tool cannot be started.
-pub fn tee(program: &OsString, args: &[OsString], stdin: Stdio) -> io::Result<Run> {
+pub fn tee(
+    program: &OsString,
+    args: &[OsString],
+    stdin: Stdio,
+    handover: SlotHandover,
+) -> io::Result<Run> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    drop(handover);
     crate::coord::trace::event(format_args!("spawn"));
     let out = child
         .stdout

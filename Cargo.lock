@@ -194,6 +194,7 @@ dependencies = [
  "kiln-store",
  "memchr",
  "proptest",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

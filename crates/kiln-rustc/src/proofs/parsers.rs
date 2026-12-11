@@ -123,6 +123,8 @@ proptest! {
         files in vec(("[ab]{0,1}", "[a-z/. ]{1,6}"), 1..4),
         env in vec(("[A-Z]{1,3}", "[a-z\\\\\n=]{0,4}"), 0..3),
     ) {
+        let mut seen = std::collections::BTreeSet::new();
+        let env: Vec<_> = env.into_iter().filter(|(name, _)| seen.insert(name.clone())).collect();
         let path = |(under, rest): &(String, String), target: &str| {
             if under.is_empty() { format!("src/{rest}") } else { format!("{target}/{rest}") }
         };

@@ -174,14 +174,15 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
             Resolved::Compile(owner) => Some(owner),
         }
     };
+    let slot = coord::admit(&coord, &stats).map_err(internal(Stage::Setup))?;
     let prepared = Prepared {
         owner: flight.as_ref(),
+        slot: &slot,
         audited,
         k1,
         allowlist: &allowlist,
         known_files: gathered.known_files,
     };
-    let slot = coord::admit(&coord, &stats).map_err(internal(Stage::Setup))?;
     stats.add(Stat::Miss);
     let outcome = run_and_publish(&session, rustc, rest, &prepared).map_err(internal(Stage::Setup));
     release(slot, flight);
@@ -197,6 +198,7 @@ fn release(slot: coord::Admitted, flight: Option<Owner>) {
 
 struct Prepared<'a> {
     owner: Option<&'a Owner>,
+    slot: &'a coord::Admitted,
     audited: Option<Record>,
     k1: kiln_action::digest::K1,
     allowlist: &'a Allowlist,
@@ -320,7 +322,7 @@ fn run_and_publish(
         None => Stdio::inherit(),
     };
     let run_start = Nanos::now();
-    let run = run::tee(rustc, &run_args, stdin).context("start rustc")?;
+    let run = run::tee(rustc, &run_args, stdin, p.slot.handover()?).context("start rustc")?;
     let exit = if run.code == Some(0) { "ok" } else { "fail" };
     coord::trace::event(format_args!("exit {exit}"));
     let Some(code) = run.code else {

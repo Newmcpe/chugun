@@ -47,9 +47,9 @@ trace_data() {
     }' "$1"
 }
 
-# Runs TLC on TraceSpec in <dir> with SplitWake=<value>. Prints the verdict.
+# Runs TLC on TraceSpec in <dir>. Prints the verdict.
 verdict() {
-  local dir=$1 split=$2
+  local dir=$1
   {
     echo "SPECIFICATION TraceBehavior"
     echo "CHECK_DEADLOCK FALSE"
@@ -59,11 +59,10 @@ verdict() {
     echo "  N <- TraceSlots"
     echo "  MaxFaults <- TraceFaults"
     echo "  Logged = TRUE"
-    for s in FlightExcl Recheck AwaitOrphans LiveInherit SlotLock MemEscape BlobsFirst \
-             LinkPublish OwnFailOnly; do
+    for s in FlightExcl Recheck AwaitOrphans LiveInherit SlotLock SlotInherit MemEscape BlobsFirst \
+             LinkPublish OwnFailOnly BlockClaim; do
       echo "  $s = TRUE"
     done
-    echo "  SplitWake = $split"
     echo "INVARIANT NotAccepted"
   } > "$dir/trace.cfg"
   mkdir -p "$dir/tmp"
@@ -88,14 +87,7 @@ for log in "$@"; do
     echo "FAIL $name: empty or unreadable log"; failed=1; continue
   fi
   cp "$here/Coordinator.tla" "$here/TraceSpec.tla" "$dir/"
-  # The one-step wake gives a subset of the behaviors of the split wake, and far
-  # fewer states. A log that it explains is explained by the model as built.
-  if [ "$expect" = accepted ]; then
-    got=$(verdict "$dir" FALSE)
-    [ "$got" = rejected ] && got=$(verdict "$dir" TRUE)
-  else
-    got=$(verdict "$dir" TRUE)
-  fi
+  got=$(verdict "$dir")
   states=$(grep -E "states generated" "$dir/tlc.out" | tail -1 | cut -d, -f1 || true)
   if [ "$got" = "$expect" ]; then
     echo "ok   $name: $got ($states)"

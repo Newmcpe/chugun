@@ -12,7 +12,27 @@ pub struct Slots {
 }
 
 pub struct SlotGuard {
-    _file: File,
+    file: File,
+}
+
+/// A copy of a slot descriptor that a child process inherits. Drop it right after the
+/// spawn, so no later child gets the slot.
+pub struct SlotHandover {
+    _copy: File,
+}
+
+impl SlotGuard {
+    /// The child keeps the slot until it exits, also when this process dies first. The
+    /// descriptor is a copy of the slot lock, not a new lock. `Command` passes no extra
+    /// descriptor without unsafe code, so the copy loses its close-on-exec flag instead.
+    ///
+    /// # Errors
+    /// Returns an error when the descriptor cannot be duplicated or its flags change.
+    pub fn handover(&self) -> Result<SlotHandover> {
+        let copy = self.file.try_clone().context("slot handover")?;
+        rustix::io::fcntl_setfd(&copy, rustix::io::FdFlags::empty()).context("slot handover")?;
+        Ok(SlotHandover { _copy: copy })
+    }
 }
 
 impl Slots {
@@ -34,7 +54,7 @@ impl Slots {
             let index = (start + offset) % self.count;
             let file = open_lock_file(&self.dir.join(format!("{index}.lock")))?;
             match file.try_lock() {
-                Ok(()) => return Ok(Some(SlotGuard { _file: file })),
+                Ok(()) => return Ok(Some(SlotGuard { file })),
                 Err(std::fs::TryLockError::WouldBlock) => {}
                 Err(std::fs::TryLockError::Error(e)) => return Err(e).context("slot lock"),
             }
