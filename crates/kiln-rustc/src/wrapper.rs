@@ -43,7 +43,30 @@ pub fn is_wrapper_invocation(args: &[OsString]) -> bool {
 pub fn main(args: &[OsString]) -> ExitCode {
     let rustc = &args[0];
     let rest = &args[1..];
-    drive(&crate_label(rest), rustc, rest, || attempt(rustc, rest))
+    let plain = proc_macro_args(rustc, rest).unwrap_or_else(|| rest.to_vec());
+    drive(&crate_label(rest), rustc, &plain, || attempt(rustc, rest))
+}
+
+/// A proc-macro dylib is not cached, but libraries that load it key on its digest. The
+/// dylib holds the working directory through debuginfo and source locations, the target
+/// directory and, on macOS, the output path as its install name. The wrapper removes these
+/// paths from the build, so the same macro source gives the same dylib in every worktree.
+fn proc_macro_args(rustc: &OsString, rest: &[OsString]) -> Option<Vec<OsString>> {
+    let call = args::proc_macro_call(rest)?;
+    let services = Services::open().ok()?;
+    let toolchain = Toolchain::probe(rustc, &services.probe_dir()).ok()?;
+    let cwd = std::env::current_dir().ok()?;
+    let cargo_home = cargo_home();
+    let mode = PathMode::choose(&call.opts, &call.input, &cwd, cargo_home.as_deref());
+    let out_dir = absolute(&cwd, &call.out_dir);
+    let mut spellings = vec![cwd.clone()];
+    spellings.extend(pwd_alias(&cwd));
+    let mut flags = mode.flags(&spellings, target_root(&out_dir).as_deref());
+    if toolchain.channel == Channel::Unstable && toolchain.host.ends_with("-apple-darwin") {
+        flags.push("-Zosx-rpath-install-name".into());
+    }
+    flags.extend_from_slice(rest);
+    Some(flags)
 }
 
 fn crate_label(rest: &[OsString]) -> String {
@@ -73,7 +96,7 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
         .map_err(internal(Stage::Setup))?;
     let cargo_home = cargo_home();
     let out_dir = absolute(&cwd, &unit.out_dir);
-    let path_mode = PathMode::choose(&unit, &cwd, cargo_home.as_deref());
+    let path_mode = PathMode::choose(&unit.opts, &unit.input, &cwd, cargo_home.as_deref());
     let roots = build_roots(
         &cwd,
         &out_dir,

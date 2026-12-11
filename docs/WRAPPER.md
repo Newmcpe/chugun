@@ -136,7 +136,7 @@ settings set target.source-map /kiln/cwd /path/to/worktree
 
 Put the command in `~/.lldbinit`, or in a project `.lldbinit`, for the worktree that you debug. With gdb, use `set substitute-path /kiln/cwd /path/to/worktree`.
 
-Proc-macro crates, binaries and build scripts pass through and are built without the remap. A workspace proc-macro dylib therefore holds the worktree path, and dependents that load it do not share across worktrees.
+Binaries, build scripts and test harnesses pass through and are built without the remap. A proc-macro crate also passes through, but the wrapper adds the same working directory and target remap flags as for a library, under the same rules (`remapped` or `pinned`). On a nightly toolchain for macOS it also adds `-Zosx-rpath-install-name`. Without it, the linker writes the full output path of the dylib as its install name, and no remap flag changes that. Rustc loads a proc macro by path, so the install name has no other use. With these flags a macro dylib built without debug information has the same bytes in every worktree and target directory. A dylib with debuginfo still holds the object file paths of the output directory (debug map entries), so it does not share across target directories. Cargo builds macros with the `build-override` profile, which has no debuginfo by default.
 
 ## Environment
 

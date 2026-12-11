@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::args::Unit;
+use crate::args::Opt;
 
 pub const CWD_TOKEN: &str = "/kiln/cwd";
 pub const TARGET_TOKEN: &str = "/kiln/target";
@@ -21,10 +21,10 @@ impl PathMode {
     /// The default scope is wanted: the metadata of a crate holds its source paths with the
     /// diagnostics scope applied, so a narrower scope would leave the real path in an rmeta.
     #[must_use]
-    pub fn choose(unit: &Unit, cwd: &Path, cargo_home: Option<&Path>) -> Self {
-        let user_scope = unit.opts.iter().any(|o| o.flag == "--remap-path-scope");
+    pub fn choose(opts: &[Opt], input: &Path, cwd: &Path, cargo_home: Option<&Path>) -> Self {
+        let user_scope = opts.iter().any(|o| o.flag == "--remap-path-scope");
         let in_cargo_home = cargo_home.is_some_and(|c| cwd.starts_with(c));
-        if unit.input.is_relative() && !user_scope && !in_cargo_home {
+        if input.is_relative() && !user_scope && !in_cargo_home {
             Self::Remapped
         } else {
             Self::Pinned

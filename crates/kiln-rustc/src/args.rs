@@ -103,6 +103,36 @@ const SAFE_Z: &[&str] = &[
     "cache-proc-macros",
 ];
 
+/// A compile whose only crate type is `proc-macro`. Kiln never caches it, but it adds path flags.
+#[derive(Clone, Debug)]
+pub struct ProcMacroCall {
+    pub opts: Vec<Opt>,
+    pub input: PathBuf,
+    pub out_dir: PathBuf,
+}
+
+#[must_use]
+pub fn proc_macro_call(args: &[OsString]) -> Option<ProcMacroCall> {
+    let (opts, inputs) = parse(args).ok()?;
+    let [input] = inputs.as_slice() else {
+        return None;
+    };
+    let values = |flag: &'static str| {
+        opts.iter()
+            .filter(move |o| o.flag == flag)
+            .filter_map(|o| o.value.as_deref())
+    };
+    if !values("--crate-type").eq(["proc-macro"].map(OsStr::new)) {
+        return None;
+    }
+    let out_dir = PathBuf::from(values("--out-dir").next_back()?);
+    Some(ProcMacroCall {
+        opts: opts.clone(),
+        input: PathBuf::from(input),
+        out_dir,
+    })
+}
+
 /// Classifies one rustc command line. `Err` holds the passthrough reason.
 ///
 /// # Errors

@@ -729,3 +729,34 @@ fn generated_source_under_the_target_directory_leaves_no_target_path_in_the_rlib
     let dep_info = fs::read_to_string(target.join("deps/w-w.d")).unwrap();
     assert!(dep_info.contains(&generated.display().to_string()));
 }
+
+#[test]
+fn proc_macro_dylib_is_the_same_in_two_target_directories() {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let Some(nightly) = rustc(NIGHTLY) else {
+        return;
+    };
+    let lab = Lab::new(nightly);
+    lab.write("pm/src/lib.rs", &macro_source(42));
+    let dylib = |out: &Path| fs::read(out.join("libpm-pm.dylib")).unwrap();
+    let out_a = lab.work().join("tree-a/debug/deps");
+    let out_b = lab.work().join("deeper/tree-b/debug/deps");
+    lab.unit("pm").proc_macro().out(&out_a).build_plain();
+    lab.unit("pm").proc_macro().out(&out_b).build_plain();
+    assert_ne!(
+        dylib(&out_a),
+        dylib(&out_b),
+        "plain rustc embeds the output path"
+    );
+    assert_eq!(
+        lab.unit("pm").proc_macro().out(&out_a).run().event,
+        "passthrough"
+    );
+    assert_eq!(
+        lab.unit("pm").proc_macro().out(&out_b).run().event,
+        "passthrough"
+    );
+    assert_eq!(dylib(&out_a), dylib(&out_b));
+}
