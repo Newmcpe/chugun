@@ -16,6 +16,8 @@ pub enum Event {
     MissError,
     Passthrough,
     Fallback,
+    AuditOk,
+    AuditFailure,
 }
 
 impl Event {
@@ -28,6 +30,8 @@ impl Event {
             Self::MissError => "miss-error",
             Self::Passthrough => "passthrough",
             Self::Fallback => "fallback",
+            Self::AuditOk => "audit-ok",
+            Self::AuditFailure => "audit-failure",
         }
     }
 }

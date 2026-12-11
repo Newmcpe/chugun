@@ -621,3 +621,38 @@ fn unreadable_path_in_a_record_is_a_miss_at_lookup() {
     set(0o755);
     assert_ne!(blocked.event, "hit");
 }
+
+#[test]
+fn audit_runs_rustc_on_a_hit_and_names_the_first_differing_byte() {
+    let lab = stable_lab();
+    lab.write("w/src/lib.rs", "pub fn f() -> u32 { 1 }\n");
+    assert_eq!(lab.unit("w").run().event, "miss-published");
+
+    let clean = lab.unit("w").env("KILN_AUDIT", "1").run();
+    assert!(clean.ok, "{}", clean.stderr);
+    assert_eq!(clean.event, "audit-ok");
+
+    let shim = shim(&lab);
+    let rlib = lab.out("w").join("libw-w.rlib");
+    let tamper = format!(
+        "printf '\\377' | dd of={} bs=1 seek=100 conv=notrunc 2>/dev/null",
+        rlib.display()
+    );
+    let audited = || after_run(&lab, &shim, &tamper).env("KILN_AUDIT", "1");
+    let loose = audited().env("KILN_STRICT", "0").run();
+    assert!(loose.ok, "{}", loose.stderr);
+    assert_eq!(loose.event, "audit-failure");
+    assert!(
+        loose
+            .detail
+            .contains("libw-w.rlib differs from the cache at byte 100"),
+        "{}",
+        loose.detail
+    );
+
+    let strict = audited().run();
+    assert_eq!(strict.code, Some(70));
+    assert!(strict.stderr.contains("audit failure"), "{}", strict.stderr);
+    let counters = fs::read_to_string(lab.store().join("stats/fallbacks")).unwrap();
+    assert_eq!(counters, "audit-failure\naudit-failure\n");
+}

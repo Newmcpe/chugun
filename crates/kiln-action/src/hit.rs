@@ -33,21 +33,82 @@ pub enum Probe {
 /// Returns an error when delivery fails part way. The caller then runs the plain tool,
 /// which overwrites any partial output.
 pub fn try_hit(l: &Lookup<'_>, k1: &K1) -> Result<Probe> {
+    match find(l, k1) {
+        Some(record) => {
+            deliver(l, &record).at(Stage::Deliver)?;
+            Ok(Probe::Hit)
+        }
+        None => Ok(Probe::Miss),
+    }
+}
+
+/// The newest record for `k1` whose reads hold, whose outputs match the expected names and
+/// whose blobs are in the store. Nothing is delivered.
+#[must_use]
+pub fn find(l: &Lookup<'_>, k1: &K1) -> Option<Record> {
     let verifier = Verifier {
         roots: l.roots,
         cache: &l.services.digests,
         env_hasher: &l.services.env_hasher,
         derived: l.derived,
     };
-    for record in l.services.actions.candidates(k1) {
-        let names: BTreeSet<String> = record.outputs.iter().map(|o| o.name.clone()).collect();
-        if names != *l.expected || !verifier.holds(&record.reads) || !blobs_present(l, &record) {
-            continue;
-        }
-        deliver(l, &record).at(Stage::Deliver)?;
-        return Ok(Probe::Hit);
+    l.services
+        .actions
+        .candidates(k1)
+        .into_iter()
+        .find(|record| {
+            let names: BTreeSet<String> = record.outputs.iter().map(|o| o.name.clone()).collect();
+            names == *l.expected && verifier.holds(&record.reads) && blobs_present(l, record)
+        })
+}
+
+/// The first output byte where a fresh run differs from a cached record.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Difference {
+    pub file: String,
+    pub offset: u64,
+    pub what: &'static str,
+}
+
+impl std::fmt::Display for Difference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "output {} differs from the cache at byte {}: {}",
+            self.file, self.offset, self.what
+        )
     }
-    Ok(Probe::Miss)
+}
+
+/// Compares the fresh outputs in the output directory with the cached ones, in record order.
+///
+/// # Errors
+/// Returns an error when a cached blob cannot be read or a template cannot expand.
+pub fn first_difference(l: &Lookup<'_>, record: &Record) -> Result<Option<Difference>> {
+    for output in &record.outputs {
+        let cached = l.services.store.read(&output.blob.0)?;
+        let cached = match output.form {
+            Form::File => cached,
+            Form::Template => (l.finish_template)(&cached)
+                .ok_or_else(|| Error::new("template does not expand"))?,
+        };
+        let difference = |offset: usize, what| Difference {
+            file: output.name.clone(),
+            offset: offset as u64,
+            what,
+        };
+        let Ok(fresh) = fs::read(l.out_dir.join(&output.name)) else {
+            return Ok(Some(difference(0, "fresh output is missing")));
+        };
+        let common = cached.len().min(fresh.len());
+        if let Some(at) = (0..common).find(|&i| cached[i] != fresh[i]) {
+            return Ok(Some(difference(at, "byte values differ")));
+        }
+        if cached.len() != fresh.len() {
+            return Ok(Some(difference(common, "lengths differ")));
+        }
+    }
+    Ok(None)
 }
 
 fn blobs_present(l: &Lookup<'_>, record: &Record) -> bool {

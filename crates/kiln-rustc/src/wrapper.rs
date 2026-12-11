@@ -9,7 +9,7 @@ use kiln_action::failopen::{Outcome, Status, drive};
 use kiln_action::fallback::Fallback;
 use kiln_action::hit::{self, Lookup, Probe};
 use kiln_action::log::{Event, Log};
-use kiln_action::record::SpecId;
+use kiln_action::record::{Record, SpecId};
 use kiln_action::roots::{RootName, Roots, absolute};
 use kiln_action::run;
 use kiln_action::services::Services;
@@ -105,13 +105,20 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
         out_dir,
         path_mode,
     };
-    if lookup(&session, &k1).map_err(Fallback::Internal)? == Probe::Hit {
+    let mut audited = None;
+    if audit_enabled() {
+        audited = with_lookup(&session, |l| hit::find(l, &k1));
+    } else if with_lookup(&session, |l| hit::try_hit(l, &k1).at(Stage::Lookup))
+        .map_err(Fallback::Internal)?
+        == Probe::Hit
+    {
         services
             .log()
             .event(Event::Hit, &unit.crate_name.to_string(), &k1);
         return Ok(Outcome::Done(Status(0)));
     }
     let prepared = Prepared {
+        audited,
         k1,
         allowlist: &allowlist,
         known_files: gathered.known_files,
@@ -120,6 +127,7 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
 }
 
 struct Prepared<'a> {
+    audited: Option<Record>,
     k1: kiln_action::digest::K1,
     allowlist: &'a Allowlist,
     known_files: Vec<(PathBuf, kiln_action::digest::Digest)>,
@@ -132,7 +140,7 @@ fn injected_args(s: &Session<'_>) -> Vec<OsString> {
     s.path_mode.flags(&spellings)
 }
 
-fn lookup(s: &Session<'_>, k1: &kiln_action::digest::K1) -> Result<Probe> {
+fn with_lookup<T>(s: &Session<'_>, f: impl FnOnce(&Lookup<'_>) -> T) -> T {
     let expected: BTreeSet<String> = s.unit.output_names().into_iter().map(|(_, n)| n).collect();
     let derived = |spec: &SpecId| {
         let dir = std::env::var_os("CARGO_MANIFEST_DIR")?;
@@ -140,18 +148,18 @@ fn lookup(s: &Session<'_>, k1: &kiln_action::digest::K1) -> Result<Probe> {
     };
     let env = |name: &str| std::env::var_os(name);
     let finish = |template: &[u8]| expand_template(template, s.roots, &env);
-    hit::try_hit(
-        &Lookup {
-            services: s.services,
-            roots: s.roots,
-            out_dir: &s.out_dir,
-            expected: &expected,
-            derived: &derived,
-            finish_template: &finish,
-        },
-        k1,
-    )
-    .at(Stage::Lookup)
+    f(&Lookup {
+        services: s.services,
+        roots: s.roots,
+        out_dir: &s.out_dir,
+        expected: &expected,
+        derived: &derived,
+        finish_template: &finish,
+    })
+}
+
+fn audit_enabled() -> bool {
+    std::env::var_os("KILN_AUDIT").is_some_and(|v| v == "1")
 }
 
 fn build_roots(
@@ -221,6 +229,9 @@ fn run_and_publish(
     let status = Status::from_code(code);
     let log = s.services.log();
     let label = s.unit.crate_name.to_string();
+    if let Some(record) = &p.audited {
+        return audit(s, record, code, status).map_err(|e| e.at(Stage::Lookup));
+    }
     if code != 0 {
         log.event(Event::MissFailed, &label, &format_args!("exit={code}"));
         return Ok(Outcome::Done(status));
@@ -248,6 +259,27 @@ fn run_and_publish(
             Error::new("panic while publishing").at(Stage::Publish),
         ),
     })
+}
+
+/// The fresh output stays in place and goes to the caller. The cached record only serves as
+/// the reference.
+fn audit(s: &Session<'_>, record: &Record, code: i32, status: Status) -> Result<Outcome> {
+    let difference = if code == 0 {
+        with_lookup(s, |l| hit::first_difference(l, record))?
+    } else {
+        Some(hit::Difference {
+            file: "rustc".to_owned(),
+            offset: 0,
+            what: "rustc failed where the cache has a result",
+        })
+    };
+    if let Some(difference) = difference {
+        return Ok(Outcome::AuditFailed(status, difference));
+    }
+    s.services
+        .log()
+        .event(Event::AuditOk, &s.unit.crate_name.to_string(), &record.k1);
+    Ok(Outcome::Done(status))
 }
 
 fn has_binary_dep_depinfo(unit: &args::Unit) -> bool {

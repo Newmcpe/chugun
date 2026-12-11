@@ -6,6 +6,7 @@ use std::process::{Command, ExitCode};
 
 use crate::error::Error;
 use crate::fallback::Fallback;
+use crate::hit::Difference;
 use crate::log::{Event, Log};
 use crate::services::store_root;
 
@@ -24,6 +25,8 @@ pub enum Outcome {
     Done(Status),
     /// The tool ran and exited, then a kiln step failed.
     DoneWithError(Status, Error),
+    /// `KILN_AUDIT=1`: a fresh run differs from a cached record.
+    AuditFailed(Status, Difference),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +60,15 @@ pub fn drive(
     let log = Log::new(store_root().ok().as_deref());
     let fallback = match panic::catch_unwind(AssertUnwindSafe(attempt)) {
         Ok(Ok(Outcome::Done(status))) => return ExitCode::from(status.0),
+        Ok(Ok(Outcome::AuditFailed(status, difference))) => {
+            log.event(Event::AuditFailure, label, &difference);
+            log.count("audit-failure");
+            if mode == Mode::Strict {
+                eprintln!("kiln: audit failure with KILN_STRICT=1: {difference}");
+                return ExitCode::from(STRICT_FAILURE);
+            }
+            return ExitCode::from(status.0);
+        }
         Ok(Ok(Outcome::DoneWithError(status, e))) => {
             log.event(Event::MissError, label, &e);
             if mode == Mode::Strict {

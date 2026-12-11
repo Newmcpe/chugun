@@ -12,6 +12,7 @@ cargo build
 
 - `KILN_STORE` sets the store directory. The default is `~/Library/Caches/kiln` on macOS and `$XDG_CACHE_HOME/kiln` elsewhere.
 - `KILN_LOG_FILE` sets the log file. The default is `<store>/kiln.log`. `KILN_LOG=off` stops logging.
+- `KILN_AUDIT=1` treats each hit as a miss. See "Audit".
 - `KILN_STRICT=1` makes an internal kiln error fail the rustc call with exit status 70 and a message. See "Fail-open".
 - `KILN_ALLOWLIST=<file>` replaces the global proc-macro allowlist.
 - Cargo can run the wrapper with `CARGO_INCREMENTAL=0` or without it. A unit with `-C incremental` is never cached.
@@ -26,6 +27,8 @@ The log has one line per wrapper decision: `<ms> pid=<pid> <event> label=<name> 
 | `miss-failed` | rustc failed. Nothing is stored. |
 | `miss-error` | rustc ran. A store write failed. The build result is valid, unless `KILN_STRICT=1`. |
 | `passthrough` | Policy: the call is not cacheable. Detail has `reason=policy:<name>`. |
+| `audit-ok` | `KILN_AUDIT=1`: rustc ran and its outputs equal the cached ones. |
+| `audit-failure` | `KILN_AUDIT=1`: an output differs. Detail names the first file and byte. |
 | `fallback` | An internal error happened before rustc started. kiln ran plain rustc. Detail has `reason=internal:<stage>`. |
 
 ## What the wrapper caches
@@ -57,7 +60,7 @@ With `KILN_STRICT=1`, an internal error fails the call: kiln prints the reason o
 
 ## Key phases
 
-A key is a pure function of an input snapshot (`key::KeyInput`). The module `key` reads no file and no environment variable. The module `key::gather` fills the snapshot. Every key starts with the action kind and schema version, `rustc-compile/v2`.
+A key is a pure function of an input snapshot (`key::KeyInput`). The module `key` reads no file and no environment variable. The module `key::gather` fills the snapshot. Every key starts with the action kind, `rustc-compile/<producer identity>`. The build script computes the producer identity from the key-relevant adapter sources. The rustc identity is a separate key part.
 
 Phase 1 is `K1`, a digest of the declared inputs:
 
@@ -156,3 +159,16 @@ A project `kiln.toml` cannot allow a registry macro.
 A hit does not look at the allowlist again. K1 therefore holds the digest of the allowlist texts. A change of a list, such as the removal of a macro, gives new keys, and old records cannot hit.
 
 A macro of class `manifest` reads `Cargo.toml`. The record then holds a `derived` read. The wrapper uses the projection spec of the allowlist entry, or the digest of `Cargo.toml` and `Cargo.toml.orig` when the spec does not apply. A unit with such a macro needs `CARGO_MANIFEST_DIR`; without it the result is not published.
+
+## Read answers and races
+
+A read of a file has one of three answers: `Have(digest)`, `Absent` or `Refused(kind)`. An unreadable file is `Refused`, never `Absent`. At lookup, a `Refused` read makes the record fail, so the call is a miss. At publish, a `Refused` input stops the publish. The log has `reason=refused:<kind>`, and the counter file has the same key.
+
+After rustc exits, the wrapper reads each declared input again: the root source, the `--extern` files and the library files in the search directories. It also checks the stat data of each file in the read set. If one digest moved during the run, the wrapper publishes nothing and does not run rustc again. The user gets the real rustc output. The log has `miss-unpublished` with `reason=raced`, and the counter file has `raced`.
+
+## Audit
+
+With `KILN_AUDIT=1`, a lookup that finds a record does not deliver it. rustc runs in the real output directory, because Cargo reads the artifact messages of that run. The wrapper then compares each fresh output with the cached output, in record order. It reports the first differing file and byte. No new record is published.
+
+- No difference: the log has `audit-ok`.
+- A difference: the log has `audit-failure`, and the counter file has `audit-failure`. With `KILN_STRICT=1` the call exits with status 70. Otherwise the exit status of rustc stays.

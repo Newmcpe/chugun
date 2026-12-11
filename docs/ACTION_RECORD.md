@@ -16,7 +16,7 @@ One `K1` can have several records. A reader tries them newest first. The first p
 | `k1` | hex | Digest of the declared inputs. |
 | `k2` | hex | Digest of `k1` and the `reads` array. |
 | `tool` | string | First line of `rustc -vV`. For people only. |
-| `kind` | string | Action kind and schema version, `rustc-compile/v2`. Every key preimage starts with it. |
+| `kind` | string | Action kind with the producer identity, `rustc-compile/<32 hex digits>`. The build script hashes the key-relevant adapter sources (`kiln-rustc/build/identity.rs` lists them). Every key preimage starts with it. A change of a listed source gives new keys. Other files do not change it. |
 | `crate` | string | Crate name. For people only. |
 | `reads` | array | Facts that a consumer must check. |
 | `outputs` | array | Files that a hit writes to `--out-dir`. |
