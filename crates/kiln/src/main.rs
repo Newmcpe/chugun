@@ -7,6 +7,7 @@ kiln: build cache for Cargo workspaces
 Usage: kiln <command>
 
 Commands:
+  sweep      Remove superseded unit versions from target dirs
   help       Print this help
   --version  Print the version
 ";
@@ -22,6 +23,7 @@ fn main() -> ExitCode {
             print!("{HELP}");
             ExitCode::SUCCESS
         }
+        Some("sweep") => kiln_sweep::main(&args[1..]),
         Some("--version" | "-V") => {
             println!("kiln {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS

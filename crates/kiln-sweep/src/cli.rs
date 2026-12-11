@@ -1,0 +1,184 @@
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use crate::profile::{Options, sweep_target, total_reclaim};
+use crate::report::{TargetReport, render_json, render_text};
+
+const HELP: &str = "\
+Usage: kiln sweep [--report | --delete] [--json] [--yes] [--min-age <dur>] <target-dir>...
+
+Removes superseded unit versions from Cargo build dirs. Keeps the newest version per unit.
+
+  --report         Print reclaimable size, remove nothing (default)
+  --delete         Remove superseded versions; needs --yes or a confirmation
+  --json           Print machine-readable output
+  --yes            Skip the confirmation for --delete
+  --min-age <dur>  Never remove versions newer than this (default 1h; units s, m, h, d)
+";
+
+struct Args {
+    delete: bool,
+    json: bool,
+    yes: bool,
+    min_age: Duration,
+    targets: Vec<String>,
+}
+
+pub fn main(args: &[String]) -> ExitCode {
+    let stdout = io::stdout();
+    run(args, &mut stdout.lock())
+}
+
+pub fn run(args: &[String], out: &mut impl Write) -> ExitCode {
+    let parsed = match parse(args) {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => {
+            let _ = out.write_all(HELP.as_bytes());
+            return ExitCode::SUCCESS;
+        }
+        Err(message) => {
+            eprintln!("kiln sweep: {message}\n\n{HELP}");
+            return ExitCode::from(2);
+        }
+    };
+    match execute(&parsed, out) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("kiln sweep: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn execute(args: &Args, out: &mut impl Write) -> Result<(), String> {
+    let mut options = Options {
+        delete: false,
+        min_age: args.min_age,
+    };
+    let mut reports = scan_all(args, options);
+    if args.delete {
+        if !args.yes {
+            emit(out, &reports, false, args.json)?;
+            confirm(&reports)?;
+        }
+        options.delete = true;
+        reports = scan_all(args, options);
+    }
+    emit(out, &reports, args.delete, args.json)
+}
+
+fn scan_all(args: &Args, options: Options) -> Vec<TargetReport> {
+    args.targets
+        .iter()
+        .map(|t| sweep_target(std::path::Path::new(t), options))
+        .collect()
+}
+
+fn emit(
+    out: &mut impl Write,
+    reports: &[TargetReport],
+    deleting: bool,
+    json: bool,
+) -> Result<(), String> {
+    let text = if json {
+        let mut s = render_json(reports, deleting);
+        s.push('\n');
+        s
+    } else {
+        render_text(reports, deleting)
+    };
+    out.write_all(text.as_bytes()).map_err(|e| e.to_string())
+}
+
+fn confirm(reports: &[TargetReport]) -> Result<(), String> {
+    let total = total_reclaim(reports);
+    if !io::stdin().is_terminal() {
+        return Err("--delete needs --yes when stdin is not a terminal".to_owned());
+    }
+    eprint!("Delete {} superseded versions? Type yes: ", total.versions);
+    let mut line = String::new();
+    io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .map_err(|e| e.to_string())?;
+    if line.trim() == "yes" {
+        Ok(())
+    } else {
+        Err("not confirmed".to_owned())
+    }
+}
+
+fn parse(args: &[String]) -> Result<Option<Args>, String> {
+    let mut parsed = Args {
+        delete: false,
+        json: false,
+        yes: false,
+        min_age: Duration::from_secs(3600),
+        targets: Vec::new(),
+    };
+    let mut report_flag = false;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(None),
+            "--report" => report_flag = true,
+            "--delete" => parsed.delete = true,
+            "--json" => parsed.json = true,
+            "--yes" | "-y" => parsed.yes = true,
+            "--min-age" => {
+                let value = iter.next().ok_or("--min-age needs a value")?;
+                parsed.min_age = parse_duration(value)?;
+            }
+            other if other.starts_with("--min-age=") => {
+                parsed.min_age = parse_duration(&other["--min-age=".len()..])?;
+            }
+            other if other.starts_with('-') => return Err(format!("unknown flag `{other}`")),
+            other => parsed.targets.push(other.to_owned()),
+        }
+    }
+    if report_flag && parsed.delete {
+        return Err("--report and --delete exclude each other".to_owned());
+    }
+    if parsed.yes && !parsed.delete {
+        return Err("--yes only applies to --delete".to_owned());
+    }
+    if parsed.targets.is_empty() {
+        return Err("no target dir given".to_owned());
+    }
+    Ok(Some(parsed))
+}
+
+fn parse_duration(text: &str) -> Result<Duration, String> {
+    let (digits, unit) = match text.char_indices().last() {
+        Some((i, c)) if c.is_ascii_alphabetic() => (&text[..i], c),
+        _ => (text, 's'),
+    };
+    let n: u64 = digits
+        .parse()
+        .map_err(|_| format!("bad duration `{text}`"))?;
+    let factor = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86400,
+        _ => return Err(format!("bad duration unit in `{text}`")),
+    };
+    n.checked_mul(factor)
+        .map(Duration::from_secs)
+        .ok_or_else(|| format!("duration `{text}` is too large"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_parse_with_units_and_default_to_seconds() {
+        assert_eq!(parse_duration("90"), Ok(Duration::from_secs(90)));
+        assert_eq!(parse_duration("2h"), Ok(Duration::from_secs(7200)));
+        assert_eq!(parse_duration("0"), Ok(Duration::ZERO));
+        assert!(parse_duration("1w").is_err());
+        assert!(parse_duration("h").is_err());
+    }
+}
