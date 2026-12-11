@@ -1,118 +1,91 @@
-use std::ffi::OsString;
+use std::ffi::OsStr;
+use std::fmt;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::digest::{Digest, KeyHasher};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Token {
-    Out,
-    Target,
-    Cwd,
-    CargoHome,
-    Sysroot,
+/// Name of a directory root, such as `CWD`. Records name paths relative to these roots,
+/// so a consumer resolves them against its own roots.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub struct RootName(String);
+
+impl RootName {
+    #[must_use]
+    pub fn new(name: &str) -> Self {
+        Self(name.to_owned())
+    }
+
+    fn marker(&self) -> Vec<u8> {
+        let mut m = vec![SEP];
+        m.extend_from_slice(self.0.as_bytes());
+        m.push(SEP);
+        m
+    }
+}
+
+impl fmt::Display for RootName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 const SEP: u8 = 0x1f;
 
-impl Token {
-    const ALL: [Self; 5] = [
-        Self::Out,
-        Self::Target,
-        Self::Cwd,
-        Self::CargoHome,
-        Self::Sysroot,
-    ];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Out => "OUT",
-            Self::Target => "TARGET",
-            Self::Cwd => "CWD",
-            Self::CargoHome => "CARGO_HOME",
-            Self::Sysroot => "SYSROOT",
-        }
-    }
-
-    fn marker(self) -> Vec<u8> {
-        let mut m = vec![SEP];
-        m.extend_from_slice(self.name().as_bytes());
-        m.push(SEP);
-        m
-    }
-
-    fn path_prefix(self) -> String {
-        format!("${}", self.name())
-    }
-}
-
-/// Directory roots of one invocation. Records name paths by token, so a consumer resolves
-/// every path against its own roots.
 pub struct Roots {
-    entries: Vec<(Token, PathBuf)>,
+    entries: Vec<(RootName, PathBuf)>,
     cwd: PathBuf,
 }
 
 impl Roots {
+    /// `entries` may name one root twice (for example two spellings of one directory).
+    /// The first entry for a name is its canonical path.
     #[must_use]
-    pub fn new(
-        cwd: &Path,
-        cwd_alias: Option<PathBuf>,
-        out_dir: Option<&Path>,
-        cargo_home: Option<PathBuf>,
-        sysroot: &Path,
-    ) -> Self {
-        let mut entries = vec![(Token::Cwd, cwd.to_path_buf())];
-        entries.extend(cwd_alias.map(|a| (Token::Cwd, a)));
-        if let Some(out) = out_dir {
-            let out = absolute(cwd, out);
-            if let Some(target) = target_root(&out) {
-                entries.push((Token::Target, target));
-            }
-            entries.push((Token::Out, out));
-        }
-        entries.extend(cargo_home.map(|c| (Token::CargoHome, c)));
-        entries.push((Token::Sysroot, sysroot.to_path_buf()));
-        entries.retain(|(_, p)| p.as_os_str().len() > 1);
-        entries.sort_by_key(|(_, p)| std::cmp::Reverse(p.as_os_str().len()));
+    pub fn new(cwd: &Path, entries: Vec<(RootName, PathBuf)>) -> Self {
+        let mut ordered: Vec<_> = entries
+            .into_iter()
+            .map(|(n, p)| (n, absolute(cwd, &p)))
+            .filter(|(_, p)| p.as_os_str().len() > 1)
+            .collect();
+        ordered.sort_by_key(|(_, p)| std::cmp::Reverse(p.as_os_str().len()));
         Self {
-            entries,
+            entries: ordered,
             cwd: cwd.to_path_buf(),
         }
     }
 
     #[must_use]
-    pub fn root(&self, token: Token) -> Option<&Path> {
+    pub fn root(&self, name: &RootName) -> Option<&Path> {
         self.entries
             .iter()
-            .find(|(t, _)| *t == token)
+            .find(|(n, _)| n == name)
             .map(|(_, p)| p.as_path())
     }
 
     #[must_use]
-    pub fn tokenize_path(&self, path: &Path) -> String {
+    pub fn tokenize_path(&self, path: &Path) -> TokenPath {
         let abs = absolute(&self.cwd, path);
-        for (token, root) in &self.entries {
+        for (name, root) in &self.entries {
             if let Ok(rest) = abs.strip_prefix(root) {
-                let prefix = token.path_prefix();
-                return if rest.as_os_str().is_empty() {
-                    prefix
+                return TokenPath(if rest.as_os_str().is_empty() {
+                    format!("${name}")
                 } else {
-                    format!("{prefix}/{}", rest.display())
-                };
+                    format!("${name}/{}", rest.display())
+                });
             }
         }
-        abs.display().to_string()
+        TokenPath(abs.display().to_string())
     }
 
     #[must_use]
-    pub fn resolve(&self, tokenized: &str) -> Option<PathBuf> {
-        let Some(rest) = tokenized.strip_prefix('$') else {
-            return Some(PathBuf::from(tokenized));
+    pub fn resolve(&self, tokenized: &TokenPath) -> Option<PathBuf> {
+        let Some(rest) = tokenized.0.strip_prefix('$') else {
+            return Some(PathBuf::from(&tokenized.0));
         };
         let (name, tail) = rest.split_once('/').unwrap_or((rest, ""));
-        let token = Token::ALL.into_iter().find(|t| t.name() == name)?;
-        let root = self.root(token)?;
+        let root = self.root(&RootName::new(name))?;
         Some(if tail.is_empty() {
             root.to_path_buf()
         } else {
@@ -128,8 +101,8 @@ impl Roots {
             return None;
         }
         let mut out = text.to_vec();
-        for (token, root) in &self.entries {
-            out = replace_all(&out, root.as_os_str().as_bytes(), &token.marker());
+        for (name, root) in &self.entries {
+            out = replace_all(&out, root.as_os_str().as_bytes(), &name.marker());
         }
         Some(out)
     }
@@ -137,47 +110,52 @@ impl Roots {
     #[must_use]
     pub fn expand_bytes(&self, text: &[u8]) -> Option<Vec<u8>> {
         let mut out = text.to_vec();
-        for token in Token::ALL {
-            let marker = token.marker();
+        let mut names: Vec<&RootName> = self.entries.iter().map(|(n, _)| n).collect();
+        names.dedup();
+        for name in names {
+            let marker = name.marker();
             if memchr::memmem::find(&out, &marker).is_some() {
-                let root = self.root(token)?;
+                let root = self.root(name)?;
                 out = replace_all(&out, &marker, root.as_os_str().as_bytes());
             }
+        }
+        if out.contains(&SEP) {
+            return None;
         }
         Some(out)
     }
 
     #[must_use]
-    pub fn contains_root_text(&self, haystack: &[u8], tokens: &[Token]) -> bool {
+    pub fn contains_root_text(&self, haystack: &[u8], names: &[RootName]) -> bool {
         self.entries
             .iter()
-            .filter(|(t, _)| tokens.contains(t))
+            .filter(|(n, _)| names.contains(n))
             .any(|(_, p)| memchr::memmem::find(haystack, p.as_os_str().as_bytes()).is_some())
     }
 
-    /// Digest of the roots that `K1` pins: the working directory and the Cargo home.
+    /// Digest of the named roots. An absent root counts as the empty path.
     #[must_use]
-    pub fn pinned_digest(&self) -> Digest {
+    pub fn digest_of(&self, names: &[RootName]) -> Digest {
         let mut h = KeyHasher::new("roots/v1");
-        h.os("cwd", self.cwd.as_os_str());
-        let cargo_home = self.root(Token::CargoHome);
-        h.os(
-            "cargo_home",
-            cargo_home.map_or(&OsString::new()[..], Path::as_os_str),
-        );
+        for name in names {
+            h.str("name", &name.0);
+            h.os(
+                "path",
+                self.root(name).map_or(OsStr::new(""), Path::as_os_str),
+            );
+        }
         h.finish()
     }
+}
 
-    /// Digest of the roots that `K1` does not pin.
-    #[must_use]
-    pub fn floating_digest(&self) -> Digest {
-        let mut h = KeyHasher::new("roots-floating/v1");
-        let target = self.root(Token::Target);
-        h.os(
-            "target",
-            target.map_or(&OsString::new()[..], Path::as_os_str),
-        );
-        h.finish()
+/// A path in record form: `$ROOT/relative`, or absolute when no root holds it.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TokenPath(String);
+
+impl fmt::Display for TokenPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -188,14 +166,6 @@ pub fn absolute(cwd: &Path, path: &Path) -> PathBuf {
     } else {
         cwd.join(path)
     }
-}
-
-fn target_root(out_dir: &Path) -> Option<PathBuf> {
-    out_dir
-        .ancestors()
-        .find(|a| a.file_name().is_some_and(|n| n == "build" || n == "deps"))
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
 }
 
 fn replace_all(text: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {

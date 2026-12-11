@@ -69,6 +69,39 @@ impl<'de> Deserialize<'de> for Digest {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub struct K1(pub Digest);
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub struct K2(pub Digest);
+
+impl fmt::Display for K1 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl fmt::Display for K2 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+pub struct EnvName(pub String);
+
+impl fmt::Display for EnvName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Tag of an action kind with its schema version, such as `rustc-compile/v1`.
+/// Every action key starts with it, so kinds never collide.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ActionKind(pub String);
+
 /// Length-prefixed field hasher. Every field has a tag, so no two field sequences collide.
 pub struct KeyHasher(Sha256);
 
@@ -78,6 +111,11 @@ impl KeyHasher {
         let mut h = Self(Sha256::new());
         h.bytes("domain", domain.as_bytes());
         h
+    }
+
+    #[must_use]
+    pub fn for_action(kind: &ActionKind) -> Self {
+        Self::new(&kind.0)
     }
 
     pub fn bytes(&mut self, tag: &str, value: &[u8]) {
@@ -154,12 +192,12 @@ impl EnvHasher {
     }
 
     #[must_use]
-    pub fn digest(&self, name: &str, value: Option<&OsStr>) -> EnvDigest {
+    pub fn digest(&self, name: &EnvName, value: Option<&OsStr>) -> EnvDigest {
         let Some(value) = value else {
             return EnvDigest::Unset;
         };
         let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.0).expect("any key length");
-        mac.update(name.as_bytes());
+        mac.update(name.0.as_bytes());
         mac.update(&[0]);
         mac.update(value.as_bytes());
         EnvDigest::Set(Digest(mac.finalize().into_bytes().into()))
@@ -170,6 +208,27 @@ impl EnvHasher {
 pub enum EnvDigest {
     Unset,
     Set(Digest),
+}
+
+impl Serialize for EnvDigest {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Unset => s.serialize_str("UNSET"),
+            Self::Set(d) => d.serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for EnvDigest {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        if text == "UNSET" {
+            return Ok(Self::Unset);
+        }
+        Digest::from_hex(&text)
+            .map(Self::Set)
+            .ok_or_else(|| serde::de::Error::custom("bad env digest"))
+    }
 }
 
 impl EnvDigest {

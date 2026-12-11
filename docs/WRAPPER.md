@@ -12,6 +12,7 @@ cargo build
 
 - `KILN_STORE` sets the store directory. The default is `~/Library/Caches/kiln` on macOS and `$XDG_CACHE_HOME/kiln` elsewhere.
 - `KILN_LOG_FILE` sets the log file. The default is `<store>/kiln.log`. `KILN_LOG=off` stops logging.
+- `KILN_STRICT=1` makes an internal kiln error fail the rustc call with exit status 70 and a message. See "Fail-open".
 - `KILN_BINARY_DEP_DEPINFO=1` makes the wrapper add `-Zbinary-dep-depinfo` to rustc on nightly. See "Proc macros".
 - `KILN_ALLOWLIST=<file>` replaces the global proc-macro allowlist.
 - Cargo can run the wrapper with `CARGO_INCREMENTAL=0` or without it. A unit with `-C incremental` is never cached.
@@ -24,9 +25,9 @@ The log has one line per wrapper decision: `<ms> pid=<pid> <event> crate=<name> 
 | `miss-published` | rustc ran and the result is now in the store. |
 | `miss-unpublished` | rustc ran. A publish gate refused the result. Detail is the reason. |
 | `miss-failed` | rustc failed. Nothing is stored. |
-| `miss-error` | rustc ran. A store write failed. The build result is valid. |
-| `passthrough` | The call is not cacheable. Detail is the reason. |
-| `fallback` | An internal error happened before rustc started. kiln ran plain rustc. |
+| `miss-error` | rustc ran. A store write failed. The build result is valid, unless `KILN_STRICT=1`. |
+| `passthrough` | Policy: the call is not cacheable. Detail has `reason=policy:<name>`. |
+| `fallback` | An internal error happened before rustc started. kiln ran plain rustc. Detail has `reason=internal:<stage>`. |
 
 ## What the wrapper caches
 
@@ -43,9 +44,20 @@ Binaries, test harnesses, proc-macro crates, build-script runs and all probe cal
 
 ## Fail-open
 
-Any error before rustc starts leads to plain rustc with the original arguments. A panic does the same. After rustc starts, kiln never runs it again. A publish error goes to the log and the exit status of rustc stays. A hit that fails part way also runs plain rustc, which overwrites the partial files.
+Every fallback to plain rustc has one typed reason. The log line holds `reason=<key>` and the message. The store counts each reason: `<store>/stats/fallbacks` has one reason key per line.
+
+There are two kinds of reason.
+
+- `policy:*` means that kiln decided not to cache the call. Examples: `policy:unsupported-codegen-option`, `policy:proc-macro-not-allowlisted`. The log event is `passthrough`. These decisions never fail a build.
+- `internal:<stage>` means a kiln error. The stage is `setup`, `key`, `lookup`, `deliver` or `publish`. The log event is `fallback`.
+
+An internal error before rustc starts leads to plain rustc with the original arguments. A panic does the same. After rustc starts, kiln never runs it again. A publish error goes to the log as `miss-error`, and the exit status of rustc stays. A hit that fails part way also runs plain rustc, which overwrites the partial files.
+
+With `KILN_STRICT=1`, an internal error fails the call: kiln prints the reason on stderr and exits with status 70. A `miss-error` also fails the call. Policy reasons stay non-fatal.
 
 ## Key phases
+
+A key is a pure function of an input snapshot (`key::KeyInput`). The module `key` reads no file and no environment variable. The module `key::gather` fills the snapshot. Every key starts with the action kind and schema version, `rustc-compile/v1`.
 
 Phase 1 is `K1`, a digest of the declared inputs:
 

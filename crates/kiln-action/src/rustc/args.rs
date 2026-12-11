@@ -1,5 +1,8 @@
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::path::PathBuf;
+
+use crate::fallback::Unsupported;
 
 /// One option in normalized form: `--flag value`, `-Cvalue` and `-C value` all become the same pair.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,11 +41,20 @@ pub enum Emit {
     DepInfo,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct CrateName(String);
+
+impl fmt::Display for CrateName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Unit {
     pub opts: Vec<Opt>,
     pub input: PathBuf,
-    pub crate_name: String,
+    pub crate_name: CrateName,
     pub extra_filename: String,
     pub out_dir: PathBuf,
     pub emit: Vec<Emit>,
@@ -88,15 +100,15 @@ const SAFE_Z: &[&str] = &[
 ///
 /// # Errors
 /// Returns the reason when the invocation is not a cacheable library compile.
-pub fn classify(args: &[OsString]) -> Result<Unit, String> {
+pub fn classify(args: &[OsString]) -> Result<Unit, Unsupported> {
     let (opts, inputs) = parse(args)?;
     let [input] = inputs.as_slice() else {
-        return Err("not exactly one input".into());
+        return Err(Unsupported::InputCount(inputs.len()));
     };
     let mut unit = Unit {
         opts,
         input: PathBuf::from(input),
-        crate_name: String::new(),
+        crate_name: CrateName(String::new()),
         extra_filename: String::new(),
         out_dir: PathBuf::new(),
         emit: Vec::new(),
@@ -110,7 +122,7 @@ pub fn classify(args: &[OsString]) -> Result<Unit, String> {
     for opt in &unit.opts.clone() {
         let value = opt.value.as_deref().and_then(OsStr::to_str);
         match (opt.flag.as_str(), value) {
-            ("--crate-name", Some(v)) => v.clone_into(&mut unit.crate_name),
+            ("--crate-name", Some(v)) => v.clone_into(&mut unit.crate_name.0),
             ("--crate-type", Some(v)) => crate_types.push(v.to_owned()),
             ("--out-dir", _) => out_dir = opt.value.clone().map(PathBuf::from),
             ("--target", Some(v)) => unit.target = Some(v.to_owned()),
@@ -121,40 +133,40 @@ pub fn classify(args: &[OsString]) -> Result<Unit, String> {
             ("-C", Some(v)) => check_codegen(v, &mut unit)?,
             ("-Z", Some(v)) => check_z(v)?,
             (_, None) if opt.flag == "-L" || opt.flag == "--extern" => {
-                return Err("non-UTF-8 path in argv".into());
+                return Err(Unsupported::NonUtf8Argument);
             }
             _ => {}
         }
     }
     if has_static_lib {
-        return Err("static native library".into());
+        return Err(Unsupported::StaticNativeLibrary);
     }
-    if unit.crate_name.is_empty() {
-        return Err("no crate name".into());
+    if unit.crate_name.0.is_empty() {
+        return Err(Unsupported::NoCrateName);
     }
     if crate_types.is_empty() || crate_types.iter().any(|t| t != "lib" && t != "rlib") {
-        return Err(format!("crate type {crate_types:?}"));
+        return Err(Unsupported::CrateType(crate_types));
     }
     if !unit.emit.contains(&Emit::DepInfo) {
-        return Err("no dep-info output".into());
+        return Err(Unsupported::NoDepInfo);
     }
-    unit.out_dir = out_dir.ok_or("no --out-dir")?;
+    unit.out_dir = out_dir.ok_or(Unsupported::NoOutDir)?;
     Ok(unit)
 }
 
 type Parsed = (Vec<Opt>, Vec<OsString>);
 
-fn parse(args: &[OsString]) -> Result<Parsed, String> {
+fn parse(args: &[OsString]) -> Result<Parsed, Unsupported> {
     let mut opts = Vec::new();
     let mut inputs = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         let Some(text) = arg.to_str() else {
-            return Err("non-UTF-8 argument".into());
+            return Err(Unsupported::NonUtf8Argument);
         };
         if !text.starts_with('-') || text == "-" {
             if text == "-" {
-                return Err("stdin input".into());
+                return Err(Unsupported::StdinInput);
             }
             inputs.push(arg.clone());
             continue;
@@ -162,7 +174,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, String> {
         let (flag, inline) = split_flag(text);
         let takes_value = VALUE_LONG.contains(&flag) || VALUE_SHORT.contains(&flag);
         if !takes_value && !BARE.contains(&flag) {
-            return Err(format!("unsupported flag {flag}"));
+            return Err(Unsupported::Flag(flag.to_owned()));
         }
         let value = if !takes_value {
             None
@@ -171,7 +183,7 @@ fn parse(args: &[OsString]) -> Result<Parsed, String> {
         } else {
             Some(
                 iter.next()
-                    .ok_or_else(|| format!("flag {flag} has no value"))?
+                    .ok_or_else(|| Unsupported::MissingFlagValue(flag.to_owned()))?
                     .clone(),
             )
         };
@@ -200,14 +212,14 @@ fn split_flag(text: &str) -> (&str, Option<&str>) {
     (text, None)
 }
 
-fn parse_emit(value: &str) -> Result<Vec<Emit>, String> {
+fn parse_emit(value: &str) -> Result<Vec<Emit>, Unsupported> {
     value
         .split(',')
         .map(|kind| match kind {
             "link" => Ok(Emit::Link),
             "metadata" => Ok(Emit::Metadata),
             "dep-info" => Ok(Emit::DepInfo),
-            other => Err(format!("emit {other}")),
+            other => Err(Unsupported::EmitKind(other.to_owned())),
         })
         .collect()
 }
@@ -229,11 +241,6 @@ impl Extern {
             path,
         }
     }
-
-    #[must_use]
-    pub fn parse_os(value: &OsStr) -> Self {
-        Self::parse(&value.to_string_lossy())
-    }
 }
 
 fn parse_link_dir(value: &str) -> LinkDir {
@@ -250,7 +257,7 @@ fn parse_link_dir(value: &str) -> LinkDir {
     }
 }
 
-fn check_codegen(value: &str, unit: &mut Unit) -> Result<(), String> {
+fn check_codegen(value: &str, unit: &mut Unit) -> Result<(), Unsupported> {
     let (name, setting) = value.split_once('=').unwrap_or((value, ""));
     match name {
         "extra-filename" => setting.clone_into(&mut unit.extra_filename),
@@ -259,20 +266,24 @@ fn check_codegen(value: &str, unit: &mut Unit) -> Result<(), String> {
         | "linker-plugin-lto"
         | "profile-generate"
         | "profile-use"
-        | "instrument-coverage" => return Err(format!("-C {name}")),
-        "lto" if !matches!(setting, "off" | "no" | "false") => return Err("-C lto".into()),
-        "target-cpu" if setting == "native" => return Err("-C target-cpu=native".into()),
+        | "instrument-coverage" => return Err(Unsupported::CodegenOption(name.to_owned())),
+        "lto" if !matches!(setting, "off" | "no" | "false") => {
+            return Err(Unsupported::CodegenOption("lto".into()));
+        }
+        "target-cpu" if setting == "native" => {
+            return Err(Unsupported::CodegenOption("target-cpu=native".into()));
+        }
         _ => {}
     }
     Ok(())
 }
 
-fn check_z(value: &str) -> Result<(), String> {
+fn check_z(value: &str) -> Result<(), Unsupported> {
     let name = value.split_once('=').map_or(value, |(n, _)| n);
     if SAFE_Z.contains(&name) {
         Ok(())
     } else {
-        Err(format!("-Z {name}"))
+        Err(Unsupported::ZFlag(name.to_owned()))
     }
 }
 

@@ -1,4 +1,5 @@
 mod error;
+mod fallback;
 mod hit;
 mod key;
 mod macros;

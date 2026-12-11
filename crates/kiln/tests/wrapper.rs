@@ -269,20 +269,51 @@ fn unsupported_invocations_run_plain_rustc() {
 }
 
 #[test]
-fn internal_failure_falls_back_to_plain_rustc() {
+fn internal_failure_falls_back_in_fail_open_mode_and_fails_in_strict_mode() {
     let lab = stable_lab();
     module_fixture(&lab);
     let blocked = lab.work().join("not-a-dir");
     fs::write(&blocked, "x").unwrap();
-    let ran = lab.unit("lib").store(&blocked).run();
+
+    let ran = lab
+        .unit("lib")
+        .store(&blocked)
+        .env("KILN_STRICT", "0")
+        .run();
     assert!(ran.ok, "{}", ran.stderr);
+    assert_eq!(ran.event, "fallback");
+    assert!(
+        ran.detail.contains("reason=internal:setup"),
+        "{}",
+        ran.detail
+    );
     assert!(lab.out("lib").join("liblib-lib.rlib").is_file());
+    let counters = fs::read_to_string(lab.work().join("not-a-dir/stats/fallbacks"));
+    assert!(counters.is_err(), "no store, no counters");
 
     fs::create_dir_all(lab.store()).unwrap();
     fs::write(lab.store().join("hmac.key"), "short").unwrap();
-    let ran = lab.unit("lib").run();
+    let ran = lab.unit("lib").env("KILN_STRICT", "0").run();
     assert!(ran.ok);
     assert_eq!(ran.event, "fallback");
+    let counters = fs::read_to_string(lab.store().join("stats/fallbacks")).unwrap();
+    assert_eq!(counters, "internal:setup\n");
+
+    let strict = lab.unit("lib").run();
+    assert!(!strict.ok);
+    assert_eq!(strict.code, Some(70));
+    assert!(strict.stderr.contains("KILN_STRICT=1"), "{}", strict.stderr);
+}
+
+#[test]
+fn policy_decisions_stay_non_fatal_in_strict_mode() {
+    let lab = stable_lab();
+    lab.write("p/src/lib.rs", "pub fn f() {}\n");
+    let ran = lab.unit("p").args(&["-C", "incremental=incr"]).run();
+    assert!(ran.ok);
+    assert_eq!(ran.event, "passthrough");
+    let counters = fs::read_to_string(lab.store().join("stats/fallbacks")).unwrap();
+    assert_eq!(counters, "policy:unsupported-codegen-option\n");
 }
 
 fn macro_source(answer: u32) -> String {

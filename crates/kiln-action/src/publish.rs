@@ -1,35 +1,81 @@
 use std::collections::BTreeSet;
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::args::Emit;
 use crate::depinfo::DepInfo;
-use crate::digest::{Digest, hash_file};
+use crate::digest::{ActionKind, EnvName, K1, hash_file};
 use crate::error::{Context, Error, Result};
-use crate::key::Prepared;
+use crate::key::{self, Closure};
 use crate::manifest;
-use crate::record::{FORMAT_VERSION, LEAK_TOKENS, Output, Read, Record};
-use crate::roots::{Token, absolute};
+use crate::record::{BlobKey, Exposure, FORMAT_VERSION, Form, Output, Read, Record, Role, SpecId};
+use crate::roots::{RootName, absolute};
 use crate::run::Run;
-use crate::session::Session;
-use crate::snapshot::Snapshot;
+use crate::session::{self, Session};
+use crate::snapshot::{Nanos, Snapshot};
+use crate::toolchain::Channel;
 
 pub struct Miss<'a> {
-    pub prepared: &'a Prepared,
+    pub closure: &'a Closure,
     pub snapshot: &'a Snapshot,
     pub run: &'a Run,
-    pub run_start_ns: i128,
-    pub depinfo_flag: bool,
+    pub run_start: Nanos,
+    pub depinfo_flag: key::DepInfoFlag,
 }
 
 pub enum Published {
     Yes,
-    Skipped(String),
+    Skipped(Unpublished),
+}
+
+/// A publish gate that refused the result. The build itself is fine.
+#[derive(Debug)]
+pub enum Unpublished {
+    IncompleteCapture,
+    DepInfoUnreadable,
+    ChecksumAlgorithm(String),
+    ChecksumMismatch(PathBuf),
+    FileChanged(PathBuf),
+    FileUnreadable(PathBuf),
+    MacroOutsideClosure(PathBuf),
+    ExternNotListed(PathBuf),
+    OutputMissing(String),
+    TokenSeparator,
+    BuildDirLeak,
+    ManifestDirMissing,
+}
+
+impl fmt::Display for Unpublished {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::IncompleteCapture => f.write_str("captured output is incomplete"),
+            Self::DepInfoUnreadable => f.write_str("dep-info is missing or unreadable"),
+            Self::ChecksumAlgorithm(a) => write!(f, "unsupported checksum algorithm {a}"),
+            Self::ChecksumMismatch(p) => {
+                write!(f, "rustc checksum differs from ours for {}", p.display())
+            }
+            Self::FileChanged(p) => write!(f, "{} changed during the run", p.display()),
+            Self::FileUnreadable(p) => write!(f, "{} cannot be hashed", p.display()),
+            Self::MacroOutsideClosure(p) => {
+                write!(f, "macro {} is outside the computed closure", p.display())
+            }
+            Self::ExternNotListed(p) => write!(
+                f,
+                "dep-info does not list extern {}, so the flag had no effect",
+                p.display()
+            ),
+            Self::OutputMissing(name) => write!(f, "expected output {name} is missing"),
+            Self::TokenSeparator => f.write_str("captured text holds a token separator"),
+            Self::BuildDirLeak => f.write_str("an output holds a build directory path"),
+            Self::ManifestDirMissing => f.write_str("CARGO_MANIFEST_DIR is not set"),
+        }
+    }
 }
 
 enum Stop {
-    Skip(String),
+    Skip(Unpublished),
     Fail(Error),
 }
 
@@ -39,15 +85,15 @@ impl From<Error> for Stop {
     }
 }
 
-impl From<String> for Stop {
-    fn from(reason: String) -> Self {
-        Self::Skip(reason)
+impl From<Unpublished> for Stop {
+    fn from(u: Unpublished) -> Self {
+        Self::Skip(u)
     }
 }
 
-impl From<&str> for Stop {
-    fn from(reason: &str) -> Self {
-        Self::Skip(reason.to_owned())
+impl From<kiln_store::StoreError> for Stop {
+    fn from(e: kiln_store::StoreError) -> Self {
+        Self::Fail(e.into())
     }
 }
 
@@ -57,7 +103,7 @@ type Gate<T> = std::result::Result<T, Stop>;
 ///
 /// # Errors
 /// Returns an error when a store write fails. A gate failure is `Skipped`, not an error.
-pub fn publish(s: &Session<'_>, k1: &Digest, m: &Miss<'_>) -> Result<Published> {
+pub fn publish(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Result<Published> {
     match build_record(s, k1, m) {
         Ok(record) => {
             s.services.actions.publish(&record)?;
@@ -68,40 +114,45 @@ pub fn publish(s: &Session<'_>, k1: &Digest, m: &Miss<'_>) -> Result<Published> 
     }
 }
 
-fn build_record(s: &Session<'_>, k1: &Digest, m: &Miss<'_>) -> Gate<Record> {
+fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     let (Some(stdout), Some(stderr)) = (m.run.stdout.as_deref(), m.run.stderr.as_deref()) else {
-        return Err("captured output is incomplete".into());
+        return Err(Unpublished::IncompleteCapture.into());
     };
     let dep_path = s.out_dir.join(dep_info_name(s));
     let dep_info = fs::read(&dep_path)
         .ok()
         .and_then(|t| DepInfo::parse(&t))
-        .ok_or("dep-info is missing or unreadable")?;
+        .ok_or(Unpublished::DepInfoUnreadable)?;
     let mut reads = file_reads(s, m, &dep_info)?;
     reads.extend(absence_facts(s, &dep_info));
     reads.extend(env_facts(s, &dep_info));
-    if !m.prepared.manifest_readers.is_empty() {
+    if !m.closure.manifest_readers.is_empty() {
         reads.extend(manifest_facts(s, m)?);
     }
     let (mut outputs, paths) = store_outputs(s)?;
     reads.extend(leak_fact(s, &paths)?);
     let template = dep_info
         .template(s.roots)
-        .ok_or("dep-info holds a token separator")?;
+        .ok_or(Unpublished::TokenSeparator)?;
     outputs.push(Output {
-        role: "dep-info".into(),
+        role: Role::DepInfo,
+        exposure: Exposure::Auxiliary,
+        form: Form::Template,
         name: dep_info_name(s),
-        blob: s.services.publish_bytes(&template)?.to_string(),
+        blob: BlobKey(s.services.publish_bytes(&template)?),
         size: template.len() as u64,
-        template: true,
     });
-    let (Some(out), Some(err)) = (tokenize(s, stdout), tokenize(s, stderr)) else {
-        return Err("captured output holds a token separator".into());
+    let (Some(out), Some(err)) = (
+        s.roots.tokenize_bytes(stdout),
+        s.roots.tokenize_bytes(stderr),
+    ) else {
+        return Err(Unpublished::TokenSeparator.into());
     };
+    let kind = ActionKind(key::KIND.to_owned());
     Ok(Record {
         v: FORMAT_VERSION,
         k1: *k1,
-        k2: Record::k2(k1, &reads)?,
+        k2: Record::k2(&kind, k1, &reads)?,
         tool: s
             .toolchain
             .version_text
@@ -109,28 +160,23 @@ fn build_record(s: &Session<'_>, k1: &Digest, m: &Miss<'_>) -> Gate<Record> {
             .next()
             .unwrap_or("")
             .to_owned(),
-        kind: "rustc-unit".into(),
-        crate_name: s.unit.crate_name.clone(),
+        kind,
+        label: s.unit.crate_name.to_string(),
         reads,
         outputs,
         stdout_blob: blob_of(s, &out)?,
         stderr_blob: blob_of(s, &err)?,
-        exit: 0,
         created_ns: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
     })
 }
 
-fn tokenize(s: &Session<'_>, text: &[u8]) -> Option<Vec<u8>> {
-    s.roots.tokenize_bytes(text)
-}
-
-fn blob_of(s: &Session<'_>, text: &[u8]) -> Result<Option<String>> {
+fn blob_of(s: &Session<'_>, text: &[u8]) -> Result<Option<BlobKey>> {
     if text.is_empty() {
         return Ok(None);
     }
-    Ok(Some(s.services.publish_bytes(text)?.to_string()))
+    Ok(Some(BlobKey(s.services.publish_bytes(text)?)))
 }
 
 fn dep_info_name(s: &Session<'_>) -> String {
@@ -141,26 +187,26 @@ fn dep_info_name(s: &Session<'_>) -> String {
 fn file_reads(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<Vec<Read>> {
     for sum in info.checksums() {
         if sum.algorithm != "sha256" {
-            return Err(format!("unsupported checksum algorithm {}", sum.algorithm).into());
+            return Err(Unpublished::ChecksumAlgorithm(sum.algorithm.clone()).into());
         }
-        let ours =
-            hash_file(&absolute(s.cwd, &sum.path)).map_err(|e| format!("checksum file: {e}"))?;
+        let path = absolute(s.cwd, &sum.path);
+        let ours = hash_file(&path).map_err(|_| Unpublished::FileUnreadable(path.clone()))?;
         if ours.to_hex() != sum.hex {
-            return Err("rustc checksum differs from ours".into());
+            return Err(Unpublished::ChecksumMismatch(path).into());
         }
     }
     check_closure(s, m, info)?;
     let mut reads = Vec::new();
     for file in info.files() {
         let path = absolute(s.cwd, file);
-        if !m.snapshot.unchanged(&path, m.run_start_ns) {
-            return Err(format!("{} changed during the run", path.display()).into());
+        if !m.snapshot.unchanged(&path, m.run_start) {
+            return Err(Unpublished::FileChanged(path).into());
         }
         let digest = s
             .services
             .digests
             .file_digest(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+            .map_err(|_| Unpublished::FileUnreadable(path.clone()))?;
         reads.push(Read::File {
             path: s.roots.tokenize_path(&path),
             digest,
@@ -171,34 +217,25 @@ fn file_reads(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<Vec<Read>> 
 
 /// Canary for the closure derived from argv. Needs `-Zbinary-dep-depinfo`.
 fn check_closure(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<()> {
-    if !m.depinfo_flag {
+    if m.depinfo_flag == key::DepInfoFlag::Off {
         return Ok(());
     }
     let listed: BTreeSet<PathBuf> = info.files().iter().map(|f| absolute(s.cwd, f)).collect();
-    let sysroot = &s.toolchain.sysroot;
     for dylib in listed
         .iter()
-        .filter(|p| is_dylib(p) && !p.starts_with(sysroot))
+        .filter(|p| key::gather::is_dylib(p) && !p.starts_with(&s.toolchain.sysroot))
     {
-        if !m.prepared.macro_dylibs.contains(dylib) {
-            return Err(
-                format!("macro {} is outside the computed closure", dylib.display()).into(),
-            );
+        if !m.closure.macro_dylibs.contains(dylib) {
+            return Err(Unpublished::MacroOutsideClosure(dylib.clone()).into());
         }
     }
     for ext in s.unit.externs.iter().filter_map(|e| e.path.as_ref()) {
-        if !listed.contains(&absolute(s.cwd, ext)) {
-            return Err("dep-info does not list an extern, so the flag had no effect".into());
+        let ext = absolute(s.cwd, ext);
+        if !listed.contains(&ext) {
+            return Err(Unpublished::ExternNotListed(ext).into());
         }
     }
     Ok(())
-}
-
-fn is_dylib(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("dylib" | "so")
-    )
 }
 
 /// Class 13: a module file `n.rs` can be shadowed by a new `n/mod.rs`, and the reverse.
@@ -230,25 +267,31 @@ fn module_complement(path: &Path) -> Option<PathBuf> {
 }
 
 fn env_facts(s: &Session<'_>, info: &DepInfo) -> Vec<Read> {
-    let hasher = &s.services.env_hasher;
     let names: BTreeSet<&str> = info.env_names().collect();
     names
         .into_iter()
-        .map(|name| Read::Env {
-            name: name.to_owned(),
-            digest: hasher
-                .digest(name, std::env::var_os(name).as_deref())
-                .to_text(),
+        .map(|name| {
+            let name = EnvName(name.to_owned());
+            Read::Env {
+                digest: s
+                    .services
+                    .env_hasher
+                    .digest(&name, std::env::var_os(&name.0).as_deref()),
+                name,
+            }
         })
         .collect()
 }
 
 fn manifest_facts(s: &Session<'_>, m: &Miss<'_>) -> Gate<Vec<Read>> {
-    let dir = std::env::var_os("CARGO_MANIFEST_DIR").ok_or("CARGO_MANIFEST_DIR is not set")?;
+    let dir = std::env::var_os("CARGO_MANIFEST_DIR").ok_or(Unpublished::ManifestDirMissing)?;
     Ok(
-        manifest::choose(&m.prepared.manifest_readers, Path::new(&dir), s.cargo_home)
+        manifest::choose(&m.closure.manifest_readers, Path::new(&dir), s.cargo_home)
             .into_iter()
-            .map(|(spec, digest)| Read::Manifest { spec, digest })
+            .map(|(spec, digest)| Read::Derived {
+                spec: SpecId(spec),
+                digest,
+            })
             .collect(),
     )
 }
@@ -264,34 +307,52 @@ fn store_outputs(s: &Session<'_>) -> Gate<Stored> {
         }
         let path = s.out_dir.join(&name);
         if !path.is_file() {
-            return Err("an expected output is missing".into());
+            return Err(Unpublished::OutputMissing(name).into());
         }
-        let key = s.services.store.publish(&path).map_err(Error::from)?;
+        let key = s.services.store.publish(&path)?;
         let size = fs::metadata(&path).context(path.display())?.len();
-        let role = if emit == Emit::Link { "rlib" } else { "rmeta" };
+        let (role, exposure) = match emit {
+            Emit::Link => (Role::Rlib, rlib_exposure(s)),
+            _ => (Role::Rmeta, Exposure::Interface),
+        };
         outputs.push(Output {
-            role: role.into(),
+            role,
+            exposure,
+            form: Form::File,
             name,
-            blob: key.to_string(),
+            blob: BlobKey(key),
             size,
-            template: false,
         });
         paths.push(path);
     }
     Ok((outputs, paths))
 }
 
+/// An rlib carries the metadata that dependents read unless rustc keeps it in a separate file.
+fn rlib_exposure(s: &Session<'_>) -> Exposure {
+    let separate =
+        s.unit.emit.contains(&Emit::Metadata) && s.toolchain.channel == Channel::Unstable;
+    if separate {
+        Exposure::Implementation
+    } else {
+        Exposure::Interface
+    }
+}
+
 /// Class 6.4, post-run part: a root that K1 does not pin must not sit in the artifact
 /// unless the record pins it too.
 fn leak_fact(s: &Session<'_>, paths: &[PathBuf]) -> Gate<Option<Read>> {
+    let floating = [RootName::new(session::TARGET), RootName::new(session::OUT)];
     for path in paths {
         let bytes = fs::read(path).context(path.display())?;
-        if s.roots.contains_root_text(&bytes, &LEAK_TOKENS) {
-            if s.roots.root(Token::Target).is_none() {
-                return Err("an output holds a build directory path".into());
+        if s.roots.contains_root_text(&bytes, &floating) {
+            let target = [RootName::new(session::TARGET)];
+            if s.roots.root(&target[0]).is_none() {
+                return Err(Unpublished::BuildDirLeak.into());
             }
             return Ok(Some(Read::Roots {
-                digest: s.roots.floating_digest(),
+                digest: s.roots.digest_of(&target),
+                names: target.to_vec(),
             }));
         }
     }

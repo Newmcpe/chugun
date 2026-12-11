@@ -1,64 +1,136 @@
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use kiln_store::ContentKey;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::digest::{Digest, EnvHasher, KeyHasher};
-use crate::error::{Context, Result};
-use crate::manifest;
-use crate::roots::{Roots, Token};
+use crate::digest::{ActionKind, Digest, EnvDigest, EnvHasher, EnvName, K1, K2, KeyHasher};
+use crate::error::{Context, Error, Result};
+use crate::roots::{RootName, Roots, TokenPath};
 use crate::snapshot::DigestCache;
 
 pub const FORMAT_VERSION: u32 = 1;
 const MAX_RECORD_BYTES: u64 = 1 << 20;
 
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SpecId(pub String);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlobKey(pub ContentKey);
+
+impl Serialize for BlobKey {
+    fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.collect_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for BlobKey {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        ContentKey::from_str(&text)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl fmt::Display for BlobKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "t", rename_all = "lowercase")]
 pub enum Read {
-    File { path: String, digest: Digest },
-    Absent { path: String },
-    Env { name: String, digest: String },
-    Roots { digest: Digest },
-    Manifest { spec: String, digest: Digest },
+    File {
+        path: TokenPath,
+        digest: Digest,
+    },
+    Absent {
+        path: TokenPath,
+    },
+    Env {
+        name: EnvName,
+        digest: EnvDigest,
+    },
+    Roots {
+        names: Vec<RootName>,
+        digest: Digest,
+    },
+    /// A digest that the tool derives from an input the core does not interpret.
+    Derived {
+        spec: SpecId,
+        digest: Digest,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Role {
+    Rlib,
+    Rmeta,
+    DepInfo,
+}
+
+/// What dependents read from an output. A dependent keys on the digest of its
+/// interface inputs only, which keeps early cutoff possible.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Exposure {
+    Interface,
+    Implementation,
+    Auxiliary,
+}
+
+/// How a hit delivers the blob.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Form {
+    File,
+    /// Text with root tokens. The tool may finish it with a hook.
+    Template,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Output {
-    pub role: String,
+    pub role: Role,
+    pub exposure: Exposure,
+    pub form: Form,
     pub name: String,
-    pub blob: String,
+    pub blob: BlobKey,
     pub size: u64,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub template: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Record {
     pub v: u32,
-    pub k1: Digest,
-    pub k2: Digest,
+    pub k1: K1,
+    pub k2: K2,
     pub tool: String,
-    pub kind: String,
+    pub kind: ActionKind,
     #[serde(rename = "crate")]
-    pub crate_name: String,
+    pub label: String,
     pub reads: Vec<Read>,
     pub outputs: Vec<Output>,
-    pub stdout_blob: Option<String>,
-    pub stderr_blob: Option<String>,
-    pub exit: i32,
+    pub stdout_blob: Option<BlobKey>,
+    pub stderr_blob: Option<BlobKey>,
     pub created_ns: u64,
 }
 
 impl Record {
     /// # Errors
     /// Returns an error when the reads cannot be encoded.
-    pub fn k2(k1: &Digest, reads: &[Read]) -> Result<Digest> {
-        let mut h = KeyHasher::new("k2/v1");
-        h.digest("k1", k1);
+    pub fn k2(kind: &ActionKind, k1: &K1, reads: &[Read]) -> Result<K2> {
+        let mut h = KeyHasher::for_action(kind);
+        h.str("phase", "k2");
+        h.digest("k1", &k1.0);
         h.bytes("reads", &serde_json::to_vec(reads)?);
-        Ok(h.finish())
+        Ok(K2(h.finish()))
     }
 }
 
@@ -73,14 +145,14 @@ impl ActionCache {
         Self { dir }
     }
 
-    fn k1_dir(&self, k1: &Digest) -> PathBuf {
-        let hex = k1.to_hex();
+    fn k1_dir(&self, k1: &K1) -> PathBuf {
+        let hex = k1.0.to_hex();
         self.dir.join(&hex[..2]).join(&hex[2..])
     }
 
     /// Records for `k1`, newest first. A torn or foreign-version file is skipped.
     #[must_use]
-    pub fn candidates(&self, k1: &Digest) -> Vec<Record> {
+    pub fn candidates(&self, k1: &K1) -> Vec<Record> {
         let Ok(listing) = fs::read_dir(self.k1_dir(k1)) else {
             return Vec::new();
         };
@@ -102,7 +174,7 @@ impl ActionCache {
     pub fn publish(&self, record: &Record) -> Result<()> {
         let bytes = serde_json::to_vec(&serde_json::to_value(record)?)?;
         if bytes.len() as u64 > MAX_RECORD_BYTES {
-            return Err(crate::error::Error::new("record too large"));
+            return Err(Error::new("record too large"));
         }
         let dir = self.k1_dir(&record.k1);
         fs::create_dir_all(&dir).context(dir.display())?;
@@ -123,7 +195,8 @@ pub struct Verifier<'a> {
     pub roots: &'a Roots,
     pub cache: &'a DigestCache,
     pub env_hasher: &'a EnvHasher,
-    pub cargo_home: Option<&'a Path>,
+    /// Recomputes a derived digest for a spec. `None` means the spec does not apply.
+    pub derived: &'a dyn Fn(&SpecId) -> Option<Digest>,
 }
 
 impl Verifier<'_> {
@@ -144,15 +217,10 @@ impl Verifier<'_> {
                 matches!(fs::symlink_metadata(p), Err(e) if e.kind() == io::ErrorKind::NotFound)
             }),
             Read::Env { name, digest } => {
-                let now = self.env_hasher.digest(name, std::env::var_os(name).as_deref());
-                now.to_text() == *digest
+                self.env_hasher.digest(name, std::env::var_os(&name.0).as_deref()) == *digest
             }
-            Read::Roots { digest } => self.roots.floating_digest() == *digest,
-            Read::Manifest { spec, digest } => std::env::var_os("CARGO_MANIFEST_DIR")
-                .and_then(|dir| manifest::input_digest(spec, Path::new(&dir), self.cargo_home))
-                .is_some_and(|d| d == *digest),
+            Read::Roots { names, digest } => self.roots.digest_of(names) == *digest,
+            Read::Derived { spec, digest } => (self.derived)(spec).is_some_and(|d| d == *digest),
         }
     }
 }
-
-pub const LEAK_TOKENS: [Token; 2] = [Token::Target, Token::Out];

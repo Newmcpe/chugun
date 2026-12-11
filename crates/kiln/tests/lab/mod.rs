@@ -26,6 +26,7 @@ pub struct Lab {
 
 pub struct Ran {
     pub ok: bool,
+    pub code: Option<i32>,
     pub stderr: String,
     pub event: String,
     pub detail: String,
@@ -157,6 +158,7 @@ impl Unit<'_> {
             .env("HOME", self.lab.dir.path())
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("KILN_STORE", &self.store)
+            .env("KILN_STRICT", "1")
             .env("KILN_LOG_FILE", self.lab.log_path())
             .args(["--crate-name", name, "--edition=2021"])
             .arg(format!("{name}/src/lib.rs"))
@@ -203,6 +205,7 @@ impl Unit<'_> {
         let detail = words.nth(1).unwrap_or("").to_owned();
         Ran {
             ok: out.status.success(),
+            code: out.status.code(),
             stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
             event,
             detail,

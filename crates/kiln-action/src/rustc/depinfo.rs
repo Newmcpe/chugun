@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crate::roots::Roots;
 
-const ENV_MARKER: &[u8] = b"\x1fENV\x1f";
+const ENV_MARKER: &[u8] = b"\x1eENV\x1e";
 const ENV_PREFIX: &[u8] = b"# env-dep:";
 const CHECKSUM_PREFIX: &[u8] = b"# checksum:";
 
@@ -63,6 +63,9 @@ impl DepInfo {
     /// Text with root paths replaced by tokens and env values removed.
     #[must_use]
     pub fn template(&self, roots: &Roots) -> Option<Vec<u8>> {
+        if self.text.contains(&b'\x1e') {
+            return None;
+        }
         let mut out = Vec::with_capacity(self.text.len());
         for (i, line) in self.text.split(|b| *b == b'\n').enumerate() {
             if i > 0 {
@@ -210,6 +213,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::roots::RootName;
 
     const TEXT: &[u8] = b"/o/x.d: src/lib.rs /my\\ dir/a.rs\n\nsrc/lib.rs:\n\
         # checksum:sha256=ab file_len:3 src/lib.rs\n\
@@ -229,24 +233,22 @@ mod tests {
 
     #[test]
     fn template_drops_values_and_expands_from_the_current_environment() {
-        let roots = Roots::new(
-            Path::new("/w"),
-            None,
-            Some(Path::new("/o")),
-            None,
-            Path::new("/s"),
-        );
-        let template = DepInfo::parse(TEXT).unwrap().template(&roots).unwrap();
+        let roots_at = |cwd: &str, out: &str| {
+            Roots::new(
+                Path::new(cwd),
+                vec![
+                    (RootName::new("CWD"), PathBuf::from(cwd)),
+                    (RootName::new("OUT"), PathBuf::from(out)),
+                ],
+            )
+        };
+        let template = DepInfo::parse(TEXT)
+            .unwrap()
+            .template(&roots_at("/w", "/o"))
+            .unwrap();
         assert!(!String::from_utf8_lossy(&template).contains("line"));
         let env = |name: &str| (name == "SECRET").then(|| OsString::from("line\none\\"));
-        let other = Roots::new(
-            Path::new("/w2"),
-            None,
-            Some(Path::new("/o2")),
-            None,
-            Path::new("/s"),
-        );
-        let text = expand_template(&template, &other, &env).unwrap();
+        let text = expand_template(&template, &roots_at("/w2", "/o2"), &env).unwrap();
         assert_eq!(&text[..10], b"/o2/x.d: s");
         assert!(text.ends_with(b"# env-dep:SECRET=line\\none\\\\\n# env-dep:UNSET_ONE\n"));
     }

@@ -48,11 +48,19 @@ impl Fingerprint {
     }
 }
 
-#[must_use]
-pub fn now_ns() -> i128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX))
+/// Nanoseconds since the Unix epoch.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct Nanos(pub i128);
+
+impl Nanos {
+    #[must_use]
+    pub fn now() -> Self {
+        Self(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| i128::try_from(d.as_nanos()).unwrap_or(i128::MAX)),
+        )
+    }
 }
 
 /// Stat fingerprints taken before a run, compared with stats taken after it.
@@ -71,13 +79,13 @@ impl Snapshot {
     /// Publish gate. A file seen before the run must be unchanged.
     /// A file first seen after the run must have a `ctime` older than the run start.
     #[must_use]
-    pub fn unchanged(&self, path: &Path, run_start_ns: i128) -> bool {
+    pub fn unchanged(&self, path: &Path, run_start: Nanos) -> bool {
         let Ok(after) = Fingerprint::of(path) else {
             return false;
         };
         match self.before.get(path) {
             Some(before) => *before == after,
-            None => after.ctime_ns() < run_start_ns,
+            None => after.ctime_ns() < run_start.0,
         }
     }
 }
@@ -106,7 +114,7 @@ impl DigestCache {
         if let Some(digest) = Self::lookup(&entry, before) {
             return Ok(digest);
         }
-        let recorded = now_ns();
+        let recorded = Nanos::now().0;
         let digest = hash_file(path)?;
         let stable = Fingerprint::of(path).is_ok_and(|after| after == before);
         if stable && recorded - before.newest_ns() >= RACY_MARGIN_NS {

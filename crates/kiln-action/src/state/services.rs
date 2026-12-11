@@ -68,7 +68,9 @@ impl Services {
     }
 }
 
-fn store_root() -> Result<PathBuf> {
+/// # Errors
+/// Returns an error when no store location can be found.
+pub fn store_root() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("KILN_STORE") {
         return Ok(PathBuf::from(dir));
     }

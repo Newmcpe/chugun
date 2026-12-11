@@ -13,7 +13,14 @@ pub struct Toolchain {
     pub version_text: String,
     pub sysroot: PathBuf,
     pub host: String,
-    pub unstable_flags: bool,
+    pub channel: Channel,
+}
+
+/// Whether the toolchain accepts `-Z` flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    Stable,
+    Unstable,
 }
 
 impl Toolchain {
@@ -54,8 +61,13 @@ impl Toolchain {
         let release = field("release:").ok_or_else(|| Error::new("rustc -vV has no release"))?;
         let bootstrap =
             std::env::var_os("RUSTC_BOOTSTRAP").is_some_and(|v| !v.is_empty() && v != "0");
+        let unstable = bootstrap || release.contains("nightly") || release.contains("-dev");
         Ok(Self {
-            unstable_flags: bootstrap || release.contains("nightly") || release.contains("-dev"),
+            channel: if unstable {
+                Channel::Unstable
+            } else {
+                Channel::Stable
+            },
             version_text,
             sysroot,
             host,

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
@@ -5,23 +6,57 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use crate::allowlist::Allowlist;
-use crate::args::{self, Unit};
-use crate::error::{Context, Result};
-use crate::hit;
-use crate::key::{self, Inputs, Prepared};
-use crate::log::Log;
+use crate::args;
+use crate::depinfo::expand_template;
+use crate::error::{AtStage, Context, Error, Result, Stage};
+use crate::fallback::{Fallback, Policy};
+use crate::hit::{self, Lookup, Probe};
+use crate::key::gather::{self, Gather};
+use crate::key::{self, Closure, DepInfoFlag};
+use crate::log::{Event, Log};
+use crate::manifest;
 use crate::publish::{self, Miss, Published};
-use crate::roots::{Roots, absolute};
+use crate::record::SpecId;
+use crate::roots::{RootName, Roots, absolute};
 use crate::run;
-use crate::services::Services;
-use crate::session::Session;
-use crate::snapshot::{Snapshot, now_ns};
-use crate::toolchain::Toolchain;
+use crate::services::{Services, store_root};
+use crate::session::{self, Session};
+use crate::snapshot::{Nanos, Snapshot};
+use crate::toolchain::{Channel, Toolchain};
+
+/// Exit status of the rustc process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Status(u8);
+
+impl Status {
+    fn from_code(code: i32) -> Self {
+        Self(u8::try_from(code & 0xff).unwrap_or(1))
+    }
+}
 
 enum Outcome {
-    Exit(i32),
-    Passthrough(String),
+    Done(Status),
+    /// rustc ran and exited, then a kiln step failed.
+    DoneWithError(Status, Error),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    FailOpen,
+    Strict,
+}
+
+impl Mode {
+    fn from_env() -> Self {
+        if std::env::var_os("KILN_STRICT").is_some_and(|v| v == "1") {
+            Self::Strict
+        } else {
+            Self::FailOpen
+        }
+    }
+}
+
+const STRICT_FAILURE: u8 = 70;
 
 /// True when Cargo invoked us as `RUSTC_WRAPPER`: the first argument is a rustc path,
 /// or a workspace wrapper followed by a rustc path.
@@ -36,31 +71,37 @@ pub fn is_wrapper_invocation(args: &[OsString]) -> bool {
 }
 
 /// Entry point as `RUSTC_WRAPPER`. `args[0]` is the rustc path.
-/// Any internal error before rustc starts leads to plain rustc, never to a failed build.
+/// A fallback to plain rustc always has a typed reason, which is logged and counted.
+/// With `KILN_STRICT=1` an internal error fails the call instead.
 pub fn main(args: &[OsString]) -> ExitCode {
+    let mode = Mode::from_env();
     let rustc = &args[0];
     let rest = &args[1..];
+    let label = crate_label(rest);
+    let log = Log::new(store_root().ok().as_deref());
     let attempt = panic::catch_unwind(AssertUnwindSafe(|| attempt(rustc, rest)));
-    let log = Services::open().map_or_else(|_| Log::new(None), |s| s.log());
-    match attempt {
-        Ok(Ok(Outcome::Exit(code))) => exit_code(code),
-        Ok(Ok(Outcome::Passthrough(reason))) => {
-            log.event("passthrough", &crate_name(rest), &reason);
-            exec_plain(rustc, rest)
+    let fallback = match attempt {
+        Ok(Ok(Outcome::Done(status))) => return ExitCode::from(status.0),
+        Ok(Ok(Outcome::DoneWithError(status, e))) => {
+            log.event(Event::MissError, &label, &e);
+            if mode == Mode::Strict {
+                return strict_failure(&Fallback::Internal(e));
+            }
+            return ExitCode::from(status.0);
         }
-        Ok(Err(e)) => {
-            log.event("fallback", &crate_name(rest), &format!("error: {e}"));
-            exec_plain(rustc, rest)
-        }
-        Err(_) => {
-            log.event("fallback", &crate_name(rest), "error: panic");
-            exec_plain(rustc, rest)
-        }
+        Ok(Err(f)) => f,
+        Err(_) => Fallback::Internal(Error::new("panic")),
+    };
+    log.fallback(&label, &fallback);
+    if mode == Mode::Strict && fallback.is_internal() {
+        return strict_failure(&fallback);
     }
+    exec_plain(rustc, rest)
 }
 
-fn exit_code(code: i32) -> ExitCode {
-    ExitCode::from(u8::try_from(code & 0xff).unwrap_or(1))
+fn strict_failure(why: &Fallback) -> ExitCode {
+    eprintln!("kiln: internal error with KILN_STRICT=1: {why}");
+    ExitCode::from(STRICT_FAILURE)
 }
 
 fn exec_plain(rustc: &OsString, rest: &[OsString]) -> ExitCode {
@@ -69,36 +110,37 @@ fn exec_plain(rustc: &OsString, rest: &[OsString]) -> ExitCode {
     ExitCode::from(1)
 }
 
-fn crate_name(rest: &[OsString]) -> String {
+fn crate_label(rest: &[OsString]) -> String {
     rest.windows(2)
         .find(|w| w[0] == "--crate-name")
         .map_or_else(|| "-".into(), |w| w[1].to_string_lossy().into_owned())
 }
 
-fn attempt(rustc: &OsString, rest: &[OsString]) -> Result<Outcome> {
-    if let Some(passthrough) = nested_wrapper(rustc) {
-        return Ok(passthrough);
+fn internal(stage: Stage) -> impl Fn(Error) -> Fallback {
+    move |e| Fallback::Internal(e.at(stage))
+}
+
+fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, Fallback> {
+    let name = Path::new(rustc)
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("");
+    if !name.starts_with("rustc") {
+        return Err(Fallback::CacheDisabled(Policy::NestedWrapper));
     }
-    let unit = match args::classify(rest) {
-        Ok(unit) => unit,
-        Err(reason) => return Ok(Outcome::Passthrough(reason)),
-    };
-    let services = Services::open()?;
-    let toolchain = Toolchain::probe(rustc, &services.probe_dir())?;
-    let cwd = std::env::current_dir().context("current directory")?;
+    let unit = args::classify(rest).map_err(|u| Fallback::CacheDisabled(Policy::Unsupported(u)))?;
+    let services = Services::open().map_err(internal(Stage::Setup))?;
+    let toolchain =
+        Toolchain::probe(rustc, &services.probe_dir()).map_err(internal(Stage::Setup))?;
+    let cwd = std::env::current_dir()
+        .context("current directory")
+        .map_err(internal(Stage::Setup))?;
     let cargo_home = cargo_home();
     let out_dir = absolute(&cwd, &unit.out_dir);
-    let roots = Roots::new(
-        &cwd,
-        pwd_alias(&cwd),
-        Some(&out_dir),
-        cargo_home.clone(),
-        &toolchain.sysroot,
-    );
-    let allowlist = Allowlist::load(&cwd, cargo_home.clone())?;
-    let depinfo_flag = toolchain.unstable_flags
-        && std::env::var_os("KILN_BINARY_DEP_DEPINFO").is_some_and(|v| v == "1");
-    let inputs = Inputs {
+    let roots = build_roots(&cwd, &out_dir, cargo_home.as_deref(), &toolchain.sysroot);
+    let allowlist = Allowlist::load(&cwd, cargo_home.clone()).map_err(internal(Stage::Setup))?;
+    let depinfo_flag = depinfo_flag(&toolchain);
+    let gathered = gather::gather(&Gather {
         unit: &unit,
         toolchain: &toolchain,
         roots: &roots,
@@ -106,12 +148,11 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> Result<Outcome> {
         env_hasher: &services.env_hasher,
         allowlist: &allowlist,
         cwd: &cwd,
-        binary_dep_depinfo: depinfo_flag,
-    };
-    let prepared = match key::derive(&inputs) {
-        Ok(p) => p,
-        Err(reason) => return Ok(Outcome::Passthrough(reason)),
-    };
+        depinfo_flag,
+    })
+    .map_err(internal(Stage::Key))?;
+    let closure = key::check_policy(&gathered.input).map_err(Fallback::CacheDisabled)?;
+    let k1 = key::derive(&gathered.input);
     let session = Session {
         services: &services,
         unit: &unit,
@@ -121,18 +162,80 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> Result<Outcome> {
         cargo_home: cargo_home.as_deref(),
         out_dir,
     };
-    if let Some(code) = hit::try_hit(&session, &prepared.k1)? {
+    if lookup(&session, &k1).map_err(Fallback::Internal)? == Probe::Hit {
         services
             .log()
-            .event("hit", &unit.crate_name, &prepared.k1.to_hex());
-        return Ok(Outcome::Exit(code));
+            .event(Event::Hit, &unit.crate_name.to_string(), &k1);
+        return Ok(Outcome::Done(Status(0)));
     }
-    run_and_publish(&session, rustc, rest, &prepared, depinfo_flag)
+    let prepared = Prepared {
+        k1,
+        closure,
+        known_files: gathered.known_files,
+        depinfo_flag,
+    };
+    run_and_publish(&session, rustc, rest, &prepared).map_err(internal(Stage::Setup))
 }
 
-fn nested_wrapper(rustc: &OsString) -> Option<Outcome> {
-    let name = Path::new(rustc).file_name()?.to_str()?;
-    (!name.starts_with("rustc")).then(|| Outcome::Passthrough("nested wrapper".into()))
+struct Prepared {
+    k1: crate::digest::K1,
+    closure: Closure,
+    known_files: Vec<PathBuf>,
+    depinfo_flag: DepInfoFlag,
+}
+
+fn depinfo_flag(toolchain: &Toolchain) -> DepInfoFlag {
+    let wanted = std::env::var_os("KILN_BINARY_DEP_DEPINFO").is_some_and(|v| v == "1");
+    if wanted && toolchain.channel == Channel::Unstable {
+        DepInfoFlag::On
+    } else {
+        DepInfoFlag::Off
+    }
+}
+
+fn lookup(s: &Session<'_>, k1: &crate::digest::K1) -> Result<Probe> {
+    let expected: BTreeSet<String> = s.unit.output_names().into_iter().map(|(_, n)| n).collect();
+    let derived = |spec: &SpecId| {
+        let dir = std::env::var_os("CARGO_MANIFEST_DIR")?;
+        manifest::input_digest(&spec.0, Path::new(&dir), s.cargo_home)
+    };
+    let env = |name: &str| std::env::var_os(name);
+    let finish = |template: &[u8]| expand_template(template, s.roots, &env);
+    hit::try_hit(
+        &Lookup {
+            services: s.services,
+            roots: s.roots,
+            out_dir: &s.out_dir,
+            expected: &expected,
+            derived: &derived,
+            finish_template: &finish,
+        },
+        k1,
+    )
+    .at(Stage::Lookup)
+}
+
+fn build_roots(cwd: &Path, out_dir: &Path, cargo_home: Option<&Path>, sysroot: &Path) -> Roots {
+    let name = RootName::new;
+    let mut entries = vec![(name(session::CWD), cwd.to_path_buf())];
+    if let Some(alias) = pwd_alias(cwd) {
+        entries.push((name(session::CWD), alias));
+    }
+    if let Some(target) = target_root(out_dir) {
+        entries.push((name(session::TARGET), target));
+    }
+    entries.push((name(session::OUT), out_dir.to_path_buf()));
+    entries.extend(cargo_home.map(|c| (name(session::CARGO_HOME), c.to_path_buf())));
+    entries.push((name(session::SYSROOT), sysroot.to_path_buf()));
+    Roots::new(cwd, entries)
+}
+
+fn target_root(out_dir: &Path) -> Option<PathBuf> {
+    out_dir
+        .ancestors()
+        .find(|a| a.file_name().is_some_and(|n| n == "build" || n == "deps"))
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
 }
 
 fn cargo_home() -> Option<PathBuf> {
@@ -150,47 +253,49 @@ fn run_and_publish(
     s: &Session<'_>,
     rustc: &OsString,
     rest: &[OsString],
-    prepared: &Prepared,
-    depinfo_flag: bool,
+    p: &Prepared,
 ) -> Result<Outcome> {
     let mut snapshot = Snapshot::default();
-    for file in &prepared.known_files {
+    for file in &p.known_files {
         snapshot.record(file);
     }
     let mut run_args = rest.to_vec();
-    if depinfo_flag {
+    if p.depinfo_flag == DepInfoFlag::On {
         run_args.push("-Zbinary-dep-depinfo".into());
     }
-    let run_start_ns = now_ns();
+    let run_start = Nanos::now();
     let run = run::tee(rustc, &run_args).context("start rustc")?;
     let Some(code) = run.code else {
-        return Ok(Outcome::Exit(1));
+        return Ok(Outcome::Done(Status(1)));
     };
+    let status = Status::from_code(code);
     let log = s.services.log();
-    if code == 0 {
-        let miss = Miss {
-            prepared,
-            snapshot: &snapshot,
-            run: &run,
-            run_start_ns,
-            depinfo_flag,
-        };
-        let result = panic::catch_unwind(AssertUnwindSafe(|| {
-            publish::publish(s, &prepared.k1, &miss)
-        }));
-        log_publish(&log, s.unit, result);
-    } else {
-        log.event("miss-failed", &s.unit.crate_name, &format!("exit={code}"));
+    let label = s.unit.crate_name.to_string();
+    if code != 0 {
+        log.event(Event::MissFailed, &label, &format_args!("exit={code}"));
+        return Ok(Outcome::Done(status));
     }
-    Ok(Outcome::Exit(code))
-}
-
-fn log_publish(log: &Log, unit: &Unit, result: std::thread::Result<Result<Published>>) {
-    let name = &unit.crate_name;
-    match result {
-        Ok(Ok(Published::Yes)) => log.event("miss-published", name, ""),
-        Ok(Ok(Published::Skipped(reason))) => log.event("miss-unpublished", name, &reason),
-        Ok(Err(e)) => log.event("miss-error", name, &e.to_string()),
-        Err(_) => log.event("miss-error", name, "panic while publishing"),
-    }
+    let miss = Miss {
+        closure: &p.closure,
+        snapshot: &snapshot,
+        run: &run,
+        run_start,
+        depinfo_flag: p.depinfo_flag,
+    };
+    let result = panic::catch_unwind(AssertUnwindSafe(|| publish::publish(s, &p.k1, &miss)));
+    Ok(match result {
+        Ok(Ok(Published::Yes)) => {
+            log.event(Event::MissPublished, &label, &"");
+            Outcome::Done(status)
+        }
+        Ok(Ok(Published::Skipped(why))) => {
+            log.event(Event::MissUnpublished, &label, &why);
+            Outcome::Done(status)
+        }
+        Ok(Err(e)) => Outcome::DoneWithError(status, e.at(Stage::Publish)),
+        Err(_) => Outcome::DoneWithError(
+            status,
+            Error::new("panic while publishing").at(Stage::Publish),
+        ),
+    })
 }

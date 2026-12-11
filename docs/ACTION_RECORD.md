@@ -16,12 +16,11 @@ One `K1` can have several records. A reader tries them newest first. The first p
 | `k1` | hex | Digest of the declared inputs. |
 | `k2` | hex | Digest of `k1` and the `reads` array. |
 | `tool` | string | First line of `rustc -vV`. For people only. |
-| `kind` | string | `rustc-unit`. |
+| `kind` | string | Action kind and schema version, `rustc-compile/v1`. Every key preimage starts with it. |
 | `crate` | string | Crate name. For people only. |
 | `reads` | array | Facts that a consumer must check. |
 | `outputs` | array | Files that a hit writes to `--out-dir`. |
 | `stdout_blob`, `stderr_blob` | string or null | Store key of the captured text, with path tokens. |
-| `exit` | number | Always 0. A failed run is never stored. |
 | `created_ns` | number | Creation time. |
 
 The keys are sorted. Digests are lower-case SHA-256 hex.
@@ -33,14 +32,19 @@ The keys are sorted. Digests are lower-case SHA-256 hex.
 | `file` | `path`, `digest` | The file at the resolved path has this digest. |
 | `absent` | `path` | Nothing exists at the resolved path. |
 | `env` | `name`, `digest` | The HMAC of the current value equals `digest`. `UNSET` means the variable is not set. |
-| `roots` | `digest` | The target directory string equals the producer one. |
-| `manifest` | `spec`, `digest` | The projection `spec` of `$CARGO_MANIFEST_DIR/Cargo.toml` has this digest. |
+| `roots` | `names`, `digest` | The digest of the named roots equals the producer one. |
+| `derived` | `spec`, `digest` | The tool recomputes the digest for `spec` and gets the same value. Today the tool derives the projection of `$CARGO_MANIFEST_DIR/Cargo.toml`. |
 
 A path is `$TOKEN/relative`, or an absolute path that is outside every root. For each file in dep-info there is one `file` read. For each Rust source file that is not the crate root there is one `absent` read for the other module path: `n.rs` gives `n/mod.rs`, and `n/mod.rs` gives `n.rs`. Rustc does not report these candidates.
 
 ## Outputs
 
-Each output has `role` (`rlib`, `rmeta` or `dep-info`), `name`, `blob` (a store key, `sha256:<hex>`), `size`, and `template`. A blob with `template: true` is the dep-info text with path tokens, and with the value of each `# env-dep:` line removed.
+Each output has `role` (`rlib`, `rmeta` or `dep-info`), `exposure`, `form`, `name`, `blob` (a store key, `sha256:<hex>`) and `size`.
+
+- `exposure` tells what dependents read. `interface` means that a dependent reads the output as its input and keys on its digest. `implementation` and `auxiliary` outputs do not enter dependent keys. For rustc, `rmeta` is `interface`. An `rlib` is `implementation` when rustc keeps metadata in a separate file (nightly with `-Zembed-metadata=no`), and `interface` otherwise. The dep-info file is `auxiliary`.
+- `form` is `file` or `template`. A `template` blob is text with root tokens. The tool finishes it on a hit. The dep-info template has the value of each `# env-dep:` line removed.
+
+A failed run is never stored, so a record has no exit status.
 
 ## Store layout around records
 
