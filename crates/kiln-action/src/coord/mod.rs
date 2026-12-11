@@ -1,0 +1,62 @@
+//! Cross-process coordination under `<store>/coord/`. Every lock is a `flock` that the
+//! kernel releases when its holder dies, so no lock needs stale-lock recovery.
+
+mod admit;
+mod flight;
+mod lease;
+mod memory;
+mod slots;
+pub mod stats;
+pub mod status;
+
+use std::fs::{self, File, OpenOptions};
+use std::path::{Path, PathBuf};
+
+use crate::digest::K1;
+use crate::error::{Context, Result};
+
+pub use admit::{Admitted, admit};
+pub use flight::{Claim, Flight, Interest, Owner, Resolved, resolve};
+pub use lease::{Lease, LeaseScan};
+pub use slots::{SlotGuard, Slots, slot_count};
+
+pub struct Coord {
+    root: PathBuf,
+}
+
+impl Coord {
+    /// # Errors
+    /// Returns an error when the coordination directory cannot be created.
+    pub fn open(store: &Path) -> Result<Self> {
+        let root = store.join("coord");
+        fs::create_dir_all(&root).context(root.display())?;
+        Ok(Self { root })
+    }
+
+    #[must_use]
+    pub fn slots(&self, count: usize) -> Slots {
+        Slots::new(self.root.join("slots"), count)
+    }
+
+    fn key_file(&self, dir: &str, k1: &K1, extension: &str) -> PathBuf {
+        let hex = k1.to_string();
+        let (prefix, rest) = hex.split_at(2);
+        self.root
+            .join(dir)
+            .join(prefix)
+            .join(format!("{rest}.{extension}"))
+    }
+}
+
+fn open_lock_file(path: &Path) -> Result<File> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).context(parent.display())?;
+    }
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .context(path.display())
+}

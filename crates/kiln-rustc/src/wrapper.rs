@@ -4,6 +4,8 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use kiln_action::coord::stats::{Stat, Stats};
+use kiln_action::coord::{self, Coord, Resolved};
 use kiln_action::error::{AtStage, Context, Error, Result, Stage};
 use kiln_action::failopen::{Outcome, Status, drive};
 use kiln_action::fallback::Fallback;
@@ -133,25 +135,42 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
         out_dir,
         path_mode,
     };
+    let coord = Coord::open(&services.root).map_err(internal(Stage::Setup))?;
+    let stats = Stats::new(&services.root);
+    let mut lease = coord.lease().map_err(internal(Stage::Setup))?;
+    lease.hold(&k1).map_err(internal(Stage::Setup))?;
+    let _interest = coord.interest(&k1).map_err(internal(Stage::Setup))?;
     let mut audited = None;
-    if audit_enabled() {
+    let flight = if audit_enabled() {
         audited = with_lookup(&session, |l| hit::find(l, &k1));
-    } else if with_lookup(&session, |l| hit::try_hit(l, &k1).at(Stage::Lookup))
-        .map_err(Fallback::Internal)?
-        == Probe::Hit
-    {
-        services
-            .log()
-            .event(Event::Hit, &unit.crate_name.to_string(), &k1);
-        return Ok(Outcome::Done(Status(0)));
-    }
+        None
+    } else {
+        let flight = coord.flight(&k1).map_err(internal(Stage::Setup))?;
+        let mut lookup =
+            || Ok(with_lookup(&session, |l| hit::try_hit(l, &k1).at(Stage::Lookup))? == Probe::Hit);
+        match coord::resolve(flight, &stats, &mut lookup).map_err(Fallback::Internal)? {
+            Resolved::Hit => {
+                stats.add(Stat::Hit);
+                services
+                    .log()
+                    .event(Event::Hit, &unit.crate_name.to_string(), &k1);
+                return Ok(Outcome::Done(Status(0)));
+            }
+            Resolved::Compile(owner) => Some(owner),
+        }
+    };
     let prepared = Prepared {
         audited,
         k1,
         allowlist: &allowlist,
         known_files: gathered.known_files,
     };
-    run_and_publish(&session, rustc, rest, &prepared).map_err(internal(Stage::Setup))
+    let slot = coord::admit(&coord, &stats).map_err(internal(Stage::Setup))?;
+    stats.add(Stat::Miss);
+    let outcome = run_and_publish(&session, rustc, rest, &prepared).map_err(internal(Stage::Setup));
+    drop(slot);
+    drop(flight);
+    outcome
 }
 
 struct Prepared<'a> {

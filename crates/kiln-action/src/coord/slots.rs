@@ -1,0 +1,83 @@
+use std::fs::File;
+use std::path::PathBuf;
+use std::process::Command;
+
+use super::open_lock_file;
+use crate::error::{Context, Result};
+
+/// A fixed set of lock files. A held lock is one running compile on this machine.
+pub struct Slots {
+    dir: PathBuf,
+    count: usize,
+}
+
+pub struct SlotGuard {
+    _file: File,
+}
+
+impl Slots {
+    pub(super) fn new(dir: PathBuf, count: usize) -> Self {
+        Self { dir, count }
+    }
+
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    /// Tries each slot without blocking, starting at `start`.
+    ///
+    /// # Errors
+    /// Returns an error when a lock file cannot be opened or locked.
+    pub fn try_acquire(&self, start: usize) -> Result<Option<SlotGuard>> {
+        for offset in 0..self.count {
+            let index = (start + offset) % self.count;
+            let file = open_lock_file(&self.dir.join(format!("{index}.lock")))?;
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(SlotGuard { _file: file })),
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(std::fs::TryLockError::Error(e)) => return Err(e).context("slot lock"),
+            }
+        }
+        Ok(None)
+    }
+
+    /// The number of slots that another process holds now.
+    ///
+    /// # Errors
+    /// Returns an error when a lock file cannot be opened.
+    pub fn busy(&self) -> Result<usize> {
+        let mut busy = 0;
+        for index in 0..self.count {
+            let file = open_lock_file(&self.dir.join(format!("{index}.lock")))?;
+            if file.try_lock().is_err() {
+                busy += 1;
+            }
+        }
+        Ok(busy)
+    }
+}
+
+/// `KILN_SLOTS`, or the number of performance cores, or the available parallelism.
+#[must_use]
+pub fn slot_count() -> usize {
+    std::env::var("KILN_SLOTS")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .filter(|n| *n > 0)
+        .or_else(performance_cores)
+        .or_else(|| std::thread::available_parallelism().ok().map(Into::into))
+        .unwrap_or(1)
+}
+
+fn performance_cores() -> Option<usize> {
+    let out = Command::new("sysctl")
+        .args(["-n", "hw.perflevel0.physicalcpu"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .ok()
+        .filter(|n| *n > 0)
+}
