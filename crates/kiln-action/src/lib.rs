@@ -9,4 +9,4 @@ pub mod roots;
 pub mod run;
 mod state;
 
-pub use state::{digest, log, record, services, snapshot};
+pub use state::{digest, log, record, retention, services, snapshot};

@@ -115,6 +115,12 @@ pub struct Output {
     pub name: String,
     pub blob: BlobKey,
     pub size: u64,
+    /// A hit sets the execute bits on the delivered file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub executable: bool,
+    /// A hit leaves an existing file as it is when it holds this blob already.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -130,6 +136,10 @@ pub struct Record {
     pub stdout_blob: Option<BlobKey>,
     pub stderr_blob: Option<BlobKey>,
     pub created_ns: u64,
+    /// Records of one group replace each other: a newer record makes an older one superseded.
+    /// The group is not part of any key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 impl Record {
@@ -175,6 +185,33 @@ impl ActionCache {
             .collect();
         records.sort_by_key(|r| std::cmp::Reverse(r.created_ns));
         records
+    }
+
+    /// Every record in the cache, in no particular order. A torn or foreign-version file is skipped.
+    #[must_use]
+    pub fn records(&self) -> Vec<Record> {
+        let dirs = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().flatten();
+        dirs(self.dir.clone())
+            .flat_map(|shard| dirs(shard.path()))
+            .flat_map(|k1| dirs(k1.path()))
+            .filter(|e| e.path().extension() == Some(OsStr::new("json")))
+            .filter_map(|e| fs::read(e.path()).ok())
+            .filter_map(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
+            .filter(|r| r.v == FORMAT_VERSION)
+            .collect()
+    }
+
+    /// Removes one record. Its blobs stay until a sweep finds them unreferenced.
+    ///
+    /// # Errors
+    /// Returns an error when the file exists and cannot be removed.
+    pub fn remove(&self, k1: &K1, k2: &K2) -> Result<()> {
+        let target = self.k1_dir(k1).join(format!("{k2}.json"));
+        match fs::remove_file(&target) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).context(target.display()),
+        }
     }
 
     /// The first record for a given `K2` stays. A later one is dropped.

@@ -11,6 +11,14 @@ pub struct Opt {
     pub value: Option<OsString>,
 }
 
+impl Opt {
+    /// The value as text, or the empty string when there is none or it is not UTF-8.
+    #[must_use]
+    pub fn value_str(&self) -> &str {
+        self.value.as_deref().and_then(OsStr::to_str).unwrap_or("")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Extern {
     pub prefix: String,
@@ -52,8 +60,16 @@ impl fmt::Display for CrateName {
     }
 }
 
+/// What the compile produces. An executable is a `bin` crate or a test harness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnitKind {
+    Library,
+    Executable { harness: bool },
+}
+
 #[derive(Clone, Debug)]
 pub struct Unit {
+    pub kind: UnitKind,
     pub opts: Vec<Opt>,
     pub input: PathBuf,
     pub crate_name: CrateName,
@@ -90,7 +106,7 @@ const VALUE_LONG: &[&str] = &[
 ];
 
 const VALUE_SHORT: &[&str] = &["-C", "-L", "-l", "-A", "-W", "-D", "-F", "-Z"];
-const BARE: &[&str] = &["-O", "-g"];
+const BARE: &[&str] = &["-O", "-g", "--test"];
 
 const SAFE_Z: &[&str] = &[
     "unstable-options",
@@ -142,7 +158,9 @@ pub fn classify(args: &[OsString]) -> Result<Unit, Unsupported> {
     let [input] = inputs.as_slice() else {
         return Err(Unsupported::InputCount(inputs.len()));
     };
+    let harness = opts.iter().any(|o| o.flag == "--test");
     let mut unit = Unit {
+        kind: UnitKind::Library,
         opts,
         input: PathBuf::from(input),
         crate_name: CrateName(String::new()),
@@ -189,14 +207,29 @@ pub fn classify(args: &[OsString]) -> Result<Unit, Unsupported> {
     if unit.crate_name.0.is_empty() {
         return Err(Unsupported::NoCrateName);
     }
-    if crate_types.is_empty() || crate_types.iter().any(|t| t != "lib" && t != "rlib") {
-        return Err(Unsupported::CrateType(crate_types));
-    }
+    unit.kind = unit_kind(&crate_types, harness)?;
     if !unit.emit.contains(&Emit::DepInfo) {
         return Err(Unsupported::NoDepInfo);
     }
+    if matches!(unit.kind, UnitKind::Executable { .. })
+        && (!unit.emit.contains(&Emit::Link) || unit.emit.contains(&Emit::Metadata))
+    {
+        return Err(Unsupported::ExecutableEmit);
+    }
     unit.out_dir = out_dir.ok_or(Unsupported::NoOutDir)?;
     Ok(unit)
+}
+
+fn unit_kind(crate_types: &[String], harness: bool) -> Result<UnitKind, Unsupported> {
+    let types: Vec<&str> = crate_types.iter().map(String::as_str).collect();
+    match (harness, types.as_slice()) {
+        (true, []) => Ok(UnitKind::Executable { harness: true }),
+        (false, ["bin"]) => Ok(UnitKind::Executable { harness: false }),
+        (false, [_, ..]) if types.iter().all(|t| matches!(*t, "lib" | "rlib")) => {
+            Ok(UnitKind::Library)
+        }
+        _ => Err(Unsupported::CrateType(crate_types.to_vec())),
+    }
 }
 
 type Parsed = (Vec<Opt>, Vec<OsString>);
@@ -343,6 +376,17 @@ fn is_builtin_backend(setting: &str) -> bool {
 
 impl Unit {
     #[must_use]
+    pub fn is_executable(&self) -> bool {
+        matches!(self.kind, UnitKind::Executable { .. })
+    }
+
+    /// The file name of the executable, which the object files of the unit extend.
+    #[must_use]
+    pub fn executable_name(&self) -> String {
+        format!("{}{}", self.crate_name, self.extra_filename)
+    }
+
+    #[must_use]
     pub fn keeps_metadata_separate(&self) -> bool {
         self.opts.iter().any(|o| {
             o.flag == "-Z"
@@ -353,10 +397,12 @@ impl Unit {
     #[must_use]
     pub fn output_names(&self) -> Vec<(Emit, String)> {
         let stem = format!("{}{}", self.crate_name, self.extra_filename);
+        let executable = matches!(self.kind, UnitKind::Executable { .. });
         self.emit
             .iter()
             .map(|e| {
                 let name = match e {
+                    Emit::Link if executable => stem.clone(),
                     Emit::Link => format!("lib{stem}.rlib"),
                     Emit::Metadata => format!("lib{stem}.rmeta"),
                     Emit::DepInfo => format!("{stem}.d"),

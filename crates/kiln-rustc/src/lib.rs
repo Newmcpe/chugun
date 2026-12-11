@@ -5,6 +5,7 @@ mod args;
 mod depinfo;
 mod gather;
 mod key;
+mod link;
 mod macros;
 mod path_mode;
 mod policy;

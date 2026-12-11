@@ -42,6 +42,15 @@ pub struct ExternInput {
     pub prefix: String,
     pub name: String,
     pub digest: Option<Digest>,
+    /// Set for executables, whose debug map holds the path of each linked library.
+    pub path: Option<String>,
+}
+
+/// What only an executable adds to the key.
+pub struct LinkKey {
+    pub identity: Digest,
+    /// The output directory with root tokens. The debug map holds the path of each object.
+    pub out_dir: String,
 }
 
 pub struct SearchFile {
@@ -76,6 +85,7 @@ pub struct KeyInput {
     pub root_source: Digest,
     pub loader_override: Option<String>,
     pub dylibs: Vec<PathBuf>,
+    pub link: Option<LinkKey>,
 }
 
 /// Policy checks that decide whether the unit may enter the cache at all.
@@ -117,12 +127,21 @@ pub fn derive(input: &KeyInput) -> K1 {
         TargetSpec::Builtin(t) | TargetSpec::Ambiguous(t) => h.str("target-builtin", t),
         TargetSpec::Json(d) => h.digest("target-json", d),
     }
+    if let Some(link) = &input.link {
+        h.str("unit-kind", "executable");
+        h.digest("link-identity", &link.identity);
+        h.str("link-out-dir", &link.out_dir);
+        h.str("link-flags", "oso-prefix/target-root/v1");
+    }
     hash_opts(&mut h, &input.opts);
     h.os("input", &input.input_path);
     for e in &input.externs {
         h.str("extern", &format!("{}{}", e.prefix, e.name));
         if let Some(d) = &e.digest {
             h.digest("extern-digest", d);
+        }
+        if let Some(path) = &e.path {
+            h.str("extern-path", path);
         }
     }
     for dir in &input.link_dirs {
@@ -158,5 +177,74 @@ fn hash_opts(h: &mut KeyHasher, opts: &[Opt]) {
     for (flag, value) in cfgs {
         h.str("cfg-flag", flag);
         h.os("cfg", value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn digest(text: &str) -> Digest {
+        Digest::of(text.as_bytes())
+    }
+
+    fn input(out_dir: &str, extern_path: &str) -> KeyInput {
+        KeyInput {
+            toolchain: digest("toolchain"),
+            channel: Channel::Stable,
+            sysroot: PathBuf::from("/sysroot"),
+            target_spec: TargetSpec::Unspecified,
+            roots: digest("roots"),
+            path_mode: PathMode::Remapped,
+            proof: ClosureProof::Argv,
+            opts: Vec::new(),
+            input_path: OsString::from("app/src/main.rs"),
+            externs: vec![ExternInput {
+                prefix: String::new(),
+                name: "a".into(),
+                digest: Some(digest("rlib")),
+                path: Some(extern_path.into()),
+            }],
+            link_dirs: Vec::new(),
+            search_files: Vec::new(),
+            env: Vec::new(),
+            root_source: digest("source"),
+            loader_override: None,
+            dylibs: Vec::new(),
+            link: Some(LinkKey {
+                identity: digest("linker"),
+                out_dir: out_dir.into(),
+            }),
+        }
+    }
+
+    #[test]
+    fn an_executable_key_follows_the_paths_that_reach_its_debug_map() {
+        let base = derive(&input(
+            "$TARGET/build/app/h/out",
+            "$TARGET/build/a/h/out/liba.rlib",
+        ));
+        let again = derive(&input(
+            "$TARGET/build/app/h/out",
+            "$TARGET/build/a/h/out/liba.rlib",
+        ));
+        let other_out = derive(&input(
+            "$TARGET/build/app/g/out",
+            "$TARGET/build/a/h/out/liba.rlib",
+        ));
+        let other_extern = derive(&input(
+            "$TARGET/build/app/h/out",
+            "$TARGET/build/a/g/out/liba.rlib",
+        ));
+        assert_eq!(base, again);
+        assert_ne!(base, other_out);
+        assert_ne!(base, other_extern);
+    }
+
+    #[test]
+    fn a_new_linker_identity_gives_a_new_key() {
+        let mut changed = input("$TARGET/o", "$TARGET/e");
+        changed.link.as_mut().unwrap().identity = digest("another linker");
+        assert_ne!(derive(&input("$TARGET/o", "$TARGET/e")), derive(&changed));
     }
 }
