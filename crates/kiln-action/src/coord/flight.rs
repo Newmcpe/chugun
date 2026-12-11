@@ -46,7 +46,7 @@ impl Owner {
             }
             Err(std::fs::TryLockError::Error(e)) => return Err(e).context("live lock"),
         }
-        trace::event("live");
+        trace::event(format_args!("live"));
         Ok(())
     }
 }
@@ -70,7 +70,7 @@ impl Coord {
     pub fn interest(&self, k1: &K1) -> Result<Interest> {
         let file = open_lock_file(&self.key_file("flight", k1, "interest"))?;
         file.lock_shared().context("interest lock")?;
-        trace::event("interest");
+        trace::event(format_args!("interest"));
         Ok(Interest { _file: file })
     }
 }
@@ -81,14 +81,14 @@ impl Flight {
     pub fn claim(self) -> Result<Claim> {
         match self.0.try_lock() {
             Ok(()) => {
-                trace::event("claim won");
+                trace::event(format_args!("claim won"));
                 Ok(Claim::Owner(Owner {
                     _file: self.0,
                     live: self.1,
                 }))
             }
             Err(std::fs::TryLockError::WouldBlock) => {
-                trace::event("claim busy");
+                trace::event(format_args!("claim busy"));
                 Ok(Claim::Busy(self))
             }
             Err(std::fs::TryLockError::Error(e)) => Err(e).context("flight lock"),
@@ -102,7 +102,7 @@ impl Flight {
     pub fn wait(self) -> Result<Self> {
         self.0.lock_shared().context("flight wait")?;
         self.0.unlock().context("flight unlock")?;
-        trace::event("woke");
+        trace::event(format_args!("woke"));
         Ok(self)
     }
 }
@@ -126,7 +126,7 @@ pub fn resolve(
             Claim::Owner(owner) => {
                 if traced(lookup, "recheck")? {
                     drop(owner);
-                    trace::event("release");
+                    trace::event(format_args!("release"));
                     return Ok(Resolved::Hit);
                 }
                 owner.await_orphans(stats)?;
@@ -146,6 +146,6 @@ pub fn resolve(
 
 fn traced(lookup: &mut dyn FnMut() -> Result<bool>, step: &str) -> Result<bool> {
     let hit = lookup()?;
-    trace::event(&format!("{step} {}", if hit { "hit" } else { "miss" }));
+    trace::event(format_args!("{step} {}", if hit { "hit" } else { "miss" }));
     Ok(hit)
 }

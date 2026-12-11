@@ -1,6 +1,7 @@
 //! An optional event log of the coordinator steps. `verification/tla/trace.sh` checks a log
 //! against the model `verification/tla/Coordinator.tla`. Without `KILN_TRACE` no step writes.
 
+use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::process;
@@ -8,9 +9,10 @@ use std::sync::OnceLock;
 
 static TRACE: OnceLock<Option<File>> = OnceLock::new();
 
-/// Appends `<pid> <event>` to the file that `KILN_TRACE` names. A step reports itself after
-/// it took effect, so the line of another process can come between the two.
-pub fn event(event: &str) {
+/// Appends `<pid> <event>` to the file that `KILN_TRACE` names, with one write call. A step
+/// reports itself after it took effect, so the line of another process can come between
+/// the two. Without `KILN_TRACE` the event is never formatted.
+pub fn event(event: fmt::Arguments<'_>) {
     let Some(mut file) = TRACE.get_or_init(open).as_ref() else {
         return;
     };

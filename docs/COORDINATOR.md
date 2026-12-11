@@ -76,6 +76,35 @@ The trace of each test above is checked against the model. See `docs/VERIFICATIO
 - A record is one variable per key. The model does not hold record contents, read sets or delivery.
 - Faults are SIGKILLs of a wrapper. A power loss is not modelled.
 
+## Design notes
+
+- The wrapper is the runner. Nobody probes the interest lock exclusively, so it has no effect now.
+- No staging directory is used for the flight. Staging changes the output path that rustc sees, and path-neutral bytes are not proven for every output kind. kiln keeps the output directory and excludes an orphan with the live lock instead. See "Orphans".
+- Slots wait by polling, not by a blocking lock. A blocking lock on one slot file cannot wait for any of N files.
+- The wrapper takes a lease. Garbage collection is the only reader of leases, and it is not built yet.
+
+## Trace log
+
+`KILN_TRACE=<file>` makes the wrapper append one line per coordinator step to the file: `<pid> <event>`. Without the variable no event is formatted or written. Each line is one write call on a file opened for append. A step writes its line after it took effect.
+
+| Event | Step |
+|---|---|
+| `lease <K1>` | The lease holds `K1`. |
+| `interest` | The shared interest lock is held. |
+| `lookup hit`, `lookup miss` | Step 3. |
+| `claim won`, `claim busy` | Step 4. |
+| `woke` | Step 5: the shared wait lock was taken and released. |
+| `recheck hit`, `recheck miss` | Step 3a. |
+| `live` | The live lock is held. |
+| `mem <N>` | Memory admission passed. N is the slot count. |
+| `slot` | A slot is held. |
+| `spawn` | rustc started. |
+| `exit ok`, `exit fail` | rustc ended. |
+| `publish` | The record is under its final name. |
+| `release` | The slot and the flight lock are released. |
+
+With `KILN_TRACE_DIR=<dir>`, `crates/kiln/tests/coordinator.rs` gives each test its own log, `<dir>/<test name>.log`. `verification/tla/trace.sh` checks the logs against the model.
+
 ## Known windows
 
 The model checker finds two properties that the code does not have. `verification/tla/check.sh` expects both violations, so a change that closes or widens a window shows up.

@@ -77,7 +77,7 @@ impl Lease {
         self.file
             .write_all(format!("{k1}\n").as_bytes())
             .context("lease append")?;
-        trace::event(&format!("lease {k1}"));
+        trace::event(format_args!("lease {k1}"));
         Ok(())
     }
 }

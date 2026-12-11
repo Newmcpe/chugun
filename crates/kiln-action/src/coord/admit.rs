@@ -35,7 +35,7 @@ pub fn admit(coord: &Coord, stats: &Stats) -> Result<Admitted> {
     if memory_waited {
         stats.add(Stat::MemoryWait(memory_wait.elapsed()));
     }
-    trace::event(&format!("mem {}", slots.count()));
+    trace::event(format_args!("mem {}", slots.count()));
     let slot_wait = Instant::now();
     let mut slot_waited = false;
     loop {
@@ -43,7 +43,7 @@ pub fn admit(coord: &Coord, stats: &Stats) -> Result<Admitted> {
             if slot_waited {
                 stats.add(Stat::SlotWait(slot_wait.elapsed()));
             }
-            trace::event("slot");
+            trace::event(format_args!("slot"));
             return Ok(Admitted { _slot: slot });
         }
         slot_waited = true;

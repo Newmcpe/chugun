@@ -192,7 +192,7 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
 fn release(slot: coord::Admitted, flight: Option<Owner>) {
     drop(slot);
     drop(flight);
-    coord::trace::event("release");
+    coord::trace::event(format_args!("release"));
 }
 
 struct Prepared<'a> {
@@ -321,11 +321,8 @@ fn run_and_publish(
     };
     let run_start = Nanos::now();
     let run = run::tee(rustc, &run_args, stdin).context("start rustc")?;
-    coord::trace::event(if run.code == Some(0) {
-        "exit ok"
-    } else {
-        "exit fail"
-    });
+    let exit = if run.code == Some(0) { "ok" } else { "fail" };
+    coord::trace::event(format_args!("exit {exit}"));
     let Some(code) = run.code else {
         return Ok(Outcome::Done(Status(1)));
     };
@@ -350,7 +347,7 @@ fn run_and_publish(
     let result = panic::catch_unwind(AssertUnwindSafe(|| publish::publish(s, &p.k1, &miss)));
     Ok(match result {
         Ok(Ok(Published::Yes)) => {
-            coord::trace::event("publish");
+            coord::trace::event(format_args!("publish"));
             log.event(Event::MissPublished, &label, &"");
             Outcome::Done(status)
         }
