@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use crate::allowlist::Allowlist;
 use crate::args::Unit;
 use crate::key::{
-    ClosureProof, EnvInput, ExternInput, KeyInput, LinkDirInput, SearchFile, TargetSpec,
+    ClosureProof, EnvInput, ExternInput, KeyInput, LinkDirInput, LinkKey, SearchFile, TargetSpec,
 };
+use crate::link::LinkInput;
 use crate::path_mode::PathMode;
 use crate::session;
 use crate::toolchain::{Channel, Toolchain};
@@ -57,6 +58,7 @@ pub struct Gather<'a> {
     pub allowlist: &'a Allowlist,
     pub cwd: &'a Path,
     pub path_mode: PathMode,
+    pub link: Option<&'a LinkInput>,
 }
 
 pub struct Gathered {
@@ -111,6 +113,13 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
         root_source,
         loader_override: loader_override(),
         dylibs: dylibs.into_iter().collect(),
+        link: g.link.map(|link| LinkKey {
+            identity: link.identity,
+            out_dir: g
+                .roots
+                .tokenize_path(&absolute(g.cwd, &g.unit.out_dir))
+                .to_string(),
+        }),
     };
     Ok(Gathered { input, known_files })
 }
@@ -170,6 +179,10 @@ fn externs(g: &Gather<'_>, known: &mut Vec<(PathBuf, Digest)>) -> Result<Vec<Ext
                 prefix: e.prefix.clone(),
                 name: e.name.clone(),
                 digest,
+                path: g
+                    .link
+                    .and(e.path.as_ref())
+                    .map(|p| g.roots.tokenize_path(&absolute(g.cwd, p)).to_string()),
             })
         })
         .collect()
@@ -179,7 +192,9 @@ fn externs(g: &Gather<'_>, known: &mut Vec<(PathBuf, Digest)>) -> Result<Vec<Ext
 /// so its content is a key input. With the dep-info proof, only the files that rustc loaded
 /// matter, and the record reads them. Static archives in native search directories stay key
 /// inputs in both cases, because rustc bundles them into an rlib. A `.rmeta` stands for its
-/// `.rlib`, because an rlib may still be in progress while a pipelined dependent starts.
+/// `.rlib`, because an rlib may still be in progress while a pipelined dependent starts. An
+/// executable links the rlib bytes, and Cargo finishes every rlib before the link starts, so
+/// there the rlib stays.
 fn search_files(
     g: &Gather<'_>,
     proof: &ClosureProof,
@@ -202,9 +217,11 @@ fn search_files(
             .collect();
         for file in files {
             let ext = file.extension().and_then(OsStr::to_str).unwrap_or("");
-            let shadowed = ext == "rlib" && file.file_stem().is_some_and(|s| metas.contains(s));
+            let shadowed = g.link.is_none()
+                && ext == "rlib"
+                && file.file_stem().is_some_and(|s| metas.contains(s));
             let wanted = if dir.is_native_dir() {
-                ext == "a"
+                ext == "a" || (g.link.is_some() && matches!(ext, "dylib" | "tbd"))
             } else {
                 matches!(ext, "rmeta" | "rlib" | "dylib" | "so")
             };

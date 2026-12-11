@@ -22,6 +22,7 @@ One `K1` can have several records. A reader tries them newest first. The first p
 | `outputs` | array | Files that a hit writes to `--out-dir`. |
 | `stdout_blob`, `stderr_blob` | string or null | Store key of the captured text, with path tokens. |
 | `created_ns` | number | Creation time. |
+| `group` | string, optional | Records of one group replace each other. Only executables have it. It is not part of `K1` or `K2`. |
 
 The keys are sorted. Digests are lower-case SHA-256 hex.
 
@@ -40,7 +41,7 @@ A path is `$TOKEN/relative`, or an absolute path that is outside every root. In 
 
 ## Outputs
 
-Each output has `role` (`rlib`, `rmeta` or `dep-info`), `exposure`, `form`, `name`, `blob` (a store key, `sha256:<hex>`) and `size`.
+Each output has `role` (`rlib`, `rmeta`, `dep-info`, `exe` or `obj`), `exposure`, `form`, `name`, `blob` (a store key, `sha256:<hex>`) and `size`. Two optional flags default to false. `executable` makes a hit set the execute bits. `keep` makes a hit leave an existing file as it is when its digest equals the blob.
 
 - `exposure` tells what dependents read. `interface` means that a dependent reads the output as its input and keys on its digest. `implementation` and `auxiliary` outputs do not enter dependent keys. For rustc, `rmeta` is `interface`. An `rlib` is `implementation` when rustc keeps metadata in a separate file (the argument vector has `-Z embed-metadata=no`), and `interface` otherwise. The dep-info file is `auxiliary`.
 - `form` is `file` or `template`. A `template` blob is text with root tokens. The tool finishes it on a hit. The dep-info template has the value of each `# env-dep:` line removed.

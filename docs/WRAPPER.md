@@ -35,7 +35,7 @@ The log has one line per wrapper decision: `<ms> pid=<pid> <event> label=<name> 
 
 The wrapper caches a rustc call only when all of these hold.
 
-- The crate type is `lib` or `rlib`.
+- The crate type is `lib` or `rlib`, or the unit is an executable: `--crate-type bin`, or a test harness (`--test`, which has no crate type). See "Executables".
 - `--emit` lists only `link`, `metadata` and `dep-info`, and includes `dep-info`.
 - Every flag is known. `-C incremental`, `-C lto`, `-C target-cpu=native`, profile flags and `-l static` pass through.
 - A `-L` kind other than `dependency`, `crate` and `native` (including a bare `-L dir`) runs plain rustc. So does `--sysroot`.
@@ -43,7 +43,60 @@ The wrapper caches a rustc call only when all of these hold.
 - The environment holds no `DYLD_*` variable except `DYLD_FALLBACK_LIBRARY_PATH`, and no `LD_PRELOAD`.
 - The target is a built-in triple, or a JSON file that kiln can read.
 
-Binaries, test harnesses, proc-macro crates, build-script runs and all probe calls (`-vV`, `--print`) pass through. Link actions belong to milestone M5.
+Proc-macro crates, dynamic libraries, static libraries, check-only compiles of binaries and all probe calls (`-vV`, `--print`) pass through.
+
+## Executables
+
+An executable is a `bin` crate (also an example or a build script) or a test or bench harness. The wrapper caches the compile and the link as one action. The record holds the executable, the object files of its debug map, and the dep-info file.
+
+K1 holds the same parts as for a library, and these parts in addition.
+
+- The linker identity: the digest of the linker program (`-C linker`, or `cc` from `PATH`), its `--version` text, and the digests of the `ld` and `clang` programs that it names. The wrapper asks the linker on every call, so a switch of Xcode changes K1.
+- The SDK: the real path of `SDKROOT` or of `xcrun --show-sdk-path --sdk macosx`, and the digests of `SDKSettings.json` and `usr/lib/libSystem.tbd`. `MACOSX_DEPLOYMENT_TARGET` and `SDKROOT` are key environment variables already. Other files in the SDK are not read. An SDK that changes a file but keeps these two files and its path gives a false hit.
+- The libraries named by `-l`: a `-L native` directory file, or the SDK file that `ld` finds. A `.dylib` or `.tbd` file in a `-L native` directory is a key input, like a `.a` file.
+- The path of the output directory and the path of each `--extern` file, with root tokens, because the debug map holds them.
+- For a stable toolchain, the digest of every `.rlib` in the `-L dependency` directories. An `.rmeta` does not stand for its `.rlib`, because the link reads the rlib bytes.
+
+On nightly, binary dep-info lists every `.rlib` that the link loaded, also the transitive ones. Each one is a `file` read of the record.
+
+These inputs make the call a pass-through, with the reason `policy:unbounded-link-input`.
+
+- The host is not `*-apple-darwin`, or `--target` differs from the host.
+- The output directory has no `build` or `deps` ancestor.
+- `LIBRARY_PATH`, `COMPILER_PATH` or `GCC_EXEC_PREFIX` is set. They add linker search directories that the key does not cover. Git from Xcode sets `LIBRARY_PATH` inside hooks.
+- `-C strip` other than `none`, `-C split-debuginfo=packed`, `-C linker-flavor` or `-C link-self-contained` is set.
+- A `-C link-arg` or `-C link-args` value is not one of these forms: `-Wl,-dead_strip`, `-Wl,-export_dynamic`, `-Wl,-undefined,dynamic_lookup`, `-Wl,-headerpad,<number>`, `-Wl,-stack_size,<number>`, `-Wl,-rpath,<string>`. Other forms could read a file or change the search path.
+- A `-l` kind other than the default, `dylib` and `framework`, or a name that no native directory and no SDK file provides.
+- A linked dynamic library that is not an allowlisted proc macro (see "Publish gates").
+
+A `-l static` library passes through for every unit, as before.
+
+### Paths in executables
+
+The wrapper adds `--remap-path-prefix` for the working directory and the profile directory, as for libraries. On macOS it also adds `-C link-arg=-Wl,-oso_prefix,<profile directory>/`. The linker then writes each object of the debug map relative to the profile directory, for example `build/app/<hash>/out/app.app.<hash>-cgu.0.rcgu.o`. Executables of different worktrees are byte-equal. K1 holds a marker for this flag.
+
+`-Zosx-rpath-install-name` has no effect on an executable, so the wrapper adds it for proc-macro dylibs only.
+
+### Debug information
+
+The default `-C split-debuginfo` of macOS is `unpacked`. The executable then holds a debug map, and the object files stay in the output directory. A hit delivers the object files too. The files that the run wrote and that match `<executable name>.*.rcgu.o` are outputs of the record. Cloned files share disk blocks, so this costs almost no disk space. Without the objects, backtraces and debuggers would lose line information.
+
+Because of `-oso_prefix`, a debugger finds the objects only when its working directory is the profile directory (`target/debug`). Start `lldb` from there and add the source map from "Paths":
+
+```
+cd target/debug
+lldb build/app/<hash>/out/app
+```
+
+`-C split-debuginfo=packed` needs `dsymutil`, which kiln does not bound, so it passes through.
+
+### Delivery
+
+A hit removes the old file and clones the blob, so a hard link that Cargo made for the uplifted binary keeps the old content. A hit does not deliver an executable or an object file again when the path already holds a plain file with the same digest and the same execute bits. The file keeps its inode and its time stamps. Libraries are still delivered on every hit, because Cargo tests their time stamps.
+
+### Latest binary
+
+A record of an executable has a `group`: `<package>/<crate name>/<bin|test>:<source directory>/<profile directory>`. The function `kiln_action::retention::superseded` returns the records that a newer record of the same group replaces, except the records that a live root references. The full collector (milestone M4) calls it. A publish never calls it.
 
 ## Fail-open
 

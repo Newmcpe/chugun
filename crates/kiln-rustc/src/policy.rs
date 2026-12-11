@@ -12,6 +12,7 @@ pub enum RustcPolicy {
     TargetNameViaSearchPath,
     ProcMacroOnStable(PathBuf),
     ProcMacroNotAllowlisted { dylib: PathBuf, why: String },
+    UnboundedLinkInput(String),
 }
 
 #[derive(Debug)]
@@ -25,6 +26,7 @@ pub enum Unsupported {
     MissingFlagValue(String),
     CrateType(Vec<String>),
     EmitKind(String),
+    ExecutableEmit,
     NoDepInfo,
     StaticNativeLibrary,
     LinkSearchKind(String),
@@ -41,6 +43,7 @@ impl RustcPolicy {
             Self::TargetNameViaSearchPath => "target-name-via-search-path".into(),
             Self::ProcMacroOnStable(_) => "proc-macro-on-stable".into(),
             Self::ProcMacroNotAllowlisted { .. } => "proc-macro-not-allowlisted".into(),
+            Self::UnboundedLinkInput(_) => "unbounded-link-input".into(),
         }
     }
 }
@@ -57,6 +60,7 @@ impl Unsupported {
             Self::MissingFlagValue(_) => "missing-value",
             Self::CrateType(_) => "crate-type",
             Self::EmitKind(_) => "emit",
+            Self::ExecutableEmit => "executable-emit",
             Self::NoDepInfo => "no-dep-info",
             Self::StaticNativeLibrary => "static-native-library",
             Self::LinkSearchKind(_) => "link-search-kind",
@@ -99,6 +103,9 @@ impl fmt::Display for RustcPolicy {
                     dylib.display()
                 )
             }
+            Self::UnboundedLinkInput(what) => {
+                write!(f, "link input that kiln cannot bound: {what}")
+            }
         }
     }
 }
@@ -115,6 +122,7 @@ impl fmt::Display for Unsupported {
             Self::MissingFlagValue(flag) => write!(f, "flag {flag} has no value"),
             Self::CrateType(types) => write!(f, "crate type {types:?}"),
             Self::EmitKind(kind) => write!(f, "emit {kind}"),
+            Self::ExecutableEmit => f.write_str("executable without link output, or with metadata"),
             Self::NoDepInfo => f.write_str("no dep-info output"),
             Self::StaticNativeLibrary => f.write_str("static native library"),
             Self::LinkSearchKind(kind) => write!(f, "link search kind {kind:?}"),

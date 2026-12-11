@@ -1,11 +1,12 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::allowlist::Allowlist;
-use crate::args::Emit;
+use crate::args::{Emit, UnitKind};
 use crate::depinfo::{ChecksumFault, DepInfo};
 use crate::key;
 use crate::manifest;
@@ -20,7 +21,7 @@ use kiln_action::record::{
 };
 use kiln_action::roots::{RootName, absolute};
 use kiln_action::run::Run;
-use kiln_action::snapshot::{Answer, Nanos, Refusal, Snapshot, reread};
+use kiln_action::snapshot::{Answer, Fingerprint, Nanos, Refusal, Snapshot, reread};
 
 pub struct Miss<'a> {
     pub allowlist: &'a Allowlist,
@@ -172,7 +173,7 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     if !readers.is_empty() {
         reads.extend(manifest_facts(s, &readers)?);
     }
-    let (mut outputs, paths) = store_outputs(s)?;
+    let (mut outputs, paths) = store_outputs(s, m)?;
     let template = dep_info
         .template(s.roots)
         .ok_or(Unpublished::TokenSeparator)?;
@@ -190,6 +191,8 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
         name: dep_info_name(s),
         blob: BlobKey(s.services.publish_bytes(&template)?),
         size: template.len() as u64,
+        executable: false,
+        keep: false,
     });
     let kind = key::kind();
     Ok(Record {
@@ -212,6 +215,7 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
         created_ns: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
+        group: exe_group(s),
     })
 }
 
@@ -391,34 +395,93 @@ fn manifest_facts(s: &Session<'_>, readers: &BTreeSet<String>) -> Gate<Vec<Read>
 
 type Stored = (Vec<Output>, Vec<PathBuf>);
 
-fn store_outputs(s: &Session<'_>) -> Gate<Stored> {
+fn store_outputs(s: &Session<'_>, m: &Miss<'_>) -> Gate<Stored> {
     let mut outputs = Vec::new();
     let mut paths = Vec::new();
+    let mut names: Vec<(Role, Exposure, String)> = Vec::new();
     for (emit, name) in s.unit.output_names() {
-        if emit == Emit::DepInfo {
-            continue;
+        match emit {
+            Emit::DepInfo => {}
+            Emit::Link if s.unit.is_executable() => {
+                names.push((Role::new("exe"), Exposure::Implementation, name));
+            }
+            Emit::Link => names.push((Role::new("rlib"), rlib_exposure(s), name)),
+            Emit::Metadata => names.push((Role::new("rmeta"), Exposure::Interface, name)),
         }
+    }
+    if s.unit.is_executable() {
+        names.extend(
+            object_names(s, m)
+                .into_iter()
+                .map(|n| (Role::new("obj"), Exposure::Auxiliary, n)),
+        );
+    }
+    for (role, exposure, name) in names {
         let path = s.out_dir.join(&name);
         if !path.is_file() {
             return Err(Unpublished::OutputMissing(name).into());
         }
         let key = s.services.store.publish(&path)?;
-        let size = fs::metadata(&path).context(path.display())?.len();
-        let (role, exposure) = match emit {
-            Emit::Link => (Role::new("rlib"), rlib_exposure(s)),
-            _ => (Role::new("rmeta"), Exposure::Interface),
-        };
+        let meta = fs::metadata(&path).context(path.display())?;
+        let linked = s.unit.is_executable();
         outputs.push(Output {
             role,
             exposure,
             form: Form::File,
             name,
             blob: BlobKey(key),
-            size,
+            size: meta.len(),
+            executable: linked && meta.permissions().mode() & 0o111 != 0,
+            keep: linked,
         });
         paths.push(path);
     }
     Ok((outputs, paths))
+}
+
+/// With `-C split-debuginfo=unpacked`, rustc leaves the object files of the executable next to
+/// it, and the debug map of the executable names them. Only a file that this run wrote counts,
+/// so an object of an earlier build with another content hash stays out.
+fn object_names(s: &Session<'_>, m: &Miss<'_>) -> Vec<String> {
+    let prefix = format!("{}.", s.unit.executable_name());
+    let Ok(listing) = fs::read_dir(&s.out_dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = listing
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let fresh = Fingerprint::of(&e.path()).ok()?.ctime_ns() >= m.run_start.0;
+            (name.starts_with(&prefix) && name.ends_with(".rcgu.o") && fresh).then_some(name)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The identity that later records of the same executable replace: the package, the target
+/// name, the kind of target, and the profile directory.
+fn exe_group(s: &Session<'_>) -> Option<String> {
+    let UnitKind::Executable { harness } = s.unit.kind else {
+        return None;
+    };
+    let package = std::env::var("CARGO_PKG_NAME").unwrap_or_default();
+    let source_dir = s
+        .unit
+        .input
+        .parent()
+        .and_then(Path::file_name)
+        .map_or_default(|n| n.to_string_lossy().into_owned());
+    let profile = s
+        .roots
+        .root(&RootName::new(session::TARGET))
+        .and_then(Path::file_name)
+        .map_or_default(|n| n.to_string_lossy().into_owned());
+    let kind = if harness { "test" } else { "bin" };
+    Some(format!(
+        "{package}/{}/{kind}:{source_dir}/{profile}",
+        s.unit.crate_name
+    ))
 }
 
 /// An rlib carries the metadata that dependents read unless rustc keeps it in a separate file.

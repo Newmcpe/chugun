@@ -22,6 +22,7 @@ use crate::args;
 use crate::depinfo::expand_template;
 use crate::gather::{self, Gather};
 use crate::key;
+use crate::link;
 use crate::manifest;
 use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
@@ -65,9 +66,7 @@ fn proc_macro_args(rustc: &OsString, rest: &[OsString]) -> Option<Vec<OsString>>
     spellings.extend(pwd_alias(&cwd));
     let mut flags = mode.flags(&spellings, target_root(&out_dir).as_deref());
     if toolchain.host.ends_with("-apple-darwin") {
-        let mut oso_prefix = OsString::from("-Clink-arg=-Wl,-oso_prefix,");
-        oso_prefix.push(out_dir.join(""));
-        flags.push(oso_prefix);
+        flags.push(oso_prefix(&out_dir));
         if toolchain.channel == Channel::Unstable {
             flags.push("-Zosx-rpath-install-name".into());
         }
@@ -111,6 +110,20 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
         &toolchain.sysroot,
         path_mode,
     );
+    let link = if unit.is_executable() {
+        Some(
+            link::identify(
+                &unit,
+                &toolchain,
+                &cwd,
+                target_root(&out_dir).is_some(),
+                &services.digests,
+            )
+            .map_err(Fallback::from)?,
+        )
+    } else {
+        None
+    };
     let allowlist = Allowlist::load(&cwd, cargo_home.clone()).map_err(internal(Stage::Setup))?;
     let gathered = gather::gather(&Gather {
         unit: &unit,
@@ -121,6 +134,7 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
         allowlist: &allowlist,
         cwd: &cwd,
         path_mode,
+        link: link.as_ref(),
     })
     .map_err(internal(Stage::Key))?;
     key::check_policy(&gathered.input)?;
@@ -187,11 +201,27 @@ fn injected_args(s: &Session<'_>) -> Vec<OsString> {
     let mut spellings = vec![s.cwd.to_path_buf()];
     spellings.extend(pwd_alias(s.cwd));
     let target = s.roots.root(&RootName::new(session::TARGET));
-    s.path_mode.flags(&spellings, target)
+    let mut flags = s.path_mode.flags(&spellings, target);
+    if let (true, Some(target)) = (s.unit.is_executable(), target) {
+        flags.push(oso_prefix(target));
+    }
+    flags
+}
+
+/// The debug map of an executable names each object by path. Without the prefix, the map
+/// holds the target directory, and the same executable differs between worktrees.
+fn oso_prefix(target: &Path) -> OsString {
+    let mut flag = OsString::from("-Clink-arg=-Wl,-oso_prefix,");
+    flag.push(target.join(""));
+    flag
 }
 
 fn with_lookup<T>(s: &Session<'_>, f: impl FnOnce(&Lookup<'_>) -> T) -> T {
     let expected: BTreeSet<String> = s.unit.output_names().into_iter().map(|(_, n)| n).collect();
+    let object_prefix = format!("{}.", s.unit.executable_name());
+    let optional = |name: &str| {
+        s.unit.is_executable() && name.starts_with(&object_prefix) && name.ends_with(".rcgu.o")
+    };
     let derived = |spec: &SpecId| {
         let dir = std::env::var_os("CARGO_MANIFEST_DIR")?;
         manifest::input_digest(&spec.0, Path::new(&dir), s.cargo_home)
@@ -203,6 +233,7 @@ fn with_lookup<T>(s: &Session<'_>, f: impl FnOnce(&Lookup<'_>) -> T) -> T {
         roots: s.roots,
         out_dir: &s.out_dir,
         expected: &expected,
+        optional: &optional,
         derived: &derived,
         finish_template: &finish,
     })

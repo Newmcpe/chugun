@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
 use std::time::SystemTime;
 
@@ -9,6 +10,7 @@ use crate::error::{AtStage, Context, Error, Result, Stage};
 use crate::record::{Form, Output, Record, SpecId, Verifier};
 use crate::roots::Roots;
 use crate::services::Services;
+use crate::snapshot::Answer;
 
 /// Everything a lookup needs. The tool supplies the output names it expects, how to
 /// recompute derived reads, and how to finish template outputs.
@@ -17,6 +19,8 @@ pub struct Lookup<'a> {
     pub roots: &'a Roots,
     pub out_dir: &'a Path,
     pub expected: &'a BTreeSet<String>,
+    /// Names beyond `expected` that a record may hold.
+    pub optional: &'a dyn Fn(&str) -> bool,
     pub derived: &'a dyn Fn(&SpecId) -> Option<Digest>,
     pub finish_template: &'a dyn Fn(&[u8]) -> Option<Vec<u8>>,
 }
@@ -58,7 +62,9 @@ pub fn find(l: &Lookup<'_>, k1: &K1) -> Option<Record> {
         .into_iter()
         .find(|record| {
             let names: BTreeSet<String> = record.outputs.iter().map(|o| o.name.clone()).collect();
-            names == *l.expected && verifier.holds(&record.reads) && blobs_present(l, record)
+            let known = l.expected.is_subset(&names)
+                && names.difference(l.expected).all(|name| (l.optional)(name));
+            known && verifier.holds(&record.reads) && blobs_present(l, record)
         })
 }
 
@@ -139,7 +145,15 @@ fn place(l: &Lookup<'_>, output: &Output) -> Result<()> {
     }
     let dest = l.out_dir.join(&output.name);
     match output.form {
-        Form::File => l.services.store.materialize(&output.blob.0, &dest)?,
+        Form::File => {
+            if output.keep && holds_blob(l, output, &dest) {
+                return Ok(());
+            }
+            l.services.store.materialize(&output.blob.0, &dest)?;
+            if output.executable {
+                mark_executable(&dest)?;
+            }
+        }
         Form::Template => {
             let template = l.services.store.read(&output.blob.0)?;
             let text = (l.finish_template)(&template)
@@ -149,6 +163,25 @@ fn place(l: &Lookup<'_>, output: &Output) -> Result<()> {
         }
     }
     touch(&dest)
+}
+
+/// True when `dest` is a plain file with the content and the execute bits of the output.
+fn holds_blob(l: &Lookup<'_>, output: &Output, dest: &Path) -> bool {
+    let Some(want) = Digest::from_hex(&output.blob.0.to_hex()) else {
+        return false;
+    };
+    let Ok(meta) = fs::symlink_metadata(dest) else {
+        return false;
+    };
+    let executable = meta.permissions().mode() & 0o111 == 0o111;
+    meta.is_file()
+        && executable == output.executable
+        && meta.permissions().mode() & 0o200 != 0
+        && l.services.digests.answer(dest) == Answer::Have(want)
+}
+
+fn mark_executable(dest: &Path) -> Result<()> {
+    fs::set_permissions(dest, Permissions::from_mode(0o755)).context(dest.display())
 }
 
 /// Build tools compare mtimes of outputs with their own stamps, so a delivered file gets the current time.
