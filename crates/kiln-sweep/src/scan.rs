@@ -120,7 +120,7 @@ fn read_identity(fingerprint_dir: &Path, stem: &str) -> Option<Identity> {
         key.insert(field.to_owned(), value.get(field)?.clone());
     }
     let hash_text = fs::read_to_string(fingerprint_dir.join(stem)).ok()?;
-    let fingerprint = u64::from_str_radix(hash_text.trim(), 16).ok()?;
+    let fingerprint = decode_fingerprint(hash_text.trim())?;
     let deps = value
         .get("deps")?
         .as_array()?
@@ -133,4 +133,30 @@ fn read_identity(fingerprint_dir: &Path, stem: &str) -> Option<Identity> {
         fingerprint,
         deps,
     })
+}
+
+/// Cargo writes the fingerprint hash as the hex of its little-endian bytes.
+fn decode_fingerprint(text: &str) -> Option<u64> {
+    if text.len() != 16 || !text.is_ascii() {
+        return None;
+    }
+    let mut bytes = [0u8; 8];
+    for (byte, pair) in bytes.iter_mut().zip(text.as_bytes().chunks(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(u64::from_le_bytes(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_fingerprint;
+
+    #[test]
+    fn fingerprint_file_decodes_to_the_value_dependents_record() {
+        assert_eq!(
+            decode_fingerprint("e354fb6b023316ad"),
+            Some(12_472_212_303_543_751_907)
+        );
+        assert_eq!(decode_fingerprint("e354fb6b023316"), None);
+    }
 }

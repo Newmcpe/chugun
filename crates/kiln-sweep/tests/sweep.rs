@@ -29,7 +29,7 @@ fn workspace() -> TempDir {
     write(
         root,
         "app/Cargo.toml",
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\nextra = []\n\n[dependencies]\ndep = { path = \"../dep\" }\n",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\nextra = []\n\n[dependencies]\ndep = { path = \"../dep\" }\n\n[build-dependencies]\ndep = { path = \"../dep\" }\n",
     );
     write(root, "app/build.rs", "fn main() {}\n");
     write(root, "app/src/lib.rs", "pub fn f() -> u32 { dep::n() }\n");
@@ -146,7 +146,9 @@ fn superseded_versions_go_and_kept_units_stay_fresh() {
     bump_dep(root);
     build_all(root);
     let profile = root.join("target/debug");
-    assert!(unit_dirs(&profile).values().any(|dirs| dirs.len() > 1));
+    let versions = unit_dirs(&profile);
+    assert_eq!(versions["app/run-build-script-build-script-build"].len(), 2);
+    assert_eq!(versions["app/test-integration-test-it"].len(), 2);
 
     let before = snapshot(&profile);
     let report = sweep(&["--report", "--min-age", "0", &target(root)]);
@@ -211,6 +213,7 @@ fn held_lock_skips_the_profile() {
     drop(lock);
 
     assert_eq!(report["targets"][0]["profiles"][0]["lock"], "held");
+    assert_eq!(report["targets"][0]["skipped_locked"], true);
     assert_eq!(report["total_deleted"]["versions"], 0);
     assert_eq!(unit_dirs(&profile), before);
 }

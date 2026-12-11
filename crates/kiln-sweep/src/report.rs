@@ -115,6 +115,7 @@ pub(crate) struct TargetReport {
     pub(crate) path: PathBuf,
     pub(crate) profiles: Vec<ProfileReport>,
     pub(crate) legacy_profiles: Vec<PathBuf>,
+    pub(crate) skipped_locked: bool,
     pub(crate) error: Option<String>,
 }
 
@@ -151,6 +152,7 @@ impl TargetReport {
             "reclaimable": self.reclaim().to_json(),
             "deleted": self.deleted().to_json(),
             "legacy_profiles": self.legacy_profiles,
+            "skipped_locked": self.skipped_locked,
             "profiles": self.profiles.iter().map(ProfileReport::to_json).collect::<Vec<_>>(),
             "error": self.error,
         })
@@ -222,6 +224,9 @@ fn render_target(out: &mut String, t: &TargetReport) {
         reclaim.versions,
         both(reclaim.size)
     );
+    if t.skipped_locked {
+        let _ = writeln!(out, "  skipped: a profile lock is held");
+    }
     if let Some(e) = &t.error {
         let _ = writeln!(out, "  error: {e}");
     }

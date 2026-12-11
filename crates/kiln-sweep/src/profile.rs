@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -34,23 +34,58 @@ pub(crate) fn sweep_target(target: &Path, options: Options) -> TargetReport {
         path: target.to_path_buf(),
         profiles: Vec::new(),
         legacy_profiles: Vec::new(),
+        skipped_locked: false,
         error: None,
     };
-    let mut profiles = Vec::new();
-    if let Err(e) = discover(target, 0, &mut profiles) {
+    let mut found = Vec::new();
+    if let Err(e) = discover(target, 0, &mut found) {
         report.error = Some(e.to_string());
         return report;
     }
-    profiles.sort();
-    let now = SystemTime::now();
-    for profile in profiles {
+    found.sort();
+    let mut probed = Vec::new();
+    for profile in found {
         if profile.join(".fingerprint").exists() {
             report.legacy_profiles.push(profile);
         } else {
-            report.profiles.push(sweep_profile(&profile, options, now));
+            probed.push(Probed::new(profile));
         }
     }
+    let mut options = options;
+    if options.delete && probed.iter().any(|p| p.lock == LockState::Held) {
+        report.skipped_locked = true;
+        options.delete = false;
+    }
+    let now = SystemTime::now();
+    for probe in probed {
+        report.profiles.push(sweep_profile(probe, options, now));
+    }
     report
+}
+
+/// Report mode drops the locks at once so a running Cargo never waits for kiln.
+struct Probed {
+    path: PathBuf,
+    lock: LockState,
+    guard: Vec<File>,
+    error: Option<String>,
+}
+
+impl Probed {
+    fn new(path: PathBuf) -> Self {
+        let (lock, guard, error) = match lock_profile(&path) {
+            Ok(ProfileLock::Acquired(files)) => (LockState::Free, files, None),
+            Ok(ProfileLock::Held) => (LockState::Held, Vec::new(), None),
+            Ok(ProfileLock::NoLockFile) => (LockState::NoLockFile, Vec::new(), None),
+            Err(e) => (LockState::NoLockFile, Vec::new(), Some(e.to_string())),
+        };
+        Probed {
+            path,
+            lock,
+            guard,
+            error,
+        }
+    }
 }
 
 fn discover(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -79,9 +114,16 @@ fn ignore_unreadable(e: io::Error) -> io::Result<()> {
     }
 }
 
-fn sweep_profile(path: &Path, options: Options, now: SystemTime) -> ProfileReport {
-    let mut report = ProfileReport::new(path.to_path_buf());
-    if let Err(e) = fill(&mut report, path, options, now) {
+fn sweep_profile(probe: Probed, options: Options, now: SystemTime) -> ProfileReport {
+    let mut report = ProfileReport::new(probe.path.clone());
+    report.lock = probe.lock;
+    report.error = probe.error;
+    let guard = if options.delete && probe.lock == LockState::Free {
+        Some(probe.guard)
+    } else {
+        None
+    };
+    if let Err(e) = fill(&mut report, &probe.path, options, now, guard) {
         report.error = Some(e.to_string());
     }
     report
@@ -92,18 +134,8 @@ fn fill(
     path: &Path,
     options: Options,
     now: SystemTime,
+    guard: Option<Vec<File>>,
 ) -> io::Result<()> {
-    let guard = match lock_profile(path)? {
-        ProfileLock::Acquired(files) => Some(files),
-        ProfileLock::Held => {
-            report.lock = LockState::Held;
-            None
-        }
-        ProfileLock::NoLockFile => {
-            report.lock = LockState::NoLockFile;
-            None
-        }
-    };
     let versions = scan(path)?;
     let plan = plan(&versions, options.min_age, now);
     report.units = plan.units;
