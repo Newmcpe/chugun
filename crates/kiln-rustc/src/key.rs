@@ -2,6 +2,7 @@
 //! environment variable. The module `gather` fills the snapshot.
 
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 use crate::args::Opt;
@@ -21,6 +22,7 @@ pub fn kind() -> ActionKind {
 }
 
 /// How the wrapper proves which proc macros ran.
+#[derive(Debug)]
 pub enum ClosureProof {
     /// Stable: any proc-macro dylib in reach means pass-through, and K1 holds the search
     /// directory contents.
@@ -30,6 +32,7 @@ pub enum ClosureProof {
     DepInfo(Digest),
 }
 
+#[derive(Debug)]
 pub enum TargetSpec {
     Unspecified,
     Builtin(String),
@@ -38,6 +41,7 @@ pub enum TargetSpec {
     Json(Digest),
 }
 
+#[derive(Debug)]
 pub struct ExternInput {
     pub prefix: String,
     pub name: String,
@@ -47,27 +51,32 @@ pub struct ExternInput {
 }
 
 /// What only an executable adds to the key.
+#[derive(Debug)]
 pub struct LinkKey {
     pub identity: Digest,
     /// The output directory with root tokens. The debug map holds the path of each object.
     pub out_dir: String,
 }
 
+#[derive(Debug)]
 pub struct SearchFile {
     pub name: OsString,
     pub digest: Digest,
 }
 
+#[derive(Debug)]
 pub struct LinkDirInput {
     pub kind: String,
     pub path: String,
 }
 
+#[derive(Debug)]
 pub struct EnvInput {
     pub name: EnvName,
     pub digest: EnvDigest,
 }
 
+#[derive(Debug)]
 pub struct KeyInput {
     pub toolchain: Digest,
     pub channel: Channel,
@@ -110,57 +119,65 @@ pub fn check_policy(input: &KeyInput) -> Result<(), RustcPolicy> {
 #[must_use]
 pub fn derive(input: &KeyInput) -> K1 {
     let mut h = KeyHasher::for_action(&kind());
-    h.str("phase", "k1");
-    h.digest("toolchain", &input.toolchain);
-    h.digest("roots", &input.roots);
-    h.os("sysroot", input.sysroot.as_os_str());
-    h.str("path-mode", &input.path_mode.key_marker());
-    match &input.proof {
-        ClosureProof::Argv => h.str("closure-proof", "argv"),
-        ClosureProof::DepInfo(allowlist) => {
-            h.str("closure-proof", "dep-info");
-            h.digest("allowlist", allowlist);
-        }
-    }
-    match &input.target_spec {
-        TargetSpec::Unspecified => h.str("target", ""),
-        TargetSpec::Builtin(t) | TargetSpec::Ambiguous(t) => h.str("target-builtin", t),
-        TargetSpec::Json(d) => h.digest("target-json", d),
-    }
-    if let Some(link) = &input.link {
-        h.str("unit-kind", "executable");
-        h.digest("link-identity", &link.identity);
-        h.str("link-out-dir", &link.out_dir);
-        h.str("link-flags", "oso-prefix/target-root/v1");
-    }
-    hash_opts(&mut h, &input.opts);
-    h.os("input", &input.input_path);
-    for e in &input.externs {
-        h.str("extern", &format!("{}{}", e.prefix, e.name));
-        if let Some(d) = &e.digest {
-            h.digest("extern-digest", d);
-        }
-        if let Some(path) = &e.path {
-            h.str("extern-path", path);
-        }
-    }
-    for dir in &input.link_dirs {
-        h.str("link-dir-kind", &dir.kind);
-        h.str("link-dir", &dir.path);
-    }
-    for f in &input.search_files {
-        h.os("search-file", &f.name);
-        h.digest("search-digest", &f.digest);
-    }
-    for e in &input.env {
-        h.str("env-name", &e.name.0);
-        h.str("env-digest", &e.digest.to_text());
-    }
-    h.digest("root-source", &input.root_source);
+    fields(input, &mut |tag, value| h.bytes(tag, value));
     K1(h.finish())
 }
 
-fn hash_opts(h: &mut KeyHasher, opts: &[Opt]) {
+/// The preimage of `K1` after the action kind: tagged fields in a fixed order.
+pub fn fields(input: &KeyInput, field: &mut dyn FnMut(&str, &[u8])) {
+    field("phase", b"k1");
+    field("toolchain", input.toolchain.as_bytes());
+    field("roots", input.roots.as_bytes());
+    field("sysroot", input.sysroot.as_os_str().as_bytes());
+    field("path-mode", input.path_mode.key_marker().as_bytes());
+    match &input.proof {
+        ClosureProof::Argv => field("closure-proof", b"argv"),
+        ClosureProof::DepInfo(allowlist) => {
+            field("closure-proof", b"dep-info");
+            field("allowlist", allowlist.as_bytes());
+        }
+    }
+    match &input.target_spec {
+        TargetSpec::Unspecified => field("target", b""),
+        TargetSpec::Builtin(t) | TargetSpec::Ambiguous(t) => field("target-builtin", t.as_bytes()),
+        TargetSpec::Json(d) => field("target-json", d.as_bytes()),
+    }
+    if let Some(link) = &input.link {
+        field("unit-kind", b"executable");
+        field("link-identity", link.identity.as_bytes());
+        field("link-out-dir", link.out_dir.as_bytes());
+        field("link-flags", b"oso-prefix/target-root/v1");
+    }
+    opt_fields(&input.opts, field);
+    field("input", input.input_path.as_bytes());
+    for e in &input.externs {
+        field("extern-prefix", e.prefix.as_bytes());
+        field("extern", e.name.as_bytes());
+        if let Some(d) = &e.digest {
+            field("extern-digest", d.as_bytes());
+        }
+        if let Some(path) = &e.path {
+            field("extern-path", path.as_bytes());
+        }
+    }
+    for dir in &input.link_dirs {
+        field("link-dir-kind", dir.kind.as_bytes());
+        field("link-dir", dir.path.as_bytes());
+    }
+    for f in &input.search_files {
+        field("search-file", f.name.as_bytes());
+        field("search-digest", f.digest.as_bytes());
+    }
+    for e in &input.env {
+        field("env-name", e.name.0.as_bytes());
+        field("env-digest", e.digest.to_text().as_bytes());
+    }
+    field("root-source", input.root_source.as_bytes());
+}
+
+/// `--out-dir`, `-L` and `--extern` are left out: other fields hold what they select.
+/// `--cfg` and `--check-cfg` are sorted, because their order has no effect.
+fn opt_fields(opts: &[Opt], field: &mut dyn FnMut(&str, &[u8])) {
     let mut cfgs = Vec::new();
     for Opt { flag, value } in opts {
         let value = value.as_deref().unwrap_or_default();
@@ -168,15 +185,15 @@ fn hash_opts(h: &mut KeyHasher, opts: &[Opt]) {
             "--out-dir" | "-L" | "--extern" => {}
             "--cfg" | "--check-cfg" => cfgs.push((flag.as_str(), value)),
             _ => {
-                h.str("flag", flag);
-                h.os("value", value);
+                field("flag", flag.as_bytes());
+                field("value", value.as_bytes());
             }
         }
     }
     cfgs.sort();
     for (flag, value) in cfgs {
-        h.str("cfg-flag", flag);
-        h.os("cfg", value);
+        field("cfg-flag", flag.as_bytes());
+        field("cfg", value.as_bytes());
     }
 }
 

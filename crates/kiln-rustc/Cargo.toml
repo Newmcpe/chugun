@@ -17,6 +17,7 @@ memchr = "2"
 sha2 = "0.10"
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 sha2 = "0.10"
 tempfile = "3"
 

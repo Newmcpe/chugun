@@ -10,6 +10,8 @@ mod link_report;
 mod macros;
 mod path_mode;
 mod policy;
+#[cfg(test)]
+mod proofs;
 mod publish;
 mod session;
 mod toolchain;

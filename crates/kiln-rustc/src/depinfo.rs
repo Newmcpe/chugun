@@ -144,7 +144,7 @@ pub fn expand_template(
     Some(out)
 }
 
-fn escape_env(value: &[u8]) -> Vec<u8> {
+pub(crate) fn escape_env(value: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(value.len());
     for &b in value {
         match b {
@@ -157,7 +157,7 @@ fn escape_env(value: &[u8]) -> Vec<u8> {
     out
 }
 
-fn unescape_env(value: &[u8]) -> Vec<u8> {
+pub(crate) fn unescape_env(value: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(value.len());
     let mut bytes = value.iter().copied();
     while let Some(b) = bytes.next() {

@@ -280,7 +280,7 @@ fn split_flag(text: &str) -> (&str, Option<&str>) {
             None => (text, None),
         };
     }
-    let head = &text[..2.min(text.len())];
+    let head = text.get(..2).unwrap_or(text);
     if text.len() > 2 && VALUE_SHORT.contains(&head) {
         return (
             head,

@@ -23,6 +23,11 @@ impl Digest {
     }
 
     #[must_use]
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    #[must_use]
     pub fn to_hex(self) -> String {
         use fmt::Write as _;
         self.0.iter().fold(String::with_capacity(64), |mut s, b| {
@@ -119,10 +124,7 @@ impl KeyHasher {
     }
 
     pub fn bytes(&mut self, tag: &str, value: &[u8]) {
-        self.0.update((tag.len() as u64).to_le_bytes());
-        self.0.update(tag.as_bytes());
-        self.0.update((value.len() as u64).to_le_bytes());
-        self.0.update(value);
+        frame(tag.as_bytes(), value, |chunk| self.0.update(chunk));
     }
 
     pub fn str(&mut self, tag: &str, value: &str) {
@@ -141,6 +143,15 @@ impl KeyHasher {
     pub fn finish(self) -> Digest {
         Digest(self.0.finalize().into())
     }
+}
+
+/// Writes one field as tag length, tag, value length, value. The lengths make a sequence
+/// of fields decode in one way only.
+pub fn frame(tag: &[u8], value: &[u8], mut out: impl FnMut(&[u8])) {
+    out(&(tag.len() as u64).to_le_bytes());
+    out(tag);
+    out(&(value.len() as u64).to_le_bytes());
+    out(value);
 }
 
 /// # Errors

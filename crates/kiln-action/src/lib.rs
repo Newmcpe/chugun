@@ -6,6 +6,8 @@ pub mod error;
 pub mod failopen;
 pub mod fallback;
 pub mod hit;
+#[cfg(any(test, kani))]
+mod proofs;
 pub mod roots;
 pub mod run;
 mod state;

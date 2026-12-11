@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use kiln_action::error::{Context, Error, Result};
 use kiln_action::snapshot::Nanos;
 
-const VERSION: u8 = 0x00;
-const INPUT: u8 = 0x10;
-const NOT_FOUND: u8 = 0x11;
-const OUTPUT: u8 = 0x40;
+pub(crate) const VERSION: u8 = 0x00;
+pub(crate) const INPUT: u8 = 0x10;
+pub(crate) const NOT_FOUND: u8 = 0x11;
+pub(crate) const OUTPUT: u8 = 0x40;
 
 /// A private file that the linker writes its report to. It goes away with the value.
 pub struct Scratch(PathBuf);
