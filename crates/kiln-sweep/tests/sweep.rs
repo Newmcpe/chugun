@@ -2,9 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::RwLock;
 
 use serde_json::Value;
 use tempfile::TempDir;
+
+// A child forked by one test thread inherits the lock descriptors that a sweep in
+// another thread holds, and keeps the flock until it execs. Sweeps therefore run
+// with no spawn in flight.
+static SPAWN_VS_SWEEP: RwLock<()> = RwLock::new(());
 
 fn write(root: &Path, rel: &str, text: &str) {
     let path = root.join(rel);
@@ -47,6 +53,7 @@ fn workspace() -> TempDir {
 }
 
 fn cargo(root: &Path, args: &[&str]) -> Vec<Value> {
+    let spawning = SPAWN_VS_SWEEP.read().unwrap();
     let out = Command::new("cargo")
         .args(args)
         .args(["--message-format=json"])
@@ -57,6 +64,7 @@ fn cargo(root: &Path, args: &[&str]) -> Vec<Value> {
         .env_remove("CARGO_TARGET_DIR")
         .output()
         .unwrap();
+    drop(spawning);
     assert!(
         out.status.success(),
         "{}",
@@ -92,6 +100,7 @@ fn sweep(args: &[&str]) -> Value {
         .chain(["--json".to_owned()])
         .collect();
     let mut out = Vec::new();
+    let _sweeping = SPAWN_VS_SWEEP.write().unwrap();
     let _ = kiln_sweep::run(&args, &mut out);
     serde_json::from_slice(&out).unwrap()
 }
