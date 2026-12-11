@@ -74,7 +74,8 @@ impl Toolchain {
         })
     }
 
-    /// Digest of the rustc driver and of the standard library files for the host and the target.
+    /// Digest of the rustc driver, the standard library files and the code generation backends
+    /// for the host and the target.
     ///
     /// # Errors
     /// Returns an error when a toolchain file cannot be read.
@@ -99,11 +100,13 @@ impl Toolchain {
             .map(|t| t.strip_suffix(".json").unwrap_or(t))
             .collect();
         for triple in triples {
-            let dir = lib.join("rustlib").join(triple).join("lib");
-            let Ok(listing) = fs::read_dir(&dir) else {
-                continue;
-            };
-            files.extend(listing.flatten().map(|e| e.path()).filter(|p| p.is_file()));
+            for sub in ["lib", "codegen-backends"] {
+                let dir = lib.join("rustlib").join(triple).join(sub);
+                let Ok(listing) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                files.extend(listing.flatten().map(|e| e.path()).filter(|p| p.is_file()));
+            }
         }
         for file in files {
             h.os(

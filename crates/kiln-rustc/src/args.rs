@@ -79,6 +79,10 @@ const VALUE_LONG: &[&str] = &[
     "--target",
     "--cap-lints",
     "--force-warn",
+    "--allow",
+    "--warn",
+    "--deny",
+    "--forbid",
     "--diagnostic-width",
     "--color",
     "--remap-path-prefix",
@@ -288,12 +292,21 @@ fn check_codegen(value: &str, unit: &mut Unit) -> Result<(), Unsupported> {
 }
 
 fn check_z(value: &str) -> Result<(), Unsupported> {
-    let name = value.split_once('=').map_or(value, |(n, _)| n);
-    if SAFE_Z.contains(&name) {
+    let (name, setting) = value.split_once('=').map_or((value, ""), |(n, v)| (n, v));
+    if SAFE_Z.contains(&name) || (name == "codegen-backend" && is_builtin_backend(setting)) {
         Ok(())
     } else {
         Err(Unsupported::ZFlag(name.to_owned()))
     }
+}
+
+/// A backend name resolves to a library in the sysroot, which the toolchain identity covers.
+/// A path would name a file that the key does not cover.
+fn is_builtin_backend(setting: &str) -> bool {
+    !setting.is_empty()
+        && setting
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 impl Unit {

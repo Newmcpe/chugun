@@ -656,3 +656,24 @@ fn audit_runs_rustc_on_a_hit_and_names_the_first_differing_byte() {
     let counters = fs::read_to_string(lab.store().join("stats/fallbacks")).unwrap();
     assert_eq!(counters, "audit-failure\naudit-failure\n");
 }
+
+#[test]
+fn lint_level_flags_and_named_backends_are_cached_and_backend_paths_are_not() {
+    let Some(nightly) = rustc(NIGHTLY) else {
+        return;
+    };
+    let lab = Lab::new(nightly);
+    lab.write("w/src/lib.rs", "pub fn f() -> u32 { 1 }\n");
+    let flags: &[&str] = &["--deny", "warnings", "-Z", "codegen-backend=llvm"];
+    assert_eq!(lab.unit("w").args(flags).run().event, "miss-published");
+    assert_eq!(lab.unit("w").args(flags).run().event, "hit");
+    let other = lab.unit("w").args(&["--deny", "unused"]).run();
+    assert_ne!(other.event, "hit", "lint levels are key inputs");
+
+    let path = lab
+        .unit("w")
+        .args(&["-Z", "codegen-backend=/tmp/backend.dylib"]);
+    let ran = path.run();
+    assert_eq!(ran.event, "passthrough");
+    assert!(ran.detail.contains("-Z codegen-backend"), "{}", ran.detail);
+}
