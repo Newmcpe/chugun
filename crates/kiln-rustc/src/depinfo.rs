@@ -1,18 +1,25 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::roots::Roots;
+use kiln_action::roots::Roots;
 
 const ENV_MARKER: &[u8] = b"\x1eENV\x1e";
 const ENV_PREFIX: &[u8] = b"# env-dep:";
 const CHECKSUM_PREFIX: &[u8] = b"# checksum:";
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Checksum {
-    pub algorithm: String,
-    pub hex: String,
-    pub path: PathBuf,
+pub enum ChecksumFault {
+    Algorithm(String),
+    Unreadable(PathBuf),
+    Mismatch(PathBuf),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Checksum {
+    algorithm: String,
+    hex: String,
+    path: PathBuf,
 }
 
 #[derive(Debug)]
@@ -29,9 +36,28 @@ impl DepInfo {
         &self.files
     }
 
-    #[must_use]
-    pub fn checksums(&self) -> &[Checksum] {
-        &self.checksums
+    /// Compares each `# checksum:` line with a digest that the caller computes.
+    ///
+    /// # Errors
+    /// Returns the first line whose algorithm is not sha256, whose file cannot be hashed,
+    /// or whose digest differs.
+    pub fn check_sha256(
+        &self,
+        hash_hex: impl Fn(&Path) -> Option<String>,
+    ) -> Result<(), ChecksumFault> {
+        for sum in &self.checksums {
+            if sum.algorithm != "sha256" {
+                return Err(ChecksumFault::Algorithm(sum.algorithm.clone()));
+            }
+            match hash_hex(&sum.path) {
+                None => return Err(ChecksumFault::Unreadable(sum.path.clone())),
+                Some(ours) if ours != sum.hex => {
+                    return Err(ChecksumFault::Mismatch(sum.path.clone()));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
     }
 
     pub fn env_names(&self) -> impl Iterator<Item = &str> {
@@ -213,7 +239,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::roots::RootName;
+    use kiln_action::roots::RootName;
 
     const TEXT: &[u8] = b"/o/x.d: src/lib.rs /my\\ dir/a.rs\n\nsrc/lib.rs:\n\
         # checksum:sha256=ab file_len:3 src/lib.rs\n\
@@ -226,7 +252,7 @@ mod tests {
             info.files(),
             [PathBuf::from("src/lib.rs"), PathBuf::from("/my dir/a.rs")]
         );
-        assert_eq!(info.checksums()[0].hex, "ab");
+        assert_eq!(info.checksums[0].hex, "ab");
         assert_eq!(info.env[0].1.as_deref(), Some(OsStr::new("line\none\\")));
         assert_eq!(info.env[1].1, None);
     }

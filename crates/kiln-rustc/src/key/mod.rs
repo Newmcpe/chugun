@@ -8,10 +8,10 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::args::Opt;
-use crate::digest::{ActionKind, Digest, EnvDigest, EnvName, K1, KeyHasher};
+use kiln_action::digest::{ActionKind, Digest, EnvDigest, EnvName, K1, KeyHasher};
 
 pub const KIND: &str = "rustc-compile/v1";
-use crate::fallback::Policy;
+use crate::policy::RustcPolicy;
 use crate::toolchain::Channel;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -83,12 +83,12 @@ pub struct Closure {
 ///
 /// # Errors
 /// Returns the policy that disables caching for this unit.
-pub fn check_policy(input: &KeyInput) -> Result<Closure, Policy> {
+pub fn check_policy(input: &KeyInput) -> Result<Closure, RustcPolicy> {
     if let Some(name) = &input.loader_override {
-        return Err(Policy::LoaderEnvironment(name.clone()));
+        return Err(RustcPolicy::LoaderEnvironment(name.clone()));
     }
     if let TargetSpec::Ambiguous(_) = input.target_spec {
-        return Err(Policy::TargetNameViaSearchPath);
+        return Err(RustcPolicy::TargetNameViaSearchPath);
     }
     let mut closure = Closure {
         macro_dylibs: BTreeSet::new(),
@@ -96,12 +96,12 @@ pub fn check_policy(input: &KeyInput) -> Result<Closure, Policy> {
     };
     for m in &input.macros {
         if input.channel == Channel::Stable {
-            return Err(Policy::ProcMacroOnStable(m.dylib.clone()));
+            return Err(RustcPolicy::ProcMacroOnStable(m.dylib.clone()));
         }
         match &m.attestation {
             Ok(reader) => closure.manifest_readers.extend(reader.clone()),
             Err(why) => {
-                return Err(Policy::ProcMacroNotAllowlisted {
+                return Err(RustcPolicy::ProcMacroNotAllowlisted {
                     dylib: m.dylib.clone(),
                     why: why.clone(),
                 });
@@ -110,7 +110,7 @@ pub fn check_policy(input: &KeyInput) -> Result<Closure, Policy> {
         closure.macro_dylibs.insert(m.dylib.clone());
     }
     if !closure.manifest_readers.is_empty() && input.manifest_dir == ManifestDir::Missing {
-        return Err(Policy::ManifestDirMissing);
+        return Err(RustcPolicy::ManifestDirMissing);
     }
     Ok(closure)
 }

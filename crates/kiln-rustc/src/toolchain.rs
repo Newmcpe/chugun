@@ -4,9 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::digest::{Digest, KeyHasher};
-use crate::error::{Context, Error, Result};
-use crate::snapshot::{DigestCache, Fingerprint};
+use kiln_action::digest::{Digest, KeyHasher};
+use kiln_action::error::{Context, Error, Result};
+use kiln_action::snapshot::{DigestCache, Fingerprint};
 
 #[derive(Clone, Debug)]
 pub struct Toolchain {

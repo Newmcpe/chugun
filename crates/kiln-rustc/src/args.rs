@@ -2,7 +2,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::PathBuf;
 
-use crate::fallback::Unsupported;
+use crate::policy::Unsupported;
 
 /// One option in normalized form: `--flag value`, `-Cvalue` and `-C value` all become the same pair.
 #[derive(Clone, Debug, PartialEq, Eq)]

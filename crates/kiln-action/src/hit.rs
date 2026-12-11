@@ -30,7 +30,7 @@ pub enum Probe {
 /// Looks for a record whose reads hold and delivers its outputs.
 ///
 /// # Errors
-/// Returns an error when delivery fails part way. The caller then runs plain rustc,
+/// Returns an error when delivery fails part way. The caller then runs the plain tool,
 /// which overwrites any partial output.
 pub fn try_hit(l: &Lookup<'_>, k1: &K1) -> Result<Probe> {
     let verifier = Verifier {
@@ -90,7 +90,7 @@ fn place(l: &Lookup<'_>, output: &Output) -> Result<()> {
     touch(&dest)
 }
 
-/// Cargo compares mtimes of outputs with its own stamps, so a delivered file gets the current time.
+/// Build tools compare mtimes of outputs with their own stamps, so a delivered file gets the current time.
 fn touch(dest: &Path) -> Result<()> {
     let file = File::options()
         .write(true)

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kiln", "crates/kiln-store", "crates/kiln-action"]
+members = ["crates/kiln", "crates/kiln-store", "crates/kiln-action", "crates/kiln-rustc"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,18 +1,12 @@
-mod error;
-mod fallback;
-mod hit;
-mod key;
-mod macros;
-mod publish;
-mod roots;
-mod run;
-mod rustc;
-mod session;
+//! Compiler-agnostic parts of kiln: the two-phase action key, action records, stat gates,
+//! hit delivery and fallback reasons. Nothing here knows about rustc or Cargo.
+
+pub mod error;
+pub mod failopen;
+pub mod fallback;
+pub mod hit;
+pub mod roots;
+pub mod run;
 mod state;
-mod wrapper;
 
-use macros::{allowlist, manifest};
-use rustc::{args, depinfo, toolchain};
-use state::{digest, log, record, services, snapshot};
-
-pub use wrapper::{is_wrapper_invocation, main as wrapper_main};
+pub use state::{digest, log, record, services, snapshot};

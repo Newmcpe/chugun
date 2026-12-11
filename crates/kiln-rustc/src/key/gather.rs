@@ -11,12 +11,12 @@ use super::{
 };
 use crate::allowlist::Allowlist;
 use crate::args::Unit;
-use crate::digest::{Digest, EnvHasher, EnvName, hash_file};
-use crate::error::{Context, Error, Result};
-use crate::roots::{RootName, Roots, absolute};
 use crate::session;
-use crate::snapshot::DigestCache;
 use crate::toolchain::Toolchain;
+use kiln_action::digest::{Digest, EnvHasher, EnvName, hash_file};
+use kiln_action::error::{Context, Error, Result};
+use kiln_action::roots::{RootName, Roots, absolute};
+use kiln_action::snapshot::DigestCache;
 
 const KEY_ENV: &[&str] = &[
     "MACOSX_DEPLOYMENT_TARGET",

@@ -9,13 +9,13 @@ pub struct Run {
     pub stderr: Option<Vec<u8>>,
 }
 
-/// Runs rustc and copies its output to ours while it runs, so Cargo sees pipelined
-/// artifact notifications at the same time as with plain rustc.
+/// Runs a tool and copies its output to ours while it runs, so the caller sees progress
+/// messages at the same time as with the plain tool.
 ///
 /// # Errors
-/// Returns an error when rustc cannot be started.
-pub fn tee(rustc: &OsString, args: &[OsString]) -> io::Result<Run> {
-    let mut child = Command::new(rustc)
+/// Returns an error when the tool cannot be started.
+pub fn tee(program: &OsString, args: &[OsString]) -> io::Result<Run> {
+    let mut child = Command::new(program)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -5,17 +5,19 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::args::Emit;
-use crate::depinfo::DepInfo;
-use crate::digest::{ActionKind, EnvName, K1, hash_file};
-use crate::error::{Context, Error, Result};
+use crate::depinfo::{ChecksumFault, DepInfo};
 use crate::key::{self, Closure};
 use crate::manifest;
-use crate::record::{BlobKey, Exposure, FORMAT_VERSION, Form, Output, Read, Record, Role, SpecId};
-use crate::roots::{RootName, absolute};
-use crate::run::Run;
 use crate::session::{self, Session};
-use crate::snapshot::{Nanos, Snapshot};
 use crate::toolchain::Channel;
+use kiln_action::digest::{ActionKind, Digest, EnvName, K1, hash_file};
+use kiln_action::error::{Context, Error, Result};
+use kiln_action::record::{
+    BlobKey, Exposure, FORMAT_VERSION, Form, Output, Read, Record, Role, SpecId,
+};
+use kiln_action::roots::{RootName, absolute};
+use kiln_action::run::Run;
+use kiln_action::snapshot::{Nanos, Snapshot};
 
 pub struct Miss<'a> {
     pub closure: &'a Closure,
@@ -135,7 +137,7 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
         .template(s.roots)
         .ok_or(Unpublished::TokenSeparator)?;
     outputs.push(Output {
-        role: Role::DepInfo,
+        role: Role::new("dep-info"),
         exposure: Exposure::Auxiliary,
         form: Form::Template,
         name: dep_info_name(s),
@@ -185,16 +187,12 @@ fn dep_info_name(s: &Session<'_>) -> String {
 
 /// Gates P1 to P3 and N7, then one file fact per dep-info path.
 fn file_reads(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<Vec<Read>> {
-    for sum in info.checksums() {
-        if sum.algorithm != "sha256" {
-            return Err(Unpublished::ChecksumAlgorithm(sum.algorithm.clone()).into());
-        }
-        let path = absolute(s.cwd, &sum.path);
-        let ours = hash_file(&path).map_err(|_| Unpublished::FileUnreadable(path.clone()))?;
-        if ours.to_hex() != sum.hex {
-            return Err(Unpublished::ChecksumMismatch(path).into());
-        }
-    }
+    info.check_sha256(|p| hash_file(&absolute(s.cwd, p)).ok().map(Digest::to_hex))
+        .map_err(|fault| match fault {
+            ChecksumFault::Algorithm(a) => Unpublished::ChecksumAlgorithm(a),
+            ChecksumFault::Unreadable(p) => Unpublished::FileUnreadable(p),
+            ChecksumFault::Mismatch(p) => Unpublished::ChecksumMismatch(p),
+        })?;
     check_closure(s, m, info)?;
     let mut reads = Vec::new();
     for file in info.files() {
@@ -312,8 +310,8 @@ fn store_outputs(s: &Session<'_>) -> Gate<Stored> {
         let key = s.services.store.publish(&path)?;
         let size = fs::metadata(&path).context(path.display())?.len();
         let (role, exposure) = match emit {
-            Emit::Link => (Role::Rlib, rlib_exposure(s)),
-            _ => (Role::Rmeta, Exposure::Interface),
+            Emit::Link => (Role::new("rlib"), rlib_exposure(s)),
+            _ => (Role::new("rmeta"), Exposure::Interface),
         };
         outputs.push(Output {
             role,

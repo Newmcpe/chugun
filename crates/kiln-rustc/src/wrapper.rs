@@ -1,62 +1,30 @@
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
+
+use kiln_action::error::{AtStage, Context, Error, Result, Stage};
+use kiln_action::failopen::{Outcome, Status, drive};
+use kiln_action::fallback::Fallback;
+use kiln_action::hit::{self, Lookup, Probe};
+use kiln_action::log::Event;
+use kiln_action::record::SpecId;
+use kiln_action::roots::{RootName, Roots, absolute};
+use kiln_action::run;
+use kiln_action::services::Services;
+use kiln_action::snapshot::{Nanos, Snapshot};
 
 use crate::allowlist::Allowlist;
 use crate::args;
 use crate::depinfo::expand_template;
-use crate::error::{AtStage, Context, Error, Result, Stage};
-use crate::fallback::{Fallback, Policy};
-use crate::hit::{self, Lookup, Probe};
 use crate::key::gather::{self, Gather};
 use crate::key::{self, Closure, DepInfoFlag};
-use crate::log::{Event, Log};
 use crate::manifest;
+use crate::policy::RustcPolicy;
 use crate::publish::{self, Miss, Published};
-use crate::record::SpecId;
-use crate::roots::{RootName, Roots, absolute};
-use crate::run;
-use crate::services::{Services, store_root};
 use crate::session::{self, Session};
-use crate::snapshot::{Nanos, Snapshot};
 use crate::toolchain::{Channel, Toolchain};
-
-/// Exit status of the rustc process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Status(u8);
-
-impl Status {
-    fn from_code(code: i32) -> Self {
-        Self(u8::try_from(code & 0xff).unwrap_or(1))
-    }
-}
-
-enum Outcome {
-    Done(Status),
-    /// rustc ran and exited, then a kiln step failed.
-    DoneWithError(Status, Error),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    FailOpen,
-    Strict,
-}
-
-impl Mode {
-    fn from_env() -> Self {
-        if std::env::var_os("KILN_STRICT").is_some_and(|v| v == "1") {
-            Self::Strict
-        } else {
-            Self::FailOpen
-        }
-    }
-}
-
-const STRICT_FAILURE: u8 = 70;
 
 /// True when Cargo invoked us as `RUSTC_WRAPPER`: the first argument is a rustc path,
 /// or a workspace wrapper followed by a rustc path.
@@ -71,43 +39,10 @@ pub fn is_wrapper_invocation(args: &[OsString]) -> bool {
 }
 
 /// Entry point as `RUSTC_WRAPPER`. `args[0]` is the rustc path.
-/// A fallback to plain rustc always has a typed reason, which is logged and counted.
-/// With `KILN_STRICT=1` an internal error fails the call instead.
 pub fn main(args: &[OsString]) -> ExitCode {
-    let mode = Mode::from_env();
     let rustc = &args[0];
     let rest = &args[1..];
-    let label = crate_label(rest);
-    let log = Log::new(store_root().ok().as_deref());
-    let attempt = panic::catch_unwind(AssertUnwindSafe(|| attempt(rustc, rest)));
-    let fallback = match attempt {
-        Ok(Ok(Outcome::Done(status))) => return ExitCode::from(status.0),
-        Ok(Ok(Outcome::DoneWithError(status, e))) => {
-            log.event(Event::MissError, &label, &e);
-            if mode == Mode::Strict {
-                return strict_failure(&Fallback::Internal(e));
-            }
-            return ExitCode::from(status.0);
-        }
-        Ok(Err(f)) => f,
-        Err(_) => Fallback::Internal(Error::new("panic")),
-    };
-    log.fallback(&label, &fallback);
-    if mode == Mode::Strict && fallback.is_internal() {
-        return strict_failure(&fallback);
-    }
-    exec_plain(rustc, rest)
-}
-
-fn strict_failure(why: &Fallback) -> ExitCode {
-    eprintln!("kiln: internal error with KILN_STRICT=1: {why}");
-    ExitCode::from(STRICT_FAILURE)
-}
-
-fn exec_plain(rustc: &OsString, rest: &[OsString]) -> ExitCode {
-    let err = Command::new(rustc).args(rest).exec();
-    eprintln!("kiln: cannot run {}: {err}", Path::new(rustc).display());
-    ExitCode::from(1)
+    drive(&crate_label(rest), rustc, rest, || attempt(rustc, rest))
 }
 
 fn crate_label(rest: &[OsString]) -> String {
@@ -126,9 +61,9 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
         .and_then(OsStr::to_str)
         .unwrap_or("");
     if !name.starts_with("rustc") {
-        return Err(Fallback::CacheDisabled(Policy::NestedWrapper));
+        return Err(RustcPolicy::NestedWrapper.into());
     }
-    let unit = args::classify(rest).map_err(|u| Fallback::CacheDisabled(Policy::Unsupported(u)))?;
+    let unit = args::classify(rest)?;
     let services = Services::open().map_err(internal(Stage::Setup))?;
     let toolchain =
         Toolchain::probe(rustc, &services.probe_dir()).map_err(internal(Stage::Setup))?;
@@ -151,7 +86,7 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
         depinfo_flag,
     })
     .map_err(internal(Stage::Key))?;
-    let closure = key::check_policy(&gathered.input).map_err(Fallback::CacheDisabled)?;
+    let closure = key::check_policy(&gathered.input)?;
     let k1 = key::derive(&gathered.input);
     let session = Session {
         services: &services,
@@ -178,7 +113,7 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
 }
 
 struct Prepared {
-    k1: crate::digest::K1,
+    k1: kiln_action::digest::K1,
     closure: Closure,
     known_files: Vec<PathBuf>,
     depinfo_flag: DepInfoFlag,
@@ -193,7 +128,7 @@ fn depinfo_flag(toolchain: &Toolchain) -> DepInfoFlag {
     }
 }
 
-fn lookup(s: &Session<'_>, k1: &crate::digest::K1) -> Result<Probe> {
+fn lookup(s: &Session<'_>, k1: &kiln_action::digest::K1) -> Result<Probe> {
     let expected: BTreeSet<String> = s.unit.output_names().into_iter().map(|(_, n)| n).collect();
     let derived = |spec: &SpecId| {
         let dir = std::env::var_os("CARGO_MANIFEST_DIR")?;

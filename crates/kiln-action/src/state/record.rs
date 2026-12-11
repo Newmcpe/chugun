@@ -69,12 +69,16 @@ pub enum Read {
     },
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Role {
-    Rlib,
-    Rmeta,
-    DepInfo,
+/// Name of an output role. The tool defines the names.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct Role(String);
+
+impl Role {
+    #[must_use]
+    pub fn new(name: &str) -> Self {
+        Self(name.to_owned())
+    }
 }
 
 /// What dependents read from an output. A dependent keys on the digest of its

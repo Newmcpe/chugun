@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::depinfo::DepInfo;
-use crate::error::{Context, Result};
-use crate::roots::absolute;
+use kiln_action::error::{Context, Result};
+use kiln_action::roots::absolute;
 
 const GLOBAL: &str = include_str!("../../allowlist/registry.toml");
 

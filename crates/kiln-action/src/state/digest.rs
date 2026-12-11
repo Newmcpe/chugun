@@ -191,6 +191,8 @@ impl EnvHasher {
         Ok(Self(key))
     }
 
+    /// # Panics
+    /// Never in practice: HMAC accepts a key of any length.
     #[must_use]
     pub fn digest(&self, name: &EnvName, value: Option<&OsStr>) -> EnvDigest {
         let Some(value) = value else {

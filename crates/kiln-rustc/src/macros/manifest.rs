@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::digest::{Digest, KeyHasher, hash_file};
+use kiln_action::digest::{Digest, KeyHasher, hash_file};
 
 pub const FULL: &str = "full";
 const BEVY_SPEC: &str = "bevy_macro_utils@0.20.1/1";

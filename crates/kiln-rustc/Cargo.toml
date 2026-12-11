@@ -1,0 +1,17 @@
+[package]
+name = "kiln-rustc"
+description = "rustc and Cargo adapter for kiln"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kiln-action = { path = "../kiln-action" }
+kiln-store = { path = "../kiln-store" }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+memchr = "2"
+
+[lints]
+workspace = true
