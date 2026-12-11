@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# The on-demand verification tier. docs/VERIFICATION.md lists what it adds to the gate.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+export RUSTC_WRAPPER=
+export CARGO_BUILD_RUSTC_WRAPPER=
+export CARGO_INCREMENTAL=0
+export PROPTEST_CASES=${PROPTEST_CASES:-4096}
+
+verification/tla/check.sh full
+export KILN_TRACE_DIR=$PWD/target/kiln-traces-full
+rm -rf "$KILN_TRACE_DIR"
+cargo test --locked -p kiln --test coordinator
+verification/tla/trace.sh "$KILN_TRACE_DIR"/*.log verification/tla/traces/negative/*.log
+cargo test --workspace --locked --lib proofs
+cargo kani -p kiln-action

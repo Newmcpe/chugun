@@ -66,7 +66,8 @@ verdict() {
     echo "  SplitWake = $split"
     echo "INVARIANT NotAccepted"
   } > "$dir/trace.cfg"
-  (cd "$dir" && tlc -metadir "$dir/meta" -workers "${TLC_WORKERS:-2}" -nowarning \
+  mkdir -p "$dir/tmp"
+  (cd "$dir" && TLA_JAVA_OPTS="-XX:+UseParallelGC -Djava.io.tmpdir=$dir/tmp" tlc -metadir "$dir/meta" -workers "${TLC_WORKERS:-2}" -nowarning \
     -config trace.cfg TraceSpec.tla > "$dir/tlc.out" 2>&1) || true
   if grep -qxF "Error: Invariant NotAccepted is violated." "$dir/tlc.out"; then
     echo accepted

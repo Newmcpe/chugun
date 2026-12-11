@@ -1,0 +1,21 @@
+# <critical path prefix> <artifact path prefix>...
+# A staged change under a critical path needs a staged change under one of its artifacts.
+crates/kiln-action/src/coord/ verification/tla/
+crates/kiln-rustc/src/wrapper.rs verification/tla/
+crates/kiln-action/src/run.rs verification/tla/
+crates/kiln-action/src/state/record.rs verification/tla/ crates/kiln-action/src/proofs.rs
+crates/kiln-action/src/state/digest.rs crates/kiln-action/src/proofs.rs crates/kiln-rustc/src/proofs/key.rs
+crates/kiln-rustc/src/key.rs crates/kiln-rustc/src/proofs/key.rs
+crates/kiln-action/src/state/snapshot.rs crates/kiln-action/src/proofs.rs
+crates/kiln-action/src/roots.rs crates/kiln-action/src/proofs.rs
+crates/kiln-action/src/state/retention.rs crates/kiln-action/src/proofs.rs
+crates/kiln-action/src/hit.rs crates/kiln-action/src/proofs.rs crates/kiln-store/tests/store.rs verification/structure.sh
+crates/kiln-store/src/store.rs crates/kiln-store/tests/store.rs verification/structure.sh
+crates/kiln-rustc/src/args.rs crates/kiln-rustc/src/proofs/parsers.rs
+crates/kiln-rustc/src/depinfo.rs crates/kiln-rustc/src/proofs/parsers.rs
+crates/kiln-rustc/src/link_report.rs crates/kiln-rustc/src/proofs/parsers.rs
+crates/kiln-sweep/src/plan.rs crates/kiln-sweep/src/proofs.rs crates/kiln-sweep/proptest-regressions/
+crates/kiln-sweep/src/scan.rs crates/kiln-sweep/src/proofs.rs
+crates/kiln-sweep/src/lock.rs crates/kiln-sweep/tests/sweep.rs
+crates/kiln-sweep/src/delete.rs crates/kiln-sweep/tests/sweep.rs
+crates/kiln-sweep/src/profile.rs crates/kiln-sweep/tests/sweep.rs

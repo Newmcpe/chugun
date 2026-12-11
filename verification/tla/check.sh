@@ -34,8 +34,11 @@ names=()
 row() {
   local name=$1 cfg=$2 expect=$3
   (
-    rm -rf "$out/meta-$name"
-    tlc -metadir "$out/meta-$name" -workers "${TLC_WORKERS:-2}" -nowarning \
+    rm -rf "$out/meta-$name" "$out/tmp-$name"
+    mkdir -p "$out/tmp-$name"
+    # TLC unpacks its standard modules into java.io.tmpdir. Parallel runs that share
+    # one directory can read a half-written module and fail to parse.
+    TLA_JAVA_OPTS="-XX:+UseParallelGC -Djava.io.tmpdir=$out/tmp-$name" tlc -metadir "$out/meta-$name" -workers "${TLC_WORKERS:-2}" -nowarning \
       -config "$cfg" "$here/Coordinator.tla" > "$out/$name.out" 2>&1 || true
     if grep -qxF "$expect" "$out/$name.out"; then
       echo "ok   $name: $expect"

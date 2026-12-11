@@ -1,0 +1,80 @@
+# Verification
+
+This document lists the critical properties of kiln and the evidence for each one. A change to a critical component updates its evidence in the same commit. `verification/guard.sh` enforces this rule in the gate.
+
+## Methods
+
+| Method | Meaning |
+|---|---|
+| Model-checked | TLC explores every state of a TLA+ model within the bounds of a config. The result holds for the model, not for the code. |
+| Trace-validated | TLC finds a behavior of the model that writes the log of a real test run. This links the model to the code for that run. |
+| Bounded proof | Kani proves the property for every input within a stated bound. |
+| Property-tested | proptest checks the property on random inputs. It finds counterexamples. It proves nothing. |
+| Structural check | A script checks that a file does not contain a construct. |
+| Example test | A test checks one scenario. |
+
+The fault model is a SIGKILL of any process at any step. A power loss is not part of the model. `fsync` calls are not checked.
+
+## Gate tiers
+
+- **Fast**: `scripts/check.sh`, before every commit.
+- **On demand**: `scripts/verify-full.sh`. Run it before a release and after a change to `Coordinator.tla`.
+
+## Properties
+
+| # | Property | Component | Method | Artifact | Tier |
+|---|---|---|---|---|---|
+| 1 | The framing of a key field is a prefix code, so a field sequence has one byte encoding. | `digest::frame` | Bounded proof: tags and values up to 4 bytes of any value | `kiln-action/src/proofs.rs` `framing_is_a_prefix_code` | Fast |
+| 2 | The K1 field sequence decodes back to the normalized input, so two different inputs never give one preimage. | `key::fields` | Property-tested, 64 cases (4096 on demand) | `kiln-rustc/src/proofs/key.rs` | Fast |
+| 3 | The JSON of a read set, which K2 hashes, reads back to the same read set, so two different read sets never give one K2 preimage. | `Record::k2` | Property-tested | `kiln-action/src/proofs.rs` `k2_reads_json_round_trips` | Fast |
+| 4 | The key core is pure: it reads no file, no environment variable and no clock. | `kiln-rustc/src/key.rs` | Structural check | `verification/structure.sh` | Fast |
+| 5 | A read answers `Have(digest)` for a file, `Absent` for a missing path, and `Refused` for anything else. `Refused` is never `Absent`. | `snapshot::reread`, `DigestCache::answer` | Property-tested over files, links, directories, dangling links, unreadable files and a file as parent | `kiln-action/src/proofs.rs` `answers_follow_the_file_system` | Fast |
+| 6 | A read set holds exactly when every recorded answer is unchanged. | `record::Verifier` | Property-tested over two random worlds | `kiln-action/src/proofs.rs` `a_read_set_holds_only_when_every_answer_is_unchanged` | Fast |
+| 7 | A path under a root resolves back from its token form. | `Roots::tokenize_path`, `Roots::resolve` | Property-tested on UTF-8 paths | `kiln-action/src/proofs.rs` | Fast |
+| 8 | A record under its final name is complete, and its blobs are in the store first. | `ActionCache::publish`, `Store::commit` | Model-checked (`NoPartialRecord`, `RecordHasBlobs`), mutants `m-write-in-place`, `m-record-first`. Example test for blobs. | `verification/tla/Coordinator.tla`; `kiln-store/tests/store.rs` `crash_at_any_publish_step_exposes_no_partial_object` | Fast |
+| 9 | Delivery never writes torn bytes and never hard-links a store object. | `hit::place`, `Store::materialize` | Structural check (clone or temp file plus rename, no `hard_link`). Example test for in-place rewrites. | `verification/structure.sh`; `kiln-store/tests/store.rs` `rewriting_a_delivered_file_in_place_leaves_the_store_object_unchanged` | Fast |
+| 10 | Single flight: at most one live wrapper compiles a key. A rerun needs a lost or failed compile. | `coord::resolve`, flight lock, step 3a | Model-checked (`OneOwner`, `NoDoubleExec`), mutants `m-no-flight-lock`, `m-no-recheck`. Trace-validated. | `Coordinator.tla`; `kiln/tests/coordinator.rs` | Fast |
+| 11 | A failure is never replayed to another process (`FailOnlyOwn`). | `wrapper.rs` | Model-checked, mutant `m-failure-record`. Trace-validated. | `Coordinator.tla`; `failure_of_the_owner_is_not_replayed_to_the_waiter` | Fast |
+| 12 | Orphan exclusion: two rustc processes never write one key at the same time. | `Owner::await_orphans`, live lock as rustc stdin | Model-checked (`OrphanExclusion`), mutants `m-no-orphan-wait`, `m-no-live-stdin`. Trace-validated. | `Coordinator.tla`; `compile_waits_for_the_orphan_of_a_killed_owner` | Fast |
+| 13 | Compiles of live wrappers never exceed N slots. | `coord::admit`, `Slots` | Model-checked (`SlotCap`), mutant `m-no-slot-lock`. Trace-validated. | `Coordinator.tla`; `slots_cap_concurrent_compiles` | Fast |
+| 14 | Every call ends: the memory wait ends when no other compile holds a slot. | `coord::admit` | Model-checked (`EventualTerminal`) with a one-step wake, mutant `m-no-mem-escape` | `cfg/live-fast.cfg`, `cfg/live.cfg` | Fast, larger on demand |
+| 15 | Sweep never removes the newest version of a group, a version that the newest versions need through dependencies, an unclassified version, or a version younger than the minimum age. | `plan::plan` | Property-tested against the inputs | `kiln-sweep/src/proofs.rs` | Fast |
+| 16 | Sweep never touches a profile or a unit whose Cargo lock is held. | `lock.rs`, `profile::delete_all` | Example tests | `kiln-sweep/tests/sweep.rs` `held_lock_skips_the_profile`, `a_busy_unit_lock_keeps_the_unit` | Fast |
+| 17 | `superseded()` returns exactly the grouped records that are not the newest of their group and that no live root references. | `retention::superseded` | Property-tested against the inputs | `kiln-action/src/proofs.rs` | Fast |
+| 18 | The parsers never panic. | `args::classify`, `args::proc_macro_call`, `DepInfo::parse`, `LinkReport::parse`, `decode_fingerprint` | Property-tested on random input | `kiln-rustc/src/proofs/parsers.rs`, `kiln-sweep/src/proofs.rs` | Fast |
+| 19 | The parsers read back what the producer writes. | dep-info (rustc escaping), env values, ld64 `dependency_info`, fingerprint hex | Property-tested against the format of the producer | same files | Fast |
+
+## Known windows
+
+TLC finds two properties that the code does not have. `verification/tla/check.sh` expects both violations. See `docs/COORDINATOR.md`, "Known windows".
+
+- `RustcCap`: an orphan rustc holds no slot, so all rustc processes together can exceed N.
+- `EventualTerminal` with the two-step shared wake: two waiters can make the claims of each other fail for ever under an adversarial scheduler.
+
+## Limits
+
+- The models abstract the file system. A record is one variable per key. Record contents and delivery are not in the model.
+- Property 2 assumes one parser rule: a flag always takes a value, or never does. The test states the equivalences that K1 has on purpose: sorted `--cfg`, and no `--out-dir`, `-L` or `--extern` flag.
+- Property 7 holds for UTF-8 paths. A token path is text, so another byte sequence resolves to a different path. APFS stores UTF-8 names only.
+- Property 19 for dep-info holds for paths without a backslash or a line break. Rustc does not escape a backslash. Such a path parses to another path, which publish fails to hash unless it exists.
+- Trace validation covers the runs of the coordinator tests. A log line follows its step, so lines of other processes can come between. The model allows this with a pending event per process.
+- Kani works on this macOS host (Kani 0.68, CBMC 6.11, aarch64). A harness over UTF-8 text or a `Vec` did not finish in 10 minutes, so Kani covers the byte framing only. proptest covers the rest.
+
+## How to run
+
+| Command | What it runs | Wall time (M-series, warm) |
+|---|---|---|
+| `verification/tla/check.sh fast` | Safety and liveness on small configs, 9 mutants, 2 windows | 5 s, parallel with the Rust checks |
+| `verification/tla/trace.sh <logs>` | 5 coordinator test logs and 3 negative logs | 6 s |
+| `cargo kani -p kiln-action` | The framing proof | 3 s |
+| `cargo test --lib proofs` | Property tests, 64 cases each | 3 s |
+| `verification/structure.sh`, `verification/guard.sh` | Structural checks and the commit rule | below 1 s |
+| `scripts/verify-full.sh` | 4 calls, 2 slots, 2 kills; 3-call liveness; the 16-process trace; 4096 cases | about 6 min |
+
+The verification steps add about 15 s to `scripts/check.sh`: 43 s before, 58 s after, with a warm build. The model check runs in parallel with clippy and the tests. The first Kani run builds the dependencies with the Kani compiler, which takes a few minutes once.
+
+Tools: `tlc` from `~/.local/bin` (TLA+ tools 1.7.4) and `cargo kani`. The gate fails when one of them is missing. Install Kani with `cargo install --locked kani-verifier` and `cargo kani setup`.
+
+## Rule for changes
+
+`verification/critical.txt` pairs each critical path with its artifacts. When a staged change touches a critical path and none of its artifacts, `verification/guard.sh` fails the commit. If the change keeps every modelled property, set `KILN_SPEC_UNCHANGED=1` for that commit and give the reason in the commit message.

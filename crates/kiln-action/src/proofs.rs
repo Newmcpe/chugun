@@ -300,3 +300,58 @@ mod retention {
         }
     }
 }
+
+#[cfg(test)]
+mod k2 {
+    use std::path::Path;
+
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+
+    use crate::digest::{Digest, EnvDigest, EnvName};
+    use crate::record::{Read, SpecId};
+    use crate::roots::{RootName, Roots, TokenPath};
+
+    fn token(rest: &str) -> TokenPath {
+        let roots = Roots::new(Path::new("/"), vec![(RootName::new("R"), "/r".into())]);
+        roots.tokenize_path(&Path::new("/r").join(rest))
+    }
+
+    fn read() -> impl Strategy<Value = Read> {
+        let text = || "[a-z\"\\\\$/ ]{0,4}";
+        let digest = || any::<u8>().prop_map(|b| Digest::of(&[b]));
+        prop_oneof![
+            (text(), digest()).prop_map(|(p, digest)| Read::File {
+                path: token(&p),
+                digest
+            }),
+            text().prop_map(|p| Read::Absent { path: token(&p) }),
+            (text(), proptest::option::of(digest())).prop_map(|(n, d)| Read::Env {
+                name: EnvName(n),
+                digest: d.map_or(EnvDigest::Unset, EnvDigest::Set),
+            }),
+            (vec(text(), 0..3), digest()).prop_map(|(names, digest)| Read::Roots {
+                names: names.iter().map(|n| RootName::new(n)).collect(),
+                digest,
+            }),
+            (vec(text(), 0..3), vec(text(), 0..3)).prop_map(|(f, d)| Read::Unique {
+                files: f.iter().map(|p| token(p)).collect(),
+                dirs: d.iter().map(|p| token(p)).collect(),
+            }),
+            (text(), digest()).prop_map(|(s, digest)| Read::Derived {
+                spec: SpecId(s),
+                digest
+            }),
+        ]
+    }
+
+    proptest! {
+        /// K2 hashes the JSON of the reads. The JSON reads back to the same reads, so two
+        /// different read sets never give one K2 preimage.
+        #[test]
+        fn k2_reads_json_round_trips(reads in vec(read(), 0..4)) {
+            let bytes = serde_json::to_vec(&reads).unwrap();
+            prop_assert_eq!(serde_json::from_slice::<Vec<Read>>(&bytes).unwrap(), reads);
+        }
+    }
+}

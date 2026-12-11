@@ -6,7 +6,13 @@ cd "$(dirname "$0")/.."
 export RUSTC_WRAPPER=
 export CARGO_BUILD_RUSTC_WRAPPER=
 export CARGO_INCREMENTAL=0
+export PROPTEST_CASES=${PROPTEST_CASES:-64}
 
+for tool in tlc cargo-kani; do
+  command -v "$tool" >/dev/null || { echo "$tool is not on PATH, see docs/VERIFICATION.md" >&2; exit 1; }
+done
+
+verification/guard.sh
 mkdir -p target
 verification/tla/check.sh fast > target/tla-check.log 2>&1 &
 model_check=$!
@@ -17,6 +23,8 @@ deslop-please
 export KILN_TRACE_DIR=$PWD/target/kiln-traces
 rm -rf "$KILN_TRACE_DIR"
 cargo test --workspace --locked
+cargo kani -p kiln-action --output-format terse
+verification/structure.sh
 
 wait "$model_check" || { cat target/tla-check.log; exit 1; }
 cat target/tla-check.log
