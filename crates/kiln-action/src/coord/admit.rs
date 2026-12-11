@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use super::slots::{SlotGuard, slot_count};
 use super::stats::{Stat, Stats};
-use super::{Coord, memory};
+use super::{Coord, memory, trace};
 use crate::error::Result;
 
 const SLOT_POLL: Duration = Duration::from_millis(20);
@@ -35,6 +35,7 @@ pub fn admit(coord: &Coord, stats: &Stats) -> Result<Admitted> {
     if memory_waited {
         stats.add(Stat::MemoryWait(memory_wait.elapsed()));
     }
+    trace::event(&format!("mem {}", slots.count()));
     let slot_wait = Instant::now();
     let mut slot_waited = false;
     loop {
@@ -42,6 +43,7 @@ pub fn admit(coord: &Coord, stats: &Stats) -> Result<Admitted> {
             if slot_waited {
                 stats.add(Stat::SlotWait(slot_wait.elapsed()));
             }
+            trace::event("slot");
             return Ok(Admitted { _slot: slot });
         }
         slot_waited = true;

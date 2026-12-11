@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::{Coord, open_lock_file};
+use super::{Coord, open_lock_file, trace};
 use crate::digest::K1;
 use crate::error::{Context, Result};
 
@@ -76,7 +76,9 @@ impl Lease {
     pub fn hold(&mut self, k1: &K1) -> Result<()> {
         self.file
             .write_all(format!("{k1}\n").as_bytes())
-            .context("lease append")
+            .context("lease append")?;
+        trace::event(&format!("lease {k1}"));
+        Ok(())
     }
 }
 

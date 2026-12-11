@@ -1,0 +1,24 @@
+101 lease aa
+101 interest
+101 lookup miss
+102 lease aa
+102 interest
+102 lookup miss
+101 claim won
+102 claim won
+101 recheck miss
+102 recheck miss
+101 live
+101 mem 2
+101 slot
+101 spawn
+101 exit ok
+101 publish
+101 release
+102 live
+102 mem 2
+102 slot
+102 spawn
+102 exit ok
+102 publish
+102 release

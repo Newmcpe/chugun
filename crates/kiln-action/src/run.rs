@@ -21,6 +21,7 @@ pub fn tee(program: &OsString, args: &[OsString], stdin: Stdio) -> io::Result<Ru
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    crate::coord::trace::event("spawn");
     let out = child
         .stdout
         .take()

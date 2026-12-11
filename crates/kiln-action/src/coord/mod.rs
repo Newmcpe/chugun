@@ -8,6 +8,7 @@ mod memory;
 mod slots;
 pub mod stats;
 pub mod status;
+pub mod trace;
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};

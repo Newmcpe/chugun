@@ -3,7 +3,7 @@ use std::process::Stdio;
 use std::time::Instant;
 
 use super::stats::{Stat, Stats};
-use super::{Coord, open_lock_file};
+use super::{Coord, open_lock_file, trace};
 use crate::digest::K1;
 use crate::error::{Context, Result};
 
@@ -38,15 +38,16 @@ impl Owner {
 
     fn await_orphans(&self, stats: &Stats) -> Result<()> {
         match self.live.try_lock() {
-            Ok(()) => Ok(()),
+            Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
                 let start = Instant::now();
                 self.live.lock().context("live lock")?;
                 stats.add(Stat::OrphanWait(start.elapsed()));
-                Ok(())
             }
-            Err(std::fs::TryLockError::Error(e)) => Err(e).context("live lock"),
+            Err(std::fs::TryLockError::Error(e)) => return Err(e).context("live lock"),
         }
+        trace::event("live");
+        Ok(())
     }
 }
 
@@ -69,6 +70,7 @@ impl Coord {
     pub fn interest(&self, k1: &K1) -> Result<Interest> {
         let file = open_lock_file(&self.key_file("flight", k1, "interest"))?;
         file.lock_shared().context("interest lock")?;
+        trace::event("interest");
         Ok(Interest { _file: file })
     }
 }
@@ -78,11 +80,17 @@ impl Flight {
     /// Returns an error when the lock call fails for a reason other than a busy lock.
     pub fn claim(self) -> Result<Claim> {
         match self.0.try_lock() {
-            Ok(()) => Ok(Claim::Owner(Owner {
-                _file: self.0,
-                live: self.1,
-            })),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(Claim::Busy(self)),
+            Ok(()) => {
+                trace::event("claim won");
+                Ok(Claim::Owner(Owner {
+                    _file: self.0,
+                    live: self.1,
+                }))
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                trace::event("claim busy");
+                Ok(Claim::Busy(self))
+            }
             Err(std::fs::TryLockError::Error(e)) => Err(e).context("flight lock"),
         }
     }
@@ -94,6 +102,7 @@ impl Flight {
     pub fn wait(self) -> Result<Self> {
         self.0.lock_shared().context("flight wait")?;
         self.0.unlock().context("flight unlock")?;
+        trace::event("woke");
         Ok(self)
     }
 }
@@ -108,14 +117,16 @@ pub fn resolve(
     stats: &Stats,
     lookup: &mut dyn FnMut() -> Result<bool>,
 ) -> Result<Resolved> {
-    if lookup()? {
+    if traced(lookup, "lookup")? {
         return Ok(Resolved::Hit);
     }
     let mut flight = flight;
     loop {
         match flight.claim()? {
             Claim::Owner(owner) => {
-                if lookup()? {
+                if traced(lookup, "recheck")? {
+                    drop(owner);
+                    trace::event("release");
                     return Ok(Resolved::Hit);
                 }
                 owner.await_orphans(stats)?;
@@ -125,10 +136,16 @@ pub fn resolve(
                 let start = Instant::now();
                 flight = busy.wait()?;
                 stats.add(Stat::FlightWait(start.elapsed()));
-                if lookup()? {
+                if traced(lookup, "lookup")? {
                     return Ok(Resolved::Hit);
                 }
             }
         }
     }
+}
+
+fn traced(lookup: &mut dyn FnMut() -> Result<bool>, step: &str) -> Result<bool> {
+    let hit = lookup()?;
+    trace::event(&format!("{step} {}", if hit { "hit" } else { "miss" }));
+    Ok(hit)
 }

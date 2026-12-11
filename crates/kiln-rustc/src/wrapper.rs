@@ -184,9 +184,15 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
     let slot = coord::admit(&coord, &stats).map_err(internal(Stage::Setup))?;
     stats.add(Stat::Miss);
     let outcome = run_and_publish(&session, rustc, rest, &prepared).map_err(internal(Stage::Setup));
+    release(slot, flight);
+    outcome
+}
+
+/// The slot goes first, then the flight lock with the live lock.
+fn release(slot: coord::Admitted, flight: Option<Owner>) {
     drop(slot);
     drop(flight);
-    outcome
+    coord::trace::event("release");
 }
 
 struct Prepared<'a> {
@@ -315,6 +321,11 @@ fn run_and_publish(
     };
     let run_start = Nanos::now();
     let run = run::tee(rustc, &run_args, stdin).context("start rustc")?;
+    coord::trace::event(if run.code == Some(0) {
+        "exit ok"
+    } else {
+        "exit fail"
+    });
     let Some(code) = run.code else {
         return Ok(Outcome::Done(Status(1)));
     };
@@ -339,6 +350,7 @@ fn run_and_publish(
     let result = panic::catch_unwind(AssertUnwindSafe(|| publish::publish(s, &p.k1, &miss)));
     Ok(match result {
         Ok(Ok(Published::Yes)) => {
+            coord::trace::event("publish");
             log.event(Event::MissPublished, &label, &"");
             Outcome::Done(status)
         }

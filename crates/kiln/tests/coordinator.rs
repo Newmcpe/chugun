@@ -33,6 +33,18 @@ struct Env {
     dir: TempDir,
     real: PathBuf,
     outs: AtomicUsize,
+    trace: Option<PathBuf>,
+}
+
+/// With `KILN_TRACE_DIR` set, every wrapper of a test appends its coordinator steps to
+/// `<dir>/<test name>.log`. `verification/tla/trace.sh` checks the logs against the model.
+fn trace_log() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os("KILN_TRACE_DIR")?);
+    let test = thread::current().name()?.rsplit("::").next()?.to_owned();
+    fs::create_dir_all(&dir).unwrap();
+    let log = dir.join(format!("{test}.log"));
+    let _ = fs::remove_file(&log);
+    Some(log)
 }
 
 impl Env {
@@ -53,6 +65,7 @@ impl Env {
             dir,
             real,
             outs: AtomicUsize::new(0),
+            trace: trace_log(),
         }
     }
 
@@ -115,6 +128,9 @@ impl Env {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         cmd.envs(vars.iter().copied());
+        if let Some(log) = &self.trace {
+            cmd.env("KILN_TRACE", log);
+        }
         cmd.spawn().unwrap()
     }
 }
