@@ -134,11 +134,7 @@ fn internal(stage: Stage) -> impl Fn(Error) -> Fallback {
 
 fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
     let (rustc, rest) = (call.rustc, call.rest);
-    if let Some(driver) = call.driver
-        && !file_name_starts_with(driver, "clippy-driver")
-    {
-        return Err(RustcPolicy::NestedWrapper.into());
-    }
+    refuse_foreign_call(call)?;
     let unit = args::classify(rest)?;
     let services = Services::open().map_err(internal(Stage::Setup))?;
     let toolchain =
@@ -299,6 +295,18 @@ fn clippy_setup(
             )
         })?;
     Ok((Some(identity), Some(conf)))
+}
+
+fn refuse_foreign_call(call: &Call<'_>) -> std::result::Result<(), Fallback> {
+    if let Some(driver) = call.driver
+        && !file_name_starts_with(driver, "clippy-driver")
+    {
+        return Err(RustcPolicy::NestedWrapper.into());
+    }
+    if std::env::var_os("__CARGO_FIX_PLZ").is_some() {
+        return Err(RustcPolicy::CargoFix.into());
+    }
+    Ok(())
 }
 
 fn link_input(

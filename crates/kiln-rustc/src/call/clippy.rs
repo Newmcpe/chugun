@@ -15,7 +15,12 @@ use crate::toolchain::Toolchain;
 
 pub const CONF_SPEC: &str = "clippy-conf/v1";
 
-pub const ENV: &[&str] = &["CLIPPY_ARGS", "CLIPPY_CONF_DIR", "CLIPPY_TERMINAL_WIDTH"];
+pub const ENV: &[&str] = &[
+    "CLIPPY_ARGS",
+    "CLIPPY_CONF_DIR",
+    "CLIPPY_TERMINAL_WIDTH",
+    "SYSROOT",
+];
 
 const CONF_NAMES: [&str; 2] = [".clippy.toml", "clippy.toml"];
 

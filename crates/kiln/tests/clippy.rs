@@ -213,6 +213,19 @@ fn a_crate_that_became_primary_is_never_answered_by_a_lint_free_record() {
     let (again, events) = driver_call(&root, &store, &[]);
     assert!(!again.contains("needless_return"), "{again}");
     assert_eq!(events, ["hit a"]);
+    let real = Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .output()
+        .unwrap();
+    let spelled = format!("{}/", String::from_utf8(real.stdout).unwrap().trim());
+    let (_, events) = driver_call(&root, &store, &[("SYSROOT", &spelled)]);
+    assert_eq!(events, ["miss-published a"], "SYSROOT is part of the key");
+    let (fix, events) = driver_call(&root, &store, &[("__CARGO_FIX_PLZ", "1")]);
+    assert!(!fix.contains("kiln:"), "{fix}");
+    assert!(
+        events.is_empty(),
+        "a cargo fix call leaves no record: {events:?}"
+    );
     let (changed, events) = driver_call(
         &root,
         &store,
@@ -227,16 +240,24 @@ fn a_crate_that_enables_the_cargo_group_is_never_cached() {
     let (_dir, base, store) = fixture();
     let root = base.join("ws");
     workspace(&root, "#![warn(clippy::cargo)]\npub fn a() -> u32 { 1 }\n");
-    for _ in 0..2 {
-        let run = cargo(&root, Some(&store), &["clippy"]);
-        assert_eq!(run.code, Some(0), "{}", run.stderr);
-        fs::remove_dir_all(root.join("target")).unwrap();
+    for source in [
+        "#![warn(clippy::cargo)]\npub fn a() -> u32 { 1 }\n",
+        "#![cfg_attr(all(), warn(clippy::multiple_crate_versions))]\npub fn a() -> u32 { 1 }\n",
+    ] {
+        write(&root, "a/src/lib.rs", source);
+        let before = events(&store).len();
+        for _ in 0..2 {
+            let run = cargo(&root, Some(&store), &["clippy"]);
+            assert_eq!(run.code, Some(0), "{}", run.stderr);
+            fs::remove_dir_all(root.join("target")).unwrap();
+        }
+        let a: Vec<_> = events(&store)[before..]
+            .iter()
+            .filter(|e| e.ends_with(" a"))
+            .cloned()
+            .collect();
+        assert_eq!(a, ["miss-unpublished a", "miss-unpublished a"], "{source}");
     }
-    let a: Vec<_> = events(&store)
-        .into_iter()
-        .filter(|e| e.ends_with(" a"))
-        .collect();
-    assert_eq!(a, ["miss-unpublished a", "miss-unpublished a"]);
 }
 
 #[test]

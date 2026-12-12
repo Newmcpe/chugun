@@ -15,6 +15,7 @@ pub enum RustcPolicy {
     UnboundedLinkInput(String),
     ClippyDriverOutsideSysroot(PathBuf),
     ClippyCargoGroup,
+    CargoFix,
 }
 
 #[derive(Debug)]
@@ -48,6 +49,7 @@ impl RustcPolicy {
             Self::UnboundedLinkInput(_) => "unbounded-link-input".into(),
             Self::ClippyDriverOutsideSysroot(_) => "clippy-driver-outside-sysroot".into(),
             Self::ClippyCargoGroup => "clippy-cargo-group".into(),
+            Self::CargoFix => "cargo-fix".into(),
         }
     }
 }
@@ -114,6 +116,7 @@ impl fmt::Display for RustcPolicy {
                 write!(f, "{} is not the clippy-driver of the sysroot", p.display())
             }
             Self::ClippyCargoGroup => f.write_str("a lint of the clippy cargo group is enabled"),
+            Self::CargoFix => f.write_str("cargo fix may rewrite the sources"),
         }
     }
 }

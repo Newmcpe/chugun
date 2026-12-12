@@ -203,6 +203,7 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     reads.extend(absence_facts(s, &dep_info));
     reads.extend(env_facts(s, &dep_info));
     reads.extend(clippy_reads(s, m, &dep_info)?);
+    recheck_absent(s, &reads)?;
     if !readers.is_empty() {
         reads.extend(manifest_facts(s, &readers)?);
     }
@@ -653,4 +654,22 @@ fn clippy_reads(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<Vec<Read>
         spec: SpecId(clippy::CONF_SPEC.to_owned()),
         digest: after,
     }])
+}
+
+/// An `Absent` read that a rule derived is read again after the run. A file that appeared in
+/// the meantime may have been the one that rustc looked for, so nothing is published.
+fn recheck_absent(s: &Session<'_>, reads: &[Read]) -> Gate<()> {
+    for read in reads {
+        let Read::Absent { path } = read else {
+            continue;
+        };
+        let resolved = s
+            .roots
+            .resolve(path)
+            .ok_or_else(|| Unpublished::Raced(PathBuf::from(path.to_string())))?;
+        if reread(&resolved) != Answer::Absent {
+            return Err(Unpublished::Raced(resolved).into());
+        }
+    }
+    Ok(())
 }
