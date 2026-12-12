@@ -20,3 +20,4 @@ crates/kiln-sweep/src/lock.rs crates/kiln-sweep/tests/sweep.rs
 crates/kiln-sweep/src/delete.rs crates/kiln-sweep/tests/sweep.rs
 crates/kiln-sweep/src/profile.rs crates/kiln-sweep/tests/sweep.rs
 crates/kiln-rustc/src/publish.rs verification/tla/ crates/kiln-rustc/src/proofs/
+crates/kiln-action/src/swap.rs crates/kiln-action/src/proofs.rs

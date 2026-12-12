@@ -10,6 +10,7 @@ pub mod hit;
 mod proofs;
 pub mod roots;
 pub mod run;
+pub mod swap;
 mod state;
 
 pub use state::{digest, log, record, retention, services, snapshot};

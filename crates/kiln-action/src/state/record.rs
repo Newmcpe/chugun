@@ -86,6 +86,11 @@ impl Role {
     pub fn new(name: &str) -> Self {
         Self(name.to_owned())
     }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
 /// What dependents read from an output. A dependent keys on the digest of its

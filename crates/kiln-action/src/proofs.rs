@@ -355,3 +355,60 @@ mod k2 {
         }
     }
 }
+
+#[cfg(test)]
+mod swap {
+    use std::fs::{self, File};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use kiln_store::{Store, Verify};
+    use proptest::prelude::*;
+
+    use crate::digest::hash_file;
+    use crate::swap::adopt;
+
+    proptest! {
+        /// The replacement keeps the bytes, the mode and the modification time to the
+        /// nanosecond, its digest is the digest of the blob, and no temporary file stays.
+        #[test]
+        fn adopt_keeps_bytes_mode_and_mtime(
+            bytes in proptest::collection::vec(any::<u8>(), 1..2048),
+            exec in any::<bool>(),
+            secs in 1_000_000u64..2_000_000_000,
+            nanos in 0u32..1_000_000_000,
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(dir.path().join("store"), Verify::Full).unwrap();
+            let dest = dir.path().join("out");
+            fs::write(&dest, &bytes).unwrap();
+            let mode = if exec { 0o755 } else { 0o644 };
+            fs::set_permissions(&dest, fs::Permissions::from_mode(mode)).unwrap();
+            let stamp = UNIX_EPOCH + Duration::new(secs, nanos);
+            File::options().write(true).open(&dest).unwrap().set_modified(stamp).unwrap();
+            let key = store.publish(&dest).unwrap();
+
+            adopt(&store, &key, &dest).unwrap();
+
+            let meta = fs::metadata(&dest).unwrap();
+            prop_assert_eq!(fs::read(&dest).unwrap(), bytes);
+            prop_assert_eq!(meta.permissions().mode() & 0o777, mode);
+            prop_assert_eq!(meta.modified().unwrap(), stamp);
+            prop_assert_eq!(hash_file(&dest).unwrap().to_hex(), key.to_hex());
+            prop_assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        }
+    }
+
+    #[test]
+    fn adopt_refuses_a_file_that_differs_from_the_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("store"), Verify::Full).unwrap();
+        let dest = dir.path().join("out");
+        fs::write(&dest, b"first").unwrap();
+        let key = store.publish(&dest).unwrap();
+        fs::write(&dest, b"changed after publish").unwrap();
+        assert!(adopt(&store, &key, &dest).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"changed after publish");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}

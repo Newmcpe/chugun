@@ -23,6 +23,7 @@ use kiln_action::record::{
 use kiln_action::roots::{RootName, TokenPath, absolute};
 use kiln_action::run::Run;
 use kiln_action::snapshot::{Answer, Fingerprint, Nanos, Refusal, Snapshot, reread};
+use kiln_action::swap;
 
 pub struct Miss<'a> {
     pub allowlist: &'a Allowlist,
@@ -157,6 +158,7 @@ pub fn publish(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Result<Published> {
     match build_record(s, k1, m) {
         Ok(record) => {
             s.services.actions.publish(&record)?;
+            share_outputs(s, &record);
             Ok(Published::Yes)
         }
         Err(Stop::Skip(reason)) => Ok(Published::Skipped(reason)),
@@ -463,6 +465,20 @@ fn manifest_facts(s: &Session<'_>, readers: &BTreeSet<String>) -> Gate<Vec<Read>
             digest,
         })
         .collect())
+}
+
+/// The rlib and the executable of this run become clones of their blobs, so the worktree and
+/// the store hold one copy. A failure leaves the plain file, which is still correct.
+fn share_outputs(s: &Session<'_>, record: &Record) {
+    for output in &record.outputs {
+        if matches!(output.role.as_str(), "rlib" | "exe") {
+            let _ = swap::adopt(
+                &s.services.store,
+                &output.blob.0,
+                &s.out_dir.join(&output.name),
+            );
+        }
+    }
 }
 
 type Stored = (Vec<Output>, Vec<PathBuf>);
