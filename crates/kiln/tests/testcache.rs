@@ -398,3 +398,21 @@ fn a_workspace_run_skips_a_binary_that_the_cache_answers_and_runs_one_that_moved
     assert_eq!(status, 0, "{third}");
     assert!(!third.contains("answered from the cache"), "{third}");
 }
+
+#[test]
+fn a_touched_granted_file_with_equal_content_still_hits() {
+    let fx = fixture();
+    let exe = fx.build()["suite::it"].clone();
+    let first = fx.test("suite", &exe, "kind_fixture_file", &[]);
+    assert_eq!(code(&first), 0, "{}", text(&first.stderr));
+    assert_eq!(fx.count("publish"), 1);
+    let file = fs::File::options()
+        .write(true)
+        .open(fx.ws.join("suite/data/value.txt"))
+        .unwrap();
+    file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(3600))
+        .unwrap();
+    let again = fx.test("suite", &exe, "kind_fixture_file", &[]);
+    assert_eq!(code(&again), 0);
+    assert_eq!(fx.count("publish"), 1, "the touched file moved the key");
+}

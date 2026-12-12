@@ -27,6 +27,14 @@ The fence is a Seatbelt profile that `sandbox-exec` applies to a test process. T
 
 - A name outside this table is a new input. Add it only with its value in the key.
 
+## Givens
+
+The test cache rests on three givens. The audit that runs a plain test sometimes is the only check that finds a break of one.
+
+- The outcome of a test does not depend on the mtime of a granted file. The key leaves the mtime out of the root digest.
+- The outcome of a test does not depend on how the process is launched: the binary path, `argv[0]` and the signal state.
+- The outcome of a test does not depend on the inode, the device, the link count, the owner, the access, change and birth times, the flags or the block count of an allowed path.
+
 ## Process state
 
 The runner starts the test through `/bin/sh`. The shell sets umask 022, 256 open files and no core file, and closes each descriptor above 2. The key holds these values.
