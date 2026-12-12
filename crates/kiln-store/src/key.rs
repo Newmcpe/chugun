@@ -4,7 +4,7 @@ use std::str::FromStr;
 use sha2::digest::Output;
 use sha2::{Digest, Sha256};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Algorithm {
     Sha256,
 }
@@ -29,7 +29,7 @@ impl FromStr for Algorithm {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ContentKey {
     algorithm: Algorithm,
     digest: [u8; 32],

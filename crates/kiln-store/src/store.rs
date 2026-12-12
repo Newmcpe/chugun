@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 use crate::clone::clone_file;
-use crate::{ContentKey, StoreError};
+use crate::{Algorithm, ContentKey, StoreError};
 
 static ATTEMPT: AtomicU64 = AtomicU64::new(0);
 
@@ -59,6 +59,11 @@ impl Store {
     }
 
     #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    #[must_use]
     pub fn contains(&self, key: &ContentKey) -> bool {
         self.object_path(key).is_file()
     }
@@ -98,6 +103,46 @@ impl Store {
             dir,
             file,
         })
+    }
+
+    /// The key of every object in the store. A file whose name is not a digest is skipped.
+    ///
+    /// # Errors
+    /// Returns an error when the object directory cannot be read.
+    pub fn keys(&self) -> Result<Vec<ContentKey>, StoreError> {
+        let base = self.root.join("objects").join(Algorithm::Sha256.name());
+        let mut keys = Vec::new();
+        let read = |dir: &Path| match fs::read_dir(dir) {
+            Ok(entries) => Ok(entries.flatten().collect::<Vec<_>>()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(StoreError::io("read", dir, e)),
+        };
+        for shard in read(&base)? {
+            let prefix = shard.file_name().to_string_lossy().into_owned();
+            for object in read(&shard.path())? {
+                let text = format!(
+                    "{}:{prefix}{}",
+                    Algorithm::Sha256.name(),
+                    object.file_name().to_string_lossy()
+                );
+                keys.extend(text.parse::<ContentKey>());
+            }
+        }
+        Ok(keys)
+    }
+
+    /// Removes an object. A missing object is not an error. Clones that `materialize` made
+    /// keep their bytes.
+    ///
+    /// # Errors
+    /// Returns an error when the object exists and cannot be removed.
+    pub fn remove(&self, key: &ContentKey) -> Result<(), StoreError> {
+        let path = self.object_path(key);
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(StoreError::io("remove", path, e)),
+        }
     }
 
     /// Stages, publishes, and cleans up. Concurrent calls with equal content leave one object.
@@ -157,12 +202,23 @@ impl Store {
     /// Returns an error when the object is missing, cloning fails or is unsupported,
     /// or verification finds different content. A failed verification removes `dest`.
     pub fn materialize(&self, key: &ContentKey, dest: &Path) -> Result<(), StoreError> {
-        let src = self.object_path(key);
         match fs::remove_file(dest) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(StoreError::io("remove", dest, e)),
         }
+        self.clone_into(key, dest)
+    }
+
+    /// Clones the object to a path that does not exist yet and makes the clone writable.
+    /// Unlike `materialize`, it never removes anything, so the caller can clone beside a
+    /// file and rename over it.
+    ///
+    /// # Errors
+    /// Returns an error when the object is missing, cloning fails or is unsupported,
+    /// or verification finds different content. A failed verification removes `dest`.
+    pub fn clone_into(&self, key: &ContentKey, dest: &Path) -> Result<(), StoreError> {
+        let src = self.object_path(key);
         clone_file(&src, dest).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound if !src.exists() => StoreError::NotFound(*key),
             io::ErrorKind::Unsupported => StoreError::CloneUnsupported,

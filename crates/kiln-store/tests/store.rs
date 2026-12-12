@@ -164,3 +164,30 @@ fn parsing_a_key_with_an_unknown_algorithm_fails() {
     let key: ContentKey = format!("sha256:{hex}").parse().unwrap();
     assert_eq!(key.to_string(), format!("sha256:{hex}"));
 }
+
+#[test]
+fn keys_lists_objects_and_remove_deletes_one() {
+    let (dir, store) = fixture(Verify::Off);
+    let a = store.publish(&write(&dir, "a", b"aaa")).unwrap();
+    let b = store.publish(&write(&dir, "b", b"bbb")).unwrap();
+    let mut keys = store.keys().unwrap();
+    keys.sort();
+    let mut want = [a, b];
+    want.sort();
+    assert_eq!(keys, want);
+    store.remove(&a).unwrap();
+    store.remove(&a).unwrap();
+    assert_eq!(store.keys().unwrap(), [b]);
+}
+
+#[test]
+fn clone_into_never_replaces_an_existing_file() {
+    let (dir, store) = fixture(Verify::Full);
+    let key = store.publish(&write(&dir, "in", b"blob")).unwrap();
+    let dest = write(&dir, "dest", b"keep me");
+    assert!(store.clone_into(&key, &dest).is_err());
+    assert_eq!(fs::read(&dest).unwrap(), b"keep me");
+    let fresh = dir.path().join("fresh");
+    store.clone_into(&key, &fresh).unwrap();
+    assert_eq!(fs::read(&fresh).unwrap(), b"blob");
+}
