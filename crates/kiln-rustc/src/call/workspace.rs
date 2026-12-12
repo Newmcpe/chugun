@@ -53,6 +53,8 @@ struct Entry {
 #[derive(Clone, Debug)]
 pub struct Declared {
     pub identity: Digest,
+    /// The driver binary. A dep-info file lists it by absolute path.
+    pub binary: PathBuf,
     pub sidecar: Option<String>,
 }
 
@@ -171,6 +173,7 @@ fn declare(entry: &Entry, base: &Path, script: &Path, cache: &DigestCache) -> Re
     h.str("sidecar", entry.sidecar.as_deref().unwrap_or(""));
     Ok(Found::Declared(Declared {
         identity: h.finish(),
+        binary,
         sidecar: entry.sidecar.clone(),
     }))
 }

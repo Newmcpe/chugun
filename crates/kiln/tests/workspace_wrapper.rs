@@ -25,6 +25,7 @@ done
 echo "warning: fake-lint ran on $name${seen:+ and saw$seen}" >&2
 "$rustc" "$@" || exit $?
 [ -n "$out" ] && echo "facts-of-$name" > "$out/lib$name$extra.fake-lint.json"
+[ -n "$out" ] && echo "${FAKE_DRIVER:-$0}:" >> "$out/$name$extra.d"
 exit 0
 "#;
 
@@ -394,6 +395,7 @@ const FAKE_LINTS_MAIN: &str = r####"fn main() {
         .arg(BODY)
         .arg("fake")
         .args(std::env::args().skip(1))
+        .env("FAKE_DRIVER", std::env::current_exe().unwrap())
         .status()
         .unwrap();
     std::process::exit(status.code().unwrap_or(1));

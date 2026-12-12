@@ -11,6 +11,7 @@ pub const CARGO_HOME: &str = "CARGO_HOME";
 pub const TARGET: &str = "TARGET";
 pub const OUT: &str = "OUT";
 pub const SYSROOT: &str = "SYSROOT";
+pub const DRIVER: &str = "DRIVER";
 
 pub struct Session<'a> {
     pub services: &'a Services,

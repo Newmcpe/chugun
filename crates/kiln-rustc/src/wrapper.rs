@@ -180,14 +180,15 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
     let cargo_home = cargo_home();
     let out_dir = absolute(&cwd, &unit.out_dir);
     let path_mode = PathMode::choose(&unit.opts, &unit.input, &cwd, cargo_home.as_deref());
+    let setup = driver_setup(call, &toolchain, &unit, &services, &cwd)?;
+    let driver_binary = setup.declared.as_ref().map(|d| d.binary.as_path());
     let roots = build_roots(
         &cwd,
         &out_dir,
-        cargo_home.as_deref(),
         &toolchain.sysroot,
         path_mode,
+        (cargo_home.as_deref(), driver_binary),
     );
-    let setup = driver_setup(call, &toolchain, &unit, &services, &cwd)?;
     let link = link_input(&unit, &toolchain, &cwd, &out_dir, &services)?;
     let allowlist = Allowlist::load(&cwd, cargo_home.clone()).map_err(internal(Stage::Setup))?;
     let gathered = gather::gather(&Gather {
@@ -504,9 +505,9 @@ fn audit_enabled() -> bool {
 fn build_roots(
     cwd: &Path,
     out_dir: &Path,
-    cargo_home: Option<&Path>,
     sysroot: &Path,
     path_mode: PathMode,
+    (cargo_home, driver_binary): (Option<&Path>, Option<&Path>),
 ) -> Roots {
     let name = RootName::new;
     let mut entries = vec![(name(session::CWD), cwd.to_path_buf())];
@@ -519,6 +520,7 @@ fn build_roots(
     entries.push((name(session::OUT), out_dir.to_path_buf()));
     entries.extend(cargo_home.map(|c| (name(session::CARGO_HOME), c.to_path_buf())));
     entries.push((name(session::SYSROOT), sysroot.to_path_buf()));
+    entries.extend(driver_binary.map(|b| (name(session::DRIVER), b.to_path_buf())));
     let roots = Roots::new(cwd, entries);
     match path_mode {
         PathMode::Remapped => roots.relative_only(name(session::CWD)),
