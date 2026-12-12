@@ -26,4 +26,5 @@ crates/kiln-action/src/coord/gc.rs verification/tla/StoreGc.tla
 crates/kiln-action/src/worktree.rs verification/tla/StoreGc.tla crates/kiln/tests/gc.rs
 crates/kiln-action/src/swap.rs crates/kiln-action/src/proofs.rs
 crates/kiln-sweep/src/leases.rs crates/kiln-sweep/tests/sweep.rs
-crates/kiln-rustc/src/tool/clippy.rs crates/kiln/tests/clippy.rs
+crates/kiln-rustc/src/call/clippy.rs crates/kiln/tests/clippy.rs
+crates/kiln-rustc/src/call/spool.rs crates/kiln-rustc/src/proofs/parsers.rs

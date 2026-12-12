@@ -32,6 +32,7 @@ use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
 use crate::publish::{self, Miss, Published};
 use crate::session::{self, Session};
+use crate::spool::{self, Outcome as SpoolOutcome};
 use crate::toolchain::{Channel, Toolchain};
 
 /// True when Cargo invoked us as `RUSTC_WRAPPER`: the first argument is a rustc path,
@@ -198,6 +199,15 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
         match coord::resolve(flight, &stats, &mut lookup).map_err(Fallback::Internal)? {
             Resolved::Hit => {
                 stats.add(Stat::Hit);
+                record_call(
+                    &session,
+                    rest,
+                    &k1,
+                    &gathered.known_files,
+                    SpoolOutcome::Hit,
+                    Some(0),
+                    b"",
+                );
                 services
                     .log()
                     .event(Event::Hit, &unit.crate_name.to_string(), &k1);
@@ -355,6 +365,42 @@ fn with_lookup<T>(s: &Session<'_>, f: impl FnOnce(&Lookup<'_>) -> T) -> T {
     })
 }
 
+/// Writes the spool entry of one call when `KILN_SPOOL` is set. A spool fault never changes the call.
+fn record_call(
+    s: &Session<'_>,
+    rest: &[OsString],
+    k1: &K1,
+    known: &[(PathBuf, Digest)],
+    outcome: SpoolOutcome,
+    exit: Option<i32>,
+    stderr: &[u8],
+) {
+    let Some(dir) = spool::dir_from_env() else {
+        return;
+    };
+    let text = |bytes: &[u8]| {
+        let tokenized = s.roots.tokenize_bytes(bytes);
+        String::from_utf8_lossy(tokenized.as_deref().unwrap_or(bytes)).into_owned()
+    };
+    let entry = spool::Entry {
+        v: spool::VERSION,
+        label: s.unit.crate_name.to_string(),
+        k1: k1.to_string(),
+        outcome,
+        exit,
+        argv: rest.iter().map(|a| text(a.as_encoded_bytes())).collect(),
+        files: known
+            .iter()
+            .map(|(path, digest)| spool::FileFact {
+                path: s.roots.tokenize_path(path).to_string(),
+                digest: digest.to_hex(),
+            })
+            .collect(),
+        stderr: text(stderr),
+    };
+    let _ = spool::write(&dir, &entry);
+}
+
 fn audit_enabled() -> bool {
     std::env::var_os("KILN_AUDIT").is_some_and(|v| v == "1")
 }
@@ -445,6 +491,13 @@ fn run_and_publish(
     let status = Status::from_code(code);
     let log = s.services.log();
     let label = s.unit.crate_name.to_string();
+    let outcome = if code == 0 {
+        SpoolOutcome::Miss
+    } else {
+        SpoolOutcome::Failed
+    };
+    let stderr = run.stderr.as_deref().unwrap_or_default();
+    record_call(s, rest, &p.k1, &p.known_files, outcome, Some(code), stderr);
     if let Some(record) = &p.audited {
         return audit(s, record, code, status).map_err(|e| e.at(Stage::Lookup));
     }

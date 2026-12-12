@@ -12,6 +12,7 @@ Commands:
   status     Print hit and miss counts, slot use and waits
   check      Run cargo check with kiln as the rustc wrapper
   clippy     Run cargo clippy with kiln as the rustc wrapper
+  spool      Print the entries of a KILN_SPOOL directory
   sweep      Remove superseded unit versions from target dirs
   gc         Delete unreferenced records and blobs of the store
   help       Print this help
@@ -31,6 +32,7 @@ fn main() -> ExitCode {
         }
         Some("status") => kiln_action::coord::status::main(),
         Some(sub @ ("check" | "clippy")) => cargo_cmd::run(sub, &args[1..]),
+        Some("spool") => kiln_rustc::spool_main(&args[1..]),
         Some("sweep") => kiln_sweep::main(&args[1..]),
         Some("gc") => kiln_gc::main(&args[1..]),
         Some("--version" | "-V") => {

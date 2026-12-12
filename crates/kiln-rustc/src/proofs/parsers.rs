@@ -42,7 +42,53 @@ fn ld64_record(opcode: u8, text: &[u8]) -> Vec<u8> {
     r
 }
 
+fn spool_entry() -> impl Strategy<Value = crate::spool::Entry> {
+    use crate::spool::{Entry, FileFact, Outcome, VERSION};
+    (
+        ".{0,12}",
+        "[0-9a-f]{0,16}",
+        prop_oneof![
+            Just(Outcome::Hit),
+            Just(Outcome::Miss),
+            Just(Outcome::Failed)
+        ],
+        proptest::option::of(any::<i32>()),
+        vec(".{0,12}", 0..4),
+        vec((".{0,12}", "[0-9a-f]{0,8}"), 0..4),
+        ".{0,40}",
+    )
+        .prop_map(|(label, k1, outcome, exit, argv, files, stderr)| Entry {
+            v: VERSION,
+            label,
+            k1,
+            outcome,
+            exit,
+            argv,
+            files: files
+                .into_iter()
+                .map(|(path, digest)| FileFact { path, digest })
+                .collect(),
+            stderr,
+        })
+}
+
 proptest! {
+    #[test]
+    fn spool_parse_never_panics(bytes in vec(any::<u8>(), 0..128)) {
+        let _ = crate::spool::Entry::parse(&bytes);
+    }
+
+    #[test]
+    fn spool_entry_reads_back_what_the_wrapper_writes(entry in spool_entry()) {
+        prop_assert_eq!(crate::spool::Entry::parse(&entry.encode()), Some(entry));
+    }
+
+    #[test]
+    fn spool_parse_refuses_a_foreign_version(entry in spool_entry(), v in 2u32..) {
+        let foreign = crate::spool::Entry { v, ..entry };
+        prop_assert_eq!(crate::spool::Entry::parse(&serde_json::to_vec(&foreign).unwrap()), None);
+    }
+
     /// Only an executable that emits metadata and no link output becomes a library unit.
     #[test]
     fn a_check_only_executable_is_a_library_unit_and_a_linked_one_is_not(

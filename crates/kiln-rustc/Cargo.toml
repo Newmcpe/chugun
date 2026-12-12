@@ -12,6 +12,7 @@ kiln-store = { path = "../kiln-store" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 memchr = "2"
+serde_json = "1"
 
 [build-dependencies]
 sha2 = "0.10"

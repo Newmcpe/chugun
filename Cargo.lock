@@ -223,6 +223,7 @@ dependencies = [
  "memchr",
  "proptest",
  "serde",
+ "serde_json",
  "sha2",
  "tempfile",
  "toml",

@@ -2,6 +2,7 @@
 //! the proc-macro allowlist and the `RUSTC_WRAPPER` entry point.
 
 mod args;
+mod call;
 mod depinfo;
 mod gather;
 mod key;
@@ -13,11 +14,10 @@ mod policy;
 #[cfg(test)]
 mod proofs;
 mod publish;
-mod session;
-mod tool;
 mod wrapper;
 
+use call::{clippy, session, spool, toolchain};
 use macros::{allowlist, manifest};
-use tool::{clippy, toolchain};
 
+pub use spool::main as spool_main;
 pub use wrapper::{is_wrapper_invocation, main as wrapper_main};
