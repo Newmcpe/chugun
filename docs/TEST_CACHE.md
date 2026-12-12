@@ -19,14 +19,20 @@ The key of a test holds these fields:
 
 - the digest of the binary and the name of the test;
 - the arguments, the working directory, the toolchain digest and the limits of the process;
-- the digest of each granted root, with names, type, permission bits, mtime, and bytes or link text;
+- the digest of each granted root, with names, type, permission bits, and bytes or link text;
 - the digest of each shared image;
 - each allowed literal outside the sealed volume, as absent, directory, file digest or unreadable;
 - the keyed environment.
 
 The key does not hold the removed and the not-keyed environment. `TERM`, `PWD`, `OLDPWD`, `SHLVL`, `_`, `TERM_SESSION_ID`, `RUST_BACKTRACE`, `RUST_LIB_BACKTRACE` and `SSH_*` are removed from the child. The nextest run identifiers and the `KILN_*` switches are not keyed. The paths of the package, the temporary root and the store are tokens.
 
-The mtime of a file is part of its root digest. A file that is touched but equal gives a miss. This is the safe direction.
+The mtime of a file is not part of its root digest. A file that is touched but equal gives a hit. The cache rests on three givens:
+
+- The outcome of a test does not depend on the mtime of a granted file.
+- The outcome of a test does not depend on how the process is launched: the binary path, `argv[0]` and the signal state.
+- The outcome of a test does not depend on the inode, the device, the link count, the owner, the access, change and birth times, the flags or the block count of an allowed path.
+
+Only the sampled plain audit can find a break of a given.
 
 ## Run
 

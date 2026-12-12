@@ -9,8 +9,8 @@ use sha2::{Digest as _, Sha256};
 use crate::key::Literal;
 
 /// Digest of the names and contents under `root`: for each entry, its relative name, its
-/// type, its permission bits, and its bytes or link text. A file or link also adds its
-/// mtime, so a touched but equal file moves the key. A path in `excluded` and everything
+/// type, its permission bits, and its bytes or link text. The mtime is not part of the
+/// digest, so a touched but equal file keeps the key. A path in `excluded` and everything
 /// under it is skipped.
 ///
 /// # Errors
@@ -24,11 +24,6 @@ pub fn digest(root: &Path, excluded: &[PathBuf]) -> io::Result<[u8; 32]> {
 fn field(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(bytes);
-}
-
-fn mtime(hasher: &mut Sha256, meta: &fs::Metadata) {
-    field(hasher, &meta.mtime().to_le_bytes());
-    field(hasher, &meta.mtime_nsec().to_le_bytes());
 }
 
 fn walk(root: &Path, dir: &Path, excluded: &[PathBuf], hasher: &mut Sha256) -> io::Result<()> {
@@ -49,12 +44,10 @@ fn walk(root: &Path, dir: &Path, excluded: &[PathBuf], hasher: &mut Sha256) -> i
             walk(root, &path, excluded, hasher)?;
         } else if kind.is_symlink() {
             field(hasher, b"l");
-            mtime(hasher, &meta);
             field(hasher, fs::read_link(&path)?.as_os_str().as_encoded_bytes());
         } else if kind.is_file() {
             field(hasher, b"f");
             field(hasher, &(meta.mode() & 0o7777).to_le_bytes());
-            mtime(hasher, &meta);
             field(hasher, hash_file(&path)?.as_bytes());
         } else {
             field(hasher, b"o");
@@ -79,4 +72,30 @@ pub fn literal(path: &Path) -> Literal {
 #[must_use]
 pub fn file_digest(path: &Path) -> Option<Digest> {
     hash_file(path).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File};
+    use std::time::{Duration, SystemTime};
+
+    use super::digest;
+
+    #[test]
+    fn a_touched_file_with_equal_content_keeps_the_digest_and_a_changed_one_moves_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        fs::write(&file, "x").unwrap();
+        let before = digest(dir.path(), &[]).unwrap();
+        let later = SystemTime::now() + Duration::from_secs(3600);
+        File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert_eq!(digest(dir.path(), &[]).unwrap(), before);
+        fs::write(&file, "y").unwrap();
+        assert_ne!(digest(dir.path(), &[]).unwrap(), before);
+    }
 }
