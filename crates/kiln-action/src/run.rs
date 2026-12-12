@@ -23,6 +23,29 @@ pub fn tee(
     stdin: Stdio,
     handover: SlotHandover,
 ) -> io::Result<Run> {
+    run(program, args, stdin, handover, true)
+}
+
+/// Runs a tool like `tee` but forwards nothing. The caller decides what reaches the output.
+///
+/// # Errors
+/// Returns an error when the tool cannot be started.
+pub fn capture(
+    program: &OsString,
+    args: &[OsString],
+    stdin: Stdio,
+    handover: SlotHandover,
+) -> io::Result<Run> {
+    run(program, args, stdin, handover, false)
+}
+
+fn run(
+    program: &OsString,
+    args: &[OsString],
+    stdin: Stdio,
+    handover: SlotHandover,
+    live: bool,
+) -> io::Result<Run> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(stdin)
@@ -34,11 +57,11 @@ pub fn tee(
     let out = child
         .stdout
         .take()
-        .map(|s| thread::spawn(move || forward(s, io::stdout())));
+        .map(|s| thread::spawn(move || forward(s, live.then(io::stdout))));
     let err = child
         .stderr
         .take()
-        .map(|s| thread::spawn(move || forward(s, io::stderr())));
+        .map(|s| thread::spawn(move || forward(s, live.then(io::stderr))));
     let status = child.wait()?;
     let collect = |h: Option<thread::JoinHandle<Option<Vec<u8>>>>| h?.join().ok()?;
     Ok(Run {
@@ -48,7 +71,7 @@ pub fn tee(
     })
 }
 
-fn forward(mut from: impl Read, mut to: impl Write) -> Option<Vec<u8>> {
+fn forward<W: Write>(mut from: impl Read, mut to: Option<W>) -> Option<Vec<u8>> {
     let mut seen = Vec::new();
     let mut buf = [0u8; 8192];
     loop {
@@ -57,6 +80,8 @@ fn forward(mut from: impl Read, mut to: impl Write) -> Option<Vec<u8>> {
             return Some(seen);
         }
         seen.extend_from_slice(&buf[..n]);
-        let _ = to.write_all(&buf[..n]).and_then(|()| to.flush());
+        if let Some(to) = to.as_mut() {
+            let _ = to.write_all(&buf[..n]).and_then(|()| to.flush());
+        }
     }
 }

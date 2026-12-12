@@ -44,6 +44,9 @@ const DROPPED_WITH_VALUE: &[&str] = &[
     "--jobs",
     "-j",
     "--color",
+    "--config",
+    "--artifact-dir",
+    "--out-dir",
 ];
 const DROPPED: &[&str] = &[
     "--fix",

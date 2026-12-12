@@ -31,3 +31,4 @@ crates/kiln-rustc/src/call/spool.rs crates/kiln-rustc/src/proofs/parsers.rs
 crates/kiln-spec/src/plan.rs crates/kiln-spec/src/proofs.rs
 crates/kiln-spec/src/run.rs verification/tla/Speculation.tla
 crates/kiln-spec/src/cancel.rs verification/tla/Speculation.tla
+crates/kiln-rustc/src/call/sandbox.rs crates/kiln/tests/clippy.rs

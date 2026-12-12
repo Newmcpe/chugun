@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use crate::digest::K1;
 use crate::error::{Context, Result};
 
-pub use admit::{Admitted, Priority, admit};
+pub use admit::{Admitted, Priority, Reserve, admit, reserve};
 pub use flight::{Flight, Interest, Owner, Resolved, resolve};
 pub use gc::GcGuard;
 pub use lease::{Lease, LeaseScan};

@@ -15,6 +15,10 @@ fn argument() -> impl Strategy<Value = String> {
         Just("--target-dir=/x".to_owned()),
         Just("--message-format".to_owned()),
         Just("json".to_owned()),
+        Just("--config".to_owned()),
+        Just("--config=build.rustflags=[]".to_owned()),
+        Just("--artifact-dir=/x".to_owned()),
+        Just("--out-dir".to_owned()),
         Just("-j".to_owned()),
         Just("-j16".to_owned()),
         Just("--".to_owned()),
@@ -42,7 +46,7 @@ proptest! {
         let head = &args[..separator];
         prop_assert_eq!(head.iter().filter(|a| *a == "--locked").count(), 1);
         prop_assert_eq!(head.iter().filter(|a| *a == "--offline").count(), 1);
-        prop_assert!(!head.iter().any(|a| a == "--fix" || a.starts_with("--target-dir") || a.starts_with("--message-format")));
+        prop_assert!(!head.iter().any(|a| a == "--fix" || a.starts_with("--target-dir") || a.starts_with("--message-format") || a.starts_with("--config") || a.starts_with("--artifact-dir") || a.starts_with("--out-dir")));
         prop_assert_eq!(head.iter().filter(|a| *a == "-j").count(), 1);
         if test_build {
             prop_assert!(!args.iter().any(|a| a == "--"));

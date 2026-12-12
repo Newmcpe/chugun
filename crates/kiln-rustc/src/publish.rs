@@ -71,6 +71,10 @@ pub enum Unpublished {
     /// A source file names a lint of the clippy `cargo` group.
     ClippyCargoLint(PathBuf),
     ClippyConfUnreadable,
+    /// The driver forked, as the lints of the clippy `cargo` group do.
+    ClippyForked,
+    /// The platform has no sandbox that stops a fork of the driver.
+    ClippyUnfenced,
     /// A diagnostic names a file that rustc wrote under the target directory.
     DiagnosticFile,
 }
@@ -110,6 +114,8 @@ impl fmt::Display for Unpublished {
             Self::ClippyConfUnreadable => {
                 f.write_str("a clippy configuration candidate cannot be read")
             }
+            Self::ClippyForked => f.write_str("the clippy driver started a subprocess"),
+            Self::ClippyUnfenced => f.write_str("the platform cannot stop a fork of the driver"),
             Self::DiagnosticFile => {
                 f.write_str("a diagnostic names a file under the target directory")
             }

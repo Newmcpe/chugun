@@ -16,6 +16,10 @@ pub struct Admitted {
     reserve: Option<SlotGuard>,
 }
 
+/// The speculative slot of a pre-run call. The wrapper takes it before the flight lock, so a
+/// pre-run that waits for it never holds a lock that a real call needs.
+pub struct Reserve(SlotGuard);
+
 /// A real call takes any compile slot. A speculative call needs a speculative slot first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Priority {
@@ -31,6 +35,20 @@ impl Priority {
             Self::Speculative
         } else {
             Self::Real
+        }
+    }
+}
+
+/// Takes the speculative slot of a speculative call. A real call needs none.
+///
+/// # Errors
+/// Returns an error when a slot lock call fails.
+pub fn reserve(coord: &Coord, priority: Priority) -> Result<Option<Reserve>> {
+    match priority {
+        Priority::Real => Ok(None),
+        Priority::Speculative => {
+            let slots = coord.speculative_slots(slot_count());
+            wait_for_reserve(&slots, process::id() as usize).map(|g| Some(Reserve(g)))
         }
     }
 }
@@ -54,11 +72,16 @@ impl Admitted {
 ///
 /// # Errors
 /// Returns an error when a slot lock call fails.
-pub fn admit(coord: &Coord, stats: &Stats, priority: Priority) -> Result<Admitted> {
-    admit_with(coord, stats, priority, slot_count())
+pub fn admit(coord: &Coord, stats: &Stats, reserve: Option<Reserve>) -> Result<Admitted> {
+    admit_with(coord, stats, reserve, slot_count())
 }
 
-fn admit_with(coord: &Coord, stats: &Stats, priority: Priority, count: usize) -> Result<Admitted> {
+fn admit_with(
+    coord: &Coord,
+    stats: &Stats,
+    reserve: Option<Reserve>,
+    count: usize,
+) -> Result<Admitted> {
     let slots = coord.slots(count);
     let start = process::id() as usize;
     let floor = memory::min_free_bytes();
@@ -72,10 +95,7 @@ fn admit_with(coord: &Coord, stats: &Stats, priority: Priority, count: usize) ->
         stats.add(Stat::MemoryWait(memory_wait.elapsed()));
     }
     trace::event(format_args!("mem {}", slots.count()));
-    let reserve = match priority {
-        Priority::Real => None,
-        Priority::Speculative => Some(wait_for_reserve(&coord.speculative_slots(count), start)?),
-    };
+    let reserve = reserve.map(|r| r.0);
     let slot_wait = Instant::now();
     let mut slot_waited = false;
     loop {
@@ -112,13 +132,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let coord = Coord::open(dir.path()).unwrap();
         let stats = Stats::new(dir.path());
-        let first = admit_with(&coord, &stats, Priority::Speculative, 2).unwrap();
+        let spec = wait_for_reserve(&coord.speculative_slots(2), 0).unwrap();
+        let first = admit_with(&coord, &stats, Some(Reserve(spec)), 2).unwrap();
         let reserve = coord.speculative_slots(2);
         assert!(
             reserve.try_acquire(0).unwrap().is_none(),
             "the one speculative slot is taken"
         );
-        let real = admit_with(&coord, &stats, Priority::Real, 2).unwrap();
+        let real = admit_with(&coord, &stats, None, 2).unwrap();
         assert_eq!(coord.slots(2).busy().unwrap(), 2);
         drop(first);
         assert!(reserve.try_acquire(0).unwrap().is_some());

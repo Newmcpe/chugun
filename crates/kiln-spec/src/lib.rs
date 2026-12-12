@@ -39,6 +39,19 @@ pub fn launch(command: &str, user: &[OsString]) {
         .spawn();
 }
 
+/// Stops the live pre-runs of the current worktree. A real command calls it before it runs, so
+/// a pre-run never holds a flight lock or a slot that the real command needs.
+pub fn cancel_here() {
+    let here = store_root()
+        .ok()
+        .zip(std::env::current_dir().and_then(|c| c.canonicalize()).ok());
+    if let Some((store, cwd)) = here
+        && let Ok(dir) = state::Dir::open(&store, &cwd)
+    {
+        cancel::cancel(&store, Some(&dir));
+    }
+}
+
 /// `kiln spec run|cancel`.
 pub fn main(args: &[String]) -> ExitCode {
     match args.first().map(String::as_str) {

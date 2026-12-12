@@ -226,6 +226,24 @@ fn a_crate_that_became_primary_is_never_answered_by_a_lint_free_record() {
         events.is_empty(),
         "a cargo fix call leaves no record: {events:?}"
     );
+    let (_, events) = driver_call(&root, &store, &[("CLIPPY_DISABLE_DOCS_LINKS", "1")]);
+    assert_eq!(
+        events,
+        ["miss-published a"],
+        "every CLIPPY_ variable is keyed"
+    );
+    for args in [
+        "__CLIPPY_HACKERY__--no-deps__CLIPPY_HACKERY__-W__CLIPPY_HACKERY__clippy::cargo__CLIPPY_HACKERY__",
+        "-Aclippy::multiple_crate_versions",
+    ] {
+        let (_, events) = driver_call(&root, &store, &[("CLIPPY_ARGS", args)]);
+        assert!(events.is_empty(), "{args}: {events:?}");
+    }
+    let (_, events) = driver_call(&root, &store, &[("CLIPPY_CONF_DIR", "")]);
+    assert!(
+        events.is_empty(),
+        "an empty CLIPPY_CONF_DIR is not cached: {events:?}"
+    );
     let (changed, events) = driver_call(
         &root,
         &store,
@@ -258,6 +276,28 @@ fn a_crate_that_enables_the_cargo_group_is_never_cached() {
             .collect();
         assert_eq!(a, ["miss-unpublished a", "miss-unpublished a"], "{source}");
     }
+}
+
+#[test]
+fn a_cargo_lint_in_a_spelling_that_no_scan_reads_is_never_cached() {
+    let (_dir, base, store) = fixture();
+    let root = base.join("ws");
+    workspace(
+        &root,
+        "#![cfg_attr(all(), warn(clippy :: /* odd */ cargo))]\npub fn a() -> u32 { 1 }\n",
+    );
+    for _ in 0..2 {
+        let run = cargo(&root, Some(&store), &["clippy"]);
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        fs::remove_dir_all(root.join("target")).unwrap();
+    }
+    let log = fs::read_to_string(store.join("kiln.log")).unwrap();
+    let forked = log
+        .lines()
+        .filter(|l| l.contains("miss-unpublished") && l.contains("started a subprocess"))
+        .count();
+    assert_eq!(forked, 2, "{log}");
+    assert!(!events(&store).iter().any(|e| e == "miss-published a"));
 }
 
 #[test]

@@ -259,6 +259,12 @@ fn environment(g: &Gather<'_>) -> Vec<EnvInput> {
     let mut names: BTreeSet<EnvName> = KEY_ENV.iter().map(|n| EnvName((*n).to_owned())).collect();
     if g.clippy.is_some() {
         names.extend(clippy::ENV.iter().map(|n| EnvName((*n).to_owned())));
+        names.extend(
+            std::env::vars_os()
+                .filter_map(|(k, _)| k.into_string().ok())
+                .filter(|k| k.starts_with("CLIPPY_"))
+                .map(EnvName),
+        );
     }
     names.extend(
         std::env::vars_os()

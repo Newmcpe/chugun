@@ -30,7 +30,8 @@ use crate::link_report::Scratch;
 use crate::manifest;
 use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
-use crate::publish::{self, Miss, Published};
+use crate::publish::{self, Miss, Published, Unpublished};
+use crate::sandbox;
 use crate::session::{self, Session};
 use crate::spool::{self, Outcome as SpoolOutcome};
 use crate::toolchain::{Channel, Toolchain};
@@ -182,6 +183,8 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
     };
     let coord = Coord::open(&services.root).map_err(internal(Stage::Setup))?;
     let stats = Stats::new(&services.root);
+    let reserve =
+        coord::reserve(&coord, coord::Priority::from_env()).map_err(internal(Stage::Setup))?;
     let _lease = take_lease(&coord, &services, &cwd, &k1).map_err(internal(Stage::Setup))?;
     let _interest = coord.interest(&k1).map_err(internal(Stage::Setup))?;
     let mut audited = None;
@@ -212,8 +215,7 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
             Resolved::Compile(owner) => Some(owner),
         }
     };
-    let slot = coord::admit(&coord, &stats, coord::Priority::from_env())
-        .map_err(internal(Stage::Setup))?;
+    let slot = coord::admit(&coord, &stats, reserve).map_err(internal(Stage::Setup))?;
     let prepared = Prepared {
         owner: flight.as_ref(),
         slot: &slot,
@@ -341,6 +343,14 @@ fn clippy_identity(
     if !clippy::is_sysroot_driver(path, toolchain) {
         return Err(RustcPolicy::ClippyDriverOutsideSysroot(path.to_path_buf()).into());
     }
+    if std::env::var_os("CLIPPY_CONF_DIR").is_some_and(|v| v.is_empty()) {
+        return Err(RustcPolicy::ClippyEmptyConfDir.into());
+    }
+    if let Some(sysroot) = std::env::var_os("SYSROOT")
+        && std::fs::canonicalize(&sysroot).ok() != std::fs::canonicalize(&toolchain.sysroot).ok()
+    {
+        return Err(RustcPolicy::ClippySysrootOverride.into());
+    }
     let clippy_args = std::env::var_os("CLIPPY_ARGS");
     if clippy::enables_cargo_group(&unit.opts, clippy_args.as_deref()) {
         return Err(RustcPolicy::ClippyCargoGroup.into());
@@ -458,6 +468,19 @@ fn pwd_alias(cwd: &Path) -> Option<PathBuf> {
     (pwd != cwd && pwd.canonicalize().ok().as_deref() == Some(cwd)).then_some(pwd)
 }
 
+fn stdin_of(p: &Prepared<'_>) -> Result<Stdio> {
+    match p.owner {
+        Some(owner) => owner.child_stdin(),
+        None => Ok(Stdio::inherit()),
+    }
+}
+
+fn forward_captured(run: &run::Run) {
+    use std::io::Write as _;
+    let _ = std::io::stdout().write_all(run.stdout.as_deref().unwrap_or_default());
+    let _ = std::io::stderr().write_all(run.stderr.as_deref().unwrap_or_default());
+}
+
 fn run_and_publish(
     s: &Session<'_>,
     rustc: &OsString,
@@ -480,18 +503,36 @@ fn run_and_publish(
     if s.toolchain.channel == Channel::Unstable && !has_binary_dep_depinfo(s.unit) {
         run_args.push("-Zbinary-dep-depinfo".into());
     }
-    let stdin = match p.owner {
-        Some(owner) => owner.child_stdin()?,
-        None => Stdio::inherit(),
-    };
     let run_start = Nanos::now();
-    let run = run::tee(
-        p.driver.unwrap_or(rustc),
-        &run_args,
-        stdin,
-        p.slot.handover()?,
-    )
-    .context("start rustc")?;
+    let program = p.driver.unwrap_or(rustc);
+    let fence = p
+        .driver
+        .filter(|_| !s.unit.is_executable())
+        .and_then(|d| sandbox::wrap(d, &run_args));
+    let mut unpublished =
+        (p.driver.is_some() && fence.is_none()).then_some(Unpublished::ClippyUnfenced);
+    let run = match &fence {
+        Some((program, args)) => {
+            let run = run::capture(program, args, stdin_of(p)?, p.slot.handover()?)
+                .context("start clippy-driver")?;
+            if run.code.is_some() {
+                forward_captured(&run);
+                run
+            } else {
+                unpublished = Some(Unpublished::ClippyForked);
+                run::tee(
+                    p.driver.unwrap_or(rustc),
+                    &run_args,
+                    stdin_of(p)?,
+                    p.slot.handover()?,
+                )
+                .context("start rustc")?
+            }
+        }
+        None => {
+            run::tee(program, &run_args, stdin_of(p)?, p.slot.handover()?).context("start rustc")?
+        }
+    };
     let exit = if run.code == Some(0) { "ok" } else { "fail" };
     coord::trace::event(format_args!("exit {exit}"));
     let Some(code) = run.code else {
@@ -512,6 +553,10 @@ fn run_and_publish(
     }
     if code != 0 {
         log.event(Event::MissFailed, &label, &format_args!("exit={code}"));
+        return Ok(Outcome::Done(status));
+    }
+    if let Some(why) = unpublished {
+        log_unpublished(&log, &label, &why);
         return Ok(Outcome::Done(status));
     }
     let miss = Miss {

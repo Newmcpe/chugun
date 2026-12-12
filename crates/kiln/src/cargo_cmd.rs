@@ -14,6 +14,7 @@ pub fn run(subcommand: &str, args: &[String]) -> ExitCode {
             std::path::Path::new(&other).display()
         );
     }
+    kiln_spec::cancel_here();
     let status = Command::new("cargo")
         .arg(subcommand)
         .args(args)

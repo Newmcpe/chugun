@@ -22,6 +22,9 @@ pub const ENV: &[&str] = &[
     "SYSROOT",
 ];
 
+/// The separator that `cargo clippy` puts between the words of `CLIPPY_ARGS`.
+const HACKERY: &str = "__CLIPPY_HACKERY__";
+
 const CONF_NAMES: [&str; 2] = [".clippy.toml", "clippy.toml"];
 
 /// The members of `clippy::cargo`. That group runs `cargo metadata`, whose answer depends on
@@ -29,6 +32,7 @@ const CONF_NAMES: [&str; 2] = [".clippy.toml", "clippy.toml"];
 const CARGO_LINTS: &[&str] = &[
     "cargo",
     "cargo_common_metadata",
+    "lint_groups_priority",
     "multiple_crate_versions",
     "negative_feature_names",
     "redundant_feature_names",
@@ -53,23 +57,39 @@ pub fn identity(driver: &Path, cache: &DigestCache) -> Result<Digest> {
     Ok(h.finish())
 }
 
-fn normalized(text: &str) -> String {
-    text.replace('-', "_")
+/// Drops the blanks around `::`, so that `clippy :: cargo` reads as `clippy::cargo`.
+fn joined(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending = String::new();
+    for c in text.chars() {
+        if c.is_whitespace() {
+            pending.push(c);
+            continue;
+        }
+        if !(c == ':' || out.ends_with(':')) {
+            out.push_str(&pending);
+        }
+        pending.clear();
+        out.push(c);
+    }
+    out.push_str(&pending);
+    out
+}
+
+fn token_names_cargo_lint(token: &str) -> bool {
+    let flag = ["-W", "-A", "-D", "-F"]
+        .iter()
+        .find_map(|f| token.strip_prefix(f))
+        .unwrap_or(token);
+    let name = flag.replace('-', "_");
+    let name = name.strip_prefix("clippy::").unwrap_or(&name);
+    CARGO_LINTS.contains(&name) && (name != "cargo" || flag.starts_with("clippy::"))
 }
 
 fn names_cargo_lint(text: &str) -> bool {
-    let text = normalized(text);
-    let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-    CARGO_LINTS.iter().any(|lint| {
-        let needle = if *lint == "cargo" {
-            "clippy::cargo"
-        } else {
-            lint
-        };
-        text.match_indices(needle).any(|(at, _)| {
-            !word(text[..at].chars().next_back()) && !word(text[at + needle.len()..].chars().next())
-        })
-    })
+    joined(&text.replace(HACKERY, " "))
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | ':')))
+        .any(token_names_cargo_lint)
 }
 
 /// True when the flags or `CLIPPY_ARGS` enable a lint of the `cargo` group.
@@ -149,6 +169,14 @@ mod tests {
             "clippy::cargo-common-metadata",
             "#![warn(clippy::multiple_crate_versions)]",
             "-W clippy::wildcard-dependencies",
+            "-W__CLIPPY_HACKERY__clippy::cargo__CLIPPY_HACKERY__",
+            "__CLIPPY_HACKERY__--no-deps__CLIPPY_HACKERY__-Dclippy::cargo",
+            "-Aclippy::multiple_crate_versions",
+            "-Fcargo_common_metadata",
+            "--warn=clippy::cargo",
+            "--force-warn=clippy::cargo",
+            "#![warn(clippy :: cargo)]",
+            "#![warn(\n    clippy\n    ::\n    wildcard_dependencies,\n)]",
         ] {
             assert!(names_cargo_lint(text), "{text}");
         }
@@ -157,6 +185,9 @@ mod tests {
             "cargo_metadata_is_a_word",
             "unused_cargo",
             "cargo",
+            "-Wclippy::pedantic",
+            "__CLIPPY_HACKERY__--no-deps__CLIPPY_HACKERY__",
+            "clippy :: pedantic",
         ] {
             assert!(!names_cargo_lint(text), "{text}");
         }
