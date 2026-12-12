@@ -205,6 +205,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiln-fence"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "kiln-gc"
 version = "0.1.0"
 dependencies = [

@@ -57,6 +57,9 @@ The fault model is a SIGKILL of any process at any step. A power loss is not par
 | 28 | A pre-run holds at most N-1 compile slots, publishes only from inputs that did not change, never publishes after a cancel, takes its speculative slot before the flight lock so a real call never waits behind a pre-run that waits for a slot, and holds no flight lock after a cancel. | `coord::admit`, `kiln-spec` | Model-checked (`AgentSlotLeft`, `PublishedMatchesInputs`, `NoPublishFromCancelled`, `NoPriorityInversion`, `CancelFreesFlight`), mutants `m-no-reserve`, `m-no-reread`, `m-flight-before-slot`, `m-orphan-publishes`. Example test for the slot rule and for cancel. | `verification/tla/Speculation.tla`; `kiln/tests/spec.rs`; `coord/admit.rs` | Fast, larger on demand |
 | 29 | The arguments of a pre-run always hold `--locked` and `--offline`, one `-j 2`, and never `--fix`, `--target-dir` or `--message-format`. | `plan::cargo_args` | Property-tested | `kiln-spec/src/proofs.rs` | Fast |
 | 30 | The spool parser never panics, refuses a foreign version and reads back what the wrapper writes. | `call/spool.rs` | Property-tested | `kiln-rustc/src/proofs/parsers.rs` | Fast |
+| 31 | The fence profile grants each outermost root once, and every deny of it kills the caller. The profile denies `file-test-existence` and `process-fork`, and each path-free allow is in a reviewed list. | `kiln-fence::profile` | Property-tested on the rendered text | `kiln-fence/src/profile/proofs.rs` | Fast |
+| 32 | Each literal that the profile allows outside the sealed volume is a row of the test key. | `Profile::keyed_literals` | Property-tested on the rendered text | `kiln-fence/src/profile/proofs.rs` | Fast |
+| 33 | A fenced process that meets a denial dies of SIGKILL and gives no verdict. A new binary runs fenced at its first exec. | `kiln-fence::run`, the profile | Example tests with a compiled libtest fixture | `kiln-fence/tests/fence.rs` | Fast |
 
 ## Known windows
 

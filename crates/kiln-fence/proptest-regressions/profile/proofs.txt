@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 823e04af4ebbc2c76f1fbea07730ca6572ee5aa1c4879a806308737ef36171e3 # shrinks to g = Grants { exec_dir: "/state/exec/0123", binary: "t-abc", roots: ["/work/d/a/a"], temp: None, images: [], denied_trees: ["/work/d/a/a"], denied_files: [] }

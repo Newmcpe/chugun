@@ -32,3 +32,5 @@ crates/kiln-spec/src/plan.rs crates/kiln-spec/src/proofs.rs
 crates/kiln-spec/src/run.rs verification/tla/Speculation.tla
 crates/kiln-spec/src/cancel.rs verification/tla/Speculation.tla
 crates/kiln-rustc/src/call/sandbox.rs crates/kiln/tests/clippy.rs
+crates/kiln-fence/src/profile/ crates/kiln-fence/src/profile/proofs.rs crates/kiln-fence/tests/fence.rs
+crates/kiln-fence/src/run.rs crates/kiln-fence/tests/fence.rs
