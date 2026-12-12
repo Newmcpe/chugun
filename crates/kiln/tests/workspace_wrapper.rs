@@ -85,7 +85,12 @@ struct Run {
 }
 
 fn check(root: &Path, store: Option<&Path>) -> Run {
+    check_env(root, store, &[])
+}
+
+fn check_env(root: &Path, store: Option<&Path>, env: &[(&str, &str)]) -> Run {
     let mut cmd = Command::new("cargo");
+    cmd.envs(env.iter().copied());
     cmd.args(["check", "--message-format", "short"])
         .current_dir(root)
         .env("CARGO_INCREMENTAL", "0")
@@ -301,4 +306,170 @@ fn a_vanished_dependency_side_file_makes_the_dependent_miss() {
     );
     assert!(!events(&store).contains(&"hit b".to_owned()));
     assert_eq!(published_b(&store), 2);
+}
+
+const MODE_B: &str = "[[workspace-wrapper]]\nscript = \"scripts/rustc-wrapper\"\nbinary = \"scripts/fake-driver\"\nsidecar = \"fake-lint.json\"\nmode = \"kiln-runs-driver\"\n";
+
+const NO_WRAPPER: (&str, &str) = ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", "");
+
+fn mode_b_workspace(root: &Path) {
+    workspace(root, false);
+    write(root, "kiln.toml", MODE_B, false);
+}
+
+#[test]
+fn kiln_running_the_driver_shares_workspace_units_between_worktrees() {
+    let (_dir, base, store) = fixture();
+    let (one, two, plain) = (base.join("one"), base.join("two"), base.join("plain"));
+    mode_b_workspace(&one);
+    mode_b_workspace(&two);
+    workspace(&plain, false);
+    let first = check_env(&one, Some(&store), &[NO_WRAPPER]);
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    let replayed = check_env(&two, Some(&store), &[NO_WRAPPER]);
+    let real = check(&plain, None);
+    assert_eq!(warnings(&replayed), warnings(&real), "{}", replayed.stderr);
+    assert_eq!(warnings(&real).len(), 2);
+    let events = events(&store);
+    assert!(events.contains(&"hit a".to_owned()), "{events:?}");
+    assert!(events.contains(&"hit b".to_owned()), "{events:?}");
+    assert_eq!(side_files(&two.join("target")).len(), 2);
+}
+
+#[test]
+fn kiln_runs_the_driver_for_exactly_the_members_that_cargo_counts() {
+    let (_dir, base, store) = fixture();
+    let (tree, plain) = (base.join("tree"), base.join("plain"));
+    for root in [&tree, &plain] {
+        workspace(root, false);
+        write(
+            root,
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"a\", \"b\"]\nexclude = [\"x\"]\nresolver = \"3\"\n",
+            false,
+        );
+        write(
+            root,
+            "b/Cargo.toml",
+            "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[dependencies]\na = { path = \"../a\" }\nx = { path = \"../x\" }\ny = { path = \"../y\" }\n",
+            false,
+        );
+        write(
+            root,
+            "b/src/lib.rs",
+            "pub fn b() -> u32 { a::a() + x::x() + y::y() }\n",
+            false,
+        );
+        for name in ["x", "y"] {
+            write(
+                root,
+                &format!("{name}/Cargo.toml"),
+                &format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+                false,
+            );
+            write(
+                root,
+                &format!("{name}/src/lib.rs"),
+                &format!("pub fn {name}() -> u32 {{ 1 }}\n"),
+                false,
+            );
+        }
+    }
+    write(&tree, "kiln.toml", MODE_B, false);
+    let run = check_env(&tree, Some(&store), &[NO_WRAPPER]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let real = check(&plain, None);
+    let mut ours = warnings(&run);
+    let mut theirs = warnings(&real);
+    ours.sort_unstable();
+    theirs.sort_unstable();
+    assert_eq!(ours, theirs, "{}", run.stderr);
+    assert!(ours.iter().any(|w| w.contains("ran on y")), "{ours:?}");
+    assert!(!ours.iter().any(|w| w.contains("ran on x")), "{ours:?}");
+}
+
+const FAKE_LINTS_MAIN: &str = r####"fn main() {
+    let status = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(BODY)
+        .arg("fake")
+        .args(std::env::args().skip(1))
+        .status()
+        .unwrap();
+    std::process::exit(status.code().unwrap_or(1));
+}
+const BODY: &str = r###"@@BODY@@"###;
+"####;
+
+fn fake_lints(root: &Path) {
+    write(
+        root,
+        "lints/Cargo.toml",
+        "[workspace]\n[package]\nname = \"mcrs_lint\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[[bin]]\nname = \"mcrs-lint-driver\"\npath = \"src/main.rs\"\n",
+        false,
+    );
+    write(
+        root,
+        "lints/Cargo.lock",
+        "version = 4\n\n[[package]]\nname = \"mcrs_lint\"\nversion = \"0.1.0\"\n",
+        false,
+    );
+    write(
+        root,
+        "lints/rust-toolchain.toml",
+        "[toolchain]\nchannel = \"stable\"\n",
+        false,
+    );
+    let body = DRIVER.replace("#!/bin/sh\n", "");
+    write(
+        root,
+        "lints/src/main.rs",
+        &FAKE_LINTS_MAIN.replace("@@BODY@@", &body),
+        false,
+    );
+}
+
+#[test]
+fn the_stable_path_wrapper_gives_a_hit_in_another_worktree_with_or_without_kiln() {
+    let (_dir, base, store) = fixture();
+    let bin = base.join("bin");
+    let installed = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["mcrs-lint", "install", "--dir"])
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(installed.status.success());
+    let script = bin.join("rustc-wrapper");
+    let lint_cache = base.join("lint-cache");
+    let env = [
+        (
+            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+            script.to_str().unwrap(),
+        ),
+        ("MCRS_LINT_CACHE", lint_cache.to_str().unwrap()),
+    ];
+    let (one, two, plain) = (base.join("one"), base.join("two"), base.join("plain"));
+    for root in [&one, &two, &plain] {
+        workspace(root, false);
+        fs::remove_file(root.join(".cargo/config.toml")).unwrap();
+        fake_lints(root);
+    }
+    for root in [&one, &two] {
+        let declaration = format!(
+            "[[workspace-wrapper]]\nscript = \"{}\"\nbinary-from-script = true\nsidecar = \"fake-lint.json\"\n",
+            script.display()
+        );
+        write(root, "kiln.toml", &declaration, false);
+    }
+    let first = check_env(&one, Some(&store), &env);
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    let replayed = check_env(&two, Some(&store), &env);
+    let real = check_env(&plain, None, &env);
+    assert_eq!(warnings(&replayed), warnings(&real), "{}", replayed.stderr);
+    assert_eq!(warnings(&real).len(), 2);
+    let events = events(&store);
+    assert!(events.contains(&"hit a".to_owned()), "{events:?}");
+    assert!(events.contains(&"hit b".to_owned()), "{events:?}");
+    let built = fs::read_dir(&lint_cache).unwrap().flatten().count();
+    assert_eq!(built, 1, "the driver is built once for all worktrees");
 }

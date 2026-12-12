@@ -18,6 +18,7 @@ pub enum RustcPolicy {
     ClippySysrootOverride,
     ClippyEmptyConfDir,
     WorkspaceDriverMissing(PathBuf),
+    MembershipUnknown,
     CargoFix,
 }
 
@@ -54,6 +55,7 @@ impl RustcPolicy {
             Self::ClippyCargoGroup => "clippy-cargo-group".into(),
             Self::ClippySysrootOverride => "clippy-sysroot-override".into(),
             Self::ClippyEmptyConfDir => "clippy-empty-conf-dir".into(),
+            Self::MembershipUnknown => "membership-unknown".into(),
             Self::WorkspaceDriverMissing(_) => "workspace-driver-missing".into(),
             Self::CargoFix => "cargo-fix".into(),
         }
@@ -132,6 +134,9 @@ impl fmt::Display for RustcPolicy {
                     "the declared workspace driver {} is not built",
                     p.display()
                 )
+            }
+            Self::MembershipUnknown => {
+                f.write_str("Cargo did not say whether the package is a workspace member")
             }
             Self::CargoFix => f.write_str("cargo fix may rewrite the sources"),
         }

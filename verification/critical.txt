@@ -43,3 +43,4 @@ crates/kiln-facts/src/index.rs crates/kiln-facts/src/index_tests.rs
 crates/kiln-facts/src/query.rs crates/kiln/tests/oindex.rs
 crates/kiln-facts/src/session.rs crates/kiln/tests/oindex.rs
 crates/kiln-rustc/src/call/workspace.rs crates/kiln/tests/workspace_wrapper.rs
+crates/kiln-rustc/src/call/members.rs crates/kiln/tests/workspace_wrapper.rs

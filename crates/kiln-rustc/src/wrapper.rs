@@ -28,6 +28,7 @@ use crate::key::{self, DriverKey, DriverKind};
 use crate::link::{self, LinkInput};
 use crate::link_report::Scratch;
 use crate::manifest;
+use crate::members;
 use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
 use crate::publish::{self, Miss, Published, Unpublished};
@@ -51,7 +52,12 @@ pub fn is_wrapper_invocation(args: &[OsString]) -> bool {
 
 /// Entry point as `RUSTC_WRAPPER`. `args[0]` is the rustc path.
 pub fn main(args: &[OsString]) -> ExitCode {
-    let call = Call::split(args);
+    let mut call = Call::split(args);
+    let engaged = engage_driver(&call);
+    if let Some((script, unsure)) = &engaged {
+        call.driver = Some(script);
+        call.unsure = *unsure;
+    }
     let plain = proc_macro_args(call.rustc, call.rest).unwrap_or_else(|| call.rest.to_vec());
     let mut exec_args: Vec<OsString> = call
         .driver
@@ -73,6 +79,8 @@ struct Call<'a> {
     driver: Option<&'a OsString>,
     rustc: &'a OsString,
     rest: &'a [OsString],
+    /// The project asked kiln to run the driver, and Cargo did not say if the unit needs it.
+    unsure: bool,
 }
 
 impl<'a> Call<'a> {
@@ -85,13 +93,35 @@ impl<'a> Call<'a> {
                 driver: None,
                 rustc: &args[0],
                 rest: &args[1..],
+                unsure: false,
             };
         }
         Self {
             driver: Some(&args[0]),
             rustc: &args[1],
             rest: &args[2..],
+            unsure: false,
         }
+    }
+}
+
+/// With `mode = "kiln-runs-driver"`, Cargo passes no workspace wrapper and kiln runs the
+/// script in its place for each workspace member. A unit whose membership Cargo cannot
+/// state runs with the driver and never caches.
+fn engage_driver(call: &Call<'_>) -> Option<(OsString, bool)> {
+    if call.driver.is_some() || !call.rest.iter().any(|a| a == "--crate-name") {
+        return None;
+    }
+    let cwd = std::env::current_dir().ok()?;
+    let script = workspace::kiln_runs(&cwd).ok().flatten()?;
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from);
+    let membership = manifest_dir.map_or(members::Membership::Unknown, |dir| {
+        members::of(&dir, &cwd, cargo_home().as_deref())
+    });
+    match membership {
+        members::Membership::NotMember => None,
+        members::Membership::Member => Some((script.into_os_string(), false)),
+        members::Membership::Unknown => Some((script.into_os_string(), true)),
     }
 }
 
@@ -139,7 +169,7 @@ fn internal(stage: Stage) -> impl Fn(Error) -> Fallback {
 
 fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
     let (rustc, rest) = (call.rustc, call.rest);
-    refuse_cargo_fix()?;
+    refuse_call(call)?;
     let unit = args::classify(rest)?;
     let services = Services::open().map_err(internal(Stage::Setup))?;
     let toolchain =
@@ -345,7 +375,10 @@ fn declared_setup(
     }
 }
 
-fn refuse_cargo_fix() -> std::result::Result<(), Fallback> {
+fn refuse_call(call: &Call<'_>) -> std::result::Result<(), Fallback> {
+    if call.unsure {
+        return Err(RustcPolicy::MembershipUnknown.into());
+    }
     if std::env::var_os("__CARGO_FIX_PLZ").is_some() {
         return Err(RustcPolicy::CargoFix.into());
     }

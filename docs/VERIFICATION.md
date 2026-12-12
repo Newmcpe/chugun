@@ -70,7 +70,7 @@ The fault model is a SIGKILL of any process at any step. A power loss is not par
 | 41 | A query for a file that changed since its unit was indexed gives `Stale`. A refresh that fails never gives `Exact` for the changed file. | `kiln-facts::query`, `kiln-facts::session` | Example test through the `kiln` binary | `kiln/tests/oindex.rs` | Fast |
 | 42 | `rustc_private` and `extern crate rustc_` appear only in `crates/kiln-rx`. | repository | Structural check | `verification/structure.sh` | Fast |
 | 37 | A kept result replays without a run. A hidden change, a kill, a contract mismatch or a false clean never gives a stale result. | `kiln-test::runner` | Integration tests with fixture crates | `kiln/tests/testcache.rs` | Fast |
-| 38 | A workspace-wrapper record never answers a call whose script, driver binary, declared variables, declared files or side files differ. An undeclared wrapper is never cached. | `call/workspace.rs`, `key::fields`, `publish::sidecar_reads` | Example tests with a planted driver change. Property test of the key preimage with both driver kinds. | `kiln/tests/workspace_wrapper.rs`, `kiln-rustc/src/proofs/key.rs` | Fast |
+| 38 | A workspace-wrapper record never answers a call whose script, driver binary, declared variables, declared files or side files differ. An undeclared wrapper is never cached. kiln runs the driver for a unit exactly when Cargo counts its package as a member, and never caches a unit whose membership is unknown. | `call/workspace.rs`, `call/members.rs`, `key::fields`, `publish::sidecar_reads` | Example tests with a planted driver change. Property test of the key preimage with both driver kinds. | `kiln/tests/workspace_wrapper.rs`, `kiln-rustc/src/proofs/key.rs` | Fast |
 
 ## Known windows
 

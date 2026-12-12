@@ -16,7 +16,7 @@ mod proofs;
 mod publish;
 mod wrapper;
 
-use call::{clippy, sandbox, session, spool, toolchain, workspace};
+use call::{clippy, members, sandbox, session, spool, toolchain, workspace};
 use macros::{allowlist, manifest};
 
 pub use spool::main as spool_main;

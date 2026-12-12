@@ -270,15 +270,33 @@ files = ["lint.toml"]
 sidecar = "lint.json"
 ```
 
-- `script` is the program that Cargo runs. `binary` is the driver that the script runs. Both paths are relative to the directory of `kiln.toml`.
+- `script` is the program that Cargo runs. `binary` is the driver that the script runs. Both paths are relative to the directory of `kiln.toml`. A path that starts with `~/` is relative to `HOME`.
+- `binary-from-script = true` replaces `binary`. kiln then runs `<script> --print-driver` and reads the path of the driver from its stdout. A failure of that command makes the call pass through.
+- `mode` is `cargo-wrapper` (default) or `kiln-runs-driver`. See "Modes".
 - The identity of the wrapper is part of K1. It holds the digests of the script and of the binary, the value of each name in `env`, the digest or absence of each path in `files`, and the `sidecar` extension.
 - A `binary` that does not exist makes the call pass through with the reason `policy:workspace-driver-missing`. The script then prints its own "not built" error.
 - A declared wrapper runs without the fork guard of clippy, because a script may start subprocesses. The declaration states that the wrapper reads only rustc inputs, the listed variables and files, and the side files.
 - `sidecar` names a side file that the driver writes at `lib<crate><extra-filename>.<sidecar>` in the output directory, and reads at the same name next to each library that it loads. A fresh side file is an output of the record, so a hit restores it. The record holds a `file` or `absent` read for the side file of each `rlib` and `rmeta` that the unit loads, except the libraries of the sysroot.
 - The stdout, the stderr and the exit status of the wrapper are replayed as for rustc. A failed run stores nothing.
 - The wrapper is not run in the fence. A driver that reads another file, or a variable that the declaration does not list, makes a record wrong. Declare each read.
-- Cargo hashes the path of the workspace wrapper into the metadata of each workspace member. Two worktrees with different wrapper paths get different `-C metadata` values, so their workspace units never share a record. A second build in one worktree, after `cargo clean`, hits.
+- Cargo hashes the path of the workspace wrapper into the metadata of each workspace member. Two worktrees with different wrapper paths get different `-C metadata` values, so their workspace units never share a record. The modes below remove this limit.
 - `cargo clippy` sets `RUSTC_WORKSPACE_WRAPPER`, which replaces the wrapper of the Cargo configuration. A clippy call therefore never runs a declared wrapper.
+
+### Modes
+
+| Case | Cargo sees | Who runs the driver | Cross-worktree hits |
+|---|---|---|---|
+| kiln active, `mode = "kiln-runs-driver"` | `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` is empty, which overrides the tracked configuration | kiln, for each workspace member | yes |
+| kiln active, stable-path wrapper | `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` names a script at a fixed path, and `kiln.toml` declares it | the script | yes |
+| kiln not active, stable-path wrapper | the same script, no `kiln.toml` needed | the script | not applicable |
+| neither | the tracked wrapper of the worktree | the script of the worktree | no |
+
+- In `kiln-runs-driver` mode kiln runs `<script> <rustc> <args>` for a unit when its package is a workspace member. A call that has no `--crate-name`, such as `rustc -vV`, never runs the script.
+- kiln asks `cargo metadata --no-deps --offline` for the member list. Members are not only the `members` entries: a path dependency inside the workspace directory is a member unless `exclude` names it. Packages of a registry or a git checkout are never members and need no question.
+- When Cargo cannot answer, kiln runs the driver and does not cache the call (`policy:membership-unknown`).
+- `cargo clippy` sets its own workspace wrapper. The mode does not apply to it.
+- `kiln mcrs-lint install [--dir <directory>]` writes the stable-path script for the mcrs ECS lint driver, by default to `~/.local/mcrs/rustc-wrapper`. The script finds `lints/` above its working directory or `CARGO_MANIFEST_DIR`. It builds the driver once for each content hash of `lints/` and the toolchain into `$MCRS_LINT_CACHE` (default `~/.cache/mcrs-lints`). A lock directory and a rename make a concurrent first build safe. It then runs the driver as `scripts/rustc-wrapper` does.
+- A stable-path setup uses `script = "~/.local/mcrs/rustc-wrapper"` and `binary-from-script = true`. The script runs for each call that kiln declares, so it hashes `lints/` each time.
 
 ## Speculation
 

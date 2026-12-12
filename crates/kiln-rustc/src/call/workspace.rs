@@ -3,10 +3,12 @@
 //! The declaration names the script that Cargo runs, the binary that the script runs, the
 //! variables and files that the driver reads besides the inputs of rustc, and the extension of
 //! a side file that the driver writes next to the metadata of each crate and reads again for
-//! each crate that it loads.
+//! each crate that it loads. A declaration can also ask kiln to run the script for each
+//! workspace member, so that Cargo sees no workspace wrapper.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use serde::Deserialize;
 
@@ -20,11 +22,26 @@ struct ProjectFile {
     wrappers: Vec<Entry>,
 }
 
+#[derive(Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum Mode {
+    /// Cargo runs the script as the workspace wrapper.
+    #[default]
+    CargoWrapper,
+    /// Cargo runs no workspace wrapper. kiln runs the script for each workspace member.
+    KilnRunsDriver,
+}
+
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Entry {
     script: PathBuf,
-    binary: PathBuf,
+    binary: Option<PathBuf>,
+    /// The script prints the path of the binary for `--print-driver`.
+    #[serde(default)]
+    binary_from_script: bool,
+    #[serde(default)]
+    mode: Mode,
     #[serde(default)]
     env: Vec<String>,
     #[serde(default)]
@@ -45,37 +62,89 @@ pub enum Found {
     Declared(Declared),
 }
 
-/// The declaration for `script` in the nearest `kiln.toml` above `cwd`.
-///
-/// # Errors
-/// Returns an error when the file cannot be read or parsed, or a declared input is unreadable.
-pub fn find(script: &Path, cwd: &Path, cache: &DigestCache) -> Result<Found> {
+struct Project {
+    base: PathBuf,
+    entries: Vec<Entry>,
+}
+
+fn load(cwd: &Path) -> Result<Option<Project>> {
     let Some(file) = cwd
         .ancestors()
         .map(|d| d.join("kiln.toml"))
         .find(|p| p.is_file())
     else {
-        return Ok(Found::Undeclared);
+        return Ok(None);
     };
     let text = fs::read_to_string(&file).context(file.display())?;
     let parsed: ProjectFile = toml::from_str(&text).context(file.display())?;
-    let base = file.parent().unwrap_or(cwd);
+    Ok(Some(Project {
+        base: file.parent().unwrap_or(cwd).to_path_buf(),
+        entries: parsed.wrappers,
+    }))
+}
+
+fn resolve(base: &Path, path: &Path) -> PathBuf {
+    match path.strip_prefix("~") {
+        Ok(rest) => std::env::var_os("HOME")
+            .map_or_else(|| base.join(path), |home| PathBuf::from(home).join(rest)),
+        Err(_) => base.join(path),
+    }
+}
+
+/// The declaration for `script` in the nearest `kiln.toml` above `cwd`.
+///
+/// # Errors
+/// Returns an error when the file cannot be read or parsed, or a declared input is unreadable.
+pub fn find(script: &Path, cwd: &Path, cache: &DigestCache) -> Result<Found> {
+    let Some(project) = load(cwd)? else {
+        return Ok(Found::Undeclared);
+    };
     let Ok(wanted) = fs::canonicalize(cwd.join(script)) else {
         return Ok(Found::Undeclared);
     };
-    let Some(entry) = parsed
-        .wrappers
+    let entry = project
+        .entries
         .iter()
-        .find(|e| fs::canonicalize(base.join(&e.script)).is_ok_and(|p| p == wanted))
-    else {
-        return Ok(Found::Undeclared);
+        .find(|e| fs::canonicalize(resolve(&project.base, &e.script)).is_ok_and(|p| p == wanted));
+    match entry {
+        Some(entry) => declare(entry, &project.base, &wanted, cache),
+        None => Ok(Found::Undeclared),
+    }
+}
+
+/// The script that kiln runs in place of a workspace wrapper, when the project asks for it.
+///
+/// # Errors
+/// Returns an error when the file cannot be read or parsed.
+pub fn kiln_runs(cwd: &Path) -> Result<Option<PathBuf>> {
+    let Some(project) = load(cwd)? else {
+        return Ok(None);
     };
-    let binary = base.join(&entry.binary);
+    Ok(project
+        .entries
+        .iter()
+        .find(|e| e.mode == Mode::KilnRunsDriver)
+        .map(|e| resolve(&project.base, &e.script)))
+}
+
+fn declare(entry: &Entry, base: &Path, script: &Path, cache: &DigestCache) -> Result<Found> {
+    let binary = match (&entry.binary, entry.binary_from_script) {
+        (Some(path), false) => resolve(base, path),
+        (None, true) => match printed_binary(script) {
+            Some(path) => path,
+            None => return Ok(Found::BinaryMissing(script.to_path_buf())),
+        },
+        _ => {
+            return Err(Error::new(
+                "a workspace-wrapper entry needs either binary or binary-from-script",
+            ));
+        }
+    };
     let Ok(binary) = fs::canonicalize(&binary) else {
         return Ok(Found::BinaryMissing(binary));
     };
     let mut h = KeyHasher::new("workspace-wrapper/v1");
-    h.digest("script", &digest_of(&wanted, cache)?);
+    h.digest("script", &digest_of(script, cache)?);
     h.digest("binary", &digest_of(&binary, cache)?);
     for name in &entry.env {
         h.str("env-name", name);
@@ -85,7 +154,7 @@ pub fn find(script: &Path, cwd: &Path, cache: &DigestCache) -> Result<Found> {
         }
     }
     for file in &entry.files {
-        let path = base.join(file);
+        let path = resolve(base, file);
         h.str("file", &file.to_string_lossy());
         match cache.answer(&path) {
             Answer::Have(d) => h.digest("file-digest", &d),
@@ -104,6 +173,12 @@ pub fn find(script: &Path, cwd: &Path, cache: &DigestCache) -> Result<Found> {
         identity: h.finish(),
         sidecar: entry.sidecar.clone(),
     }))
+}
+
+fn printed_binary(script: &Path) -> Option<PathBuf> {
+    let out = Command::new(script).arg("--print-driver").output().ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    (out.status.success() && !text.trim().is_empty()).then(|| PathBuf::from(text.trim()))
 }
 
 fn digest_of(path: &Path, cache: &DigestCache) -> Result<Digest> {

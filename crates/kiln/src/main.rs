@@ -1,4 +1,5 @@
 mod cargo_cmd;
+mod mcrs_lint;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -19,6 +20,7 @@ Commands:
   test-runner  Target runner for nextest: <binary> <libtest args>
   gc         Delete unreferenced records and blobs of the store
   q          Definitions, references, types and symbols from rustc facts
+  mcrs-lint  Install the stable-path wrapper of the mcrs ECS lint driver
   help       Print this help
   --version  Print the version
 ";
@@ -47,6 +49,7 @@ fn main() -> ExitCode {
         Some("test-runner") => kiln_test::runner::main(&os_args[1..]),
         Some("gc") => kiln_gc::main(&args[1..]),
         Some("q") => kiln_facts::cli::main(&args[1..]),
+        Some("mcrs-lint") => mcrs_lint::main(&args[1..]),
         Some("--version" | "-V") => {
             println!("kiln {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
