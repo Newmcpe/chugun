@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Model-checks Coordinator.tla. Usage: check.sh fast|full
+# Model-checks Coordinator.tla and StoreGc.tla. Usage: check.sh fast|full
 # fast: the gate tier. full: larger configs, on demand.
 # A row passes only when TLC ends as expected: "No error has been found" for a
 # property that must hold, or the exact violation line for a mutant.
@@ -28,6 +28,7 @@ derive() {
   echo "$cfg"
 }
 
+module=Coordinator
 pids=()
 names=()
 # usage: row <name> <cfg path> <expected line>
@@ -39,7 +40,7 @@ row() {
     # TLC unpacks its standard modules into java.io.tmpdir. Parallel runs that share
     # one directory can read a half-written module and fail to parse.
     TLA_JAVA_OPTS="-XX:+UseParallelGC -Djava.io.tmpdir=$out/tmp-$name" nice -n 10 tlc -metadir "$out/meta-$name" -workers "${TLC_WORKERS:-2}" -nowarning \
-      -config "$cfg" "$here/Coordinator.tla" > "$out/$name.out" 2>&1 || true
+      -config "$cfg" "$here/$module.tla" > "$out/$name.out" 2>&1 || true
     if grep -qxF "$expect" "$out/$name.out"; then
       echo "ok   $name: $expect"
     else
@@ -91,6 +92,24 @@ mutant m-record-first     RecordHasBlobs    BlobsFirst=FALSE
 mutant m-write-in-place   NoPartialRecord   LinkPublish=FALSE
 mutant m-failure-record   FailOnlyOwn       OwnFailOnly=FALSE
 row m-try-claim "$(derive m-try-claim live-fast PROPERTY EventualTerminal BlockClaim=FALSE "$THREE" "$ONE_KEY")" "$TEMPORAL"
+
+# The store collector. Each mutant removes one guard of the code.
+module=StoreGc
+gc_mutant() {
+  local name=$1 prop=$2
+  shift 2
+  row "$name" "$(derive "$name" gc-fast INVARIANT "$prop" "$@")" "$(violated "$prop")"
+}
+if [ "$tier" = full ]; then
+  row gc-safety-full "$here/cfg/gc-full.cfg" "$PASS"
+else
+  row gc-safety "$here/cfg/gc-fast.cfg" "$PASS"
+fi
+gc_mutant m-gc-leased-record  NoLeasedDelete GuardLease=FALSE
+gc_mutant m-gc-rooted-record  NoRootedDelete GuardRoot=FALSE
+gc_mutant m-gc-referenced-blob RecordHasBlobs GuardRef=FALSE
+gc_mutant m-gc-no-publish-lock RecordHasBlobs PubLock=FALSE
+gc_mutant m-gc-no-lease-lock  NoLeasedDelete LeaseLock=FALSE
 
 failed=0
 for i in "${!pids[@]}"; do

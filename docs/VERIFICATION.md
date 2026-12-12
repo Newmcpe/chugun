@@ -47,6 +47,9 @@ The fault model is a SIGKILL of any process at any step. A power loss is not par
 | 18 | The parsers never panic. | `args::classify`, `args::proc_macro_call`, `DepInfo::parse`, `LinkReport::parse`, `decode_fingerprint`, the fingerprint JSON in `scan` | Property-tested on random input | `kiln-rustc/src/proofs/parsers.rs`, `kiln-sweep/src/proofs.rs` | Fast |
 | 19 | The parsers read back what the producer writes. | dep-info (rustc escaping), env values, ld64 `dependency_info`, fingerprint hex and fingerprint JSON | Property-tested against the format of the producer | same files | Fast |
 | 20 | A dep-info template expands to the original text under the same roots, and to the text of another worktree under its roots. | `DepInfo::template`, `expand_template` | Property-tested | `kiln-rustc/src/proofs/parsers.rs` `dep_info_template_expands_back` | Fast |
+| 21 | The collector never deletes a record whose key a live lease or an unexpired manifest holds. | `kiln-gc::collect`, `plan::plan` | Model-checked (`NoLeasedDelete`, `NoRootedDelete`), mutants `m-gc-leased-record`, `m-gc-rooted-record`, `m-gc-no-lease-lock`. Trace-validated. Property-tested on the plan. | `StoreGc.tla`; `kiln-gc/src/proofs.rs`; `kiln/tests/gc.rs` | Fast |
+| 22 | The collector never deletes a blob that a record names, and a publish never loses a blob to the collector. | `collect::sweep_blobs`, `Coord::gc_shared`, `publish::publish` | Model-checked (`RecordHasBlobs`, `HeldHasBlobs`), mutants `m-gc-referenced-blob`, `m-gc-no-publish-lock`. Trace-validated. Example test for a shared blob. | `StoreGc.tla`; `kiln/tests/gc.rs` | Fast, larger on demand |
+| 23 | A worktree file that replaces a published output keeps its bytes, its mode and its modification time, and its digest equals the blob. A failed swap leaves the file as it was. | `swap::adopt` | Property-tested | `kiln-action/src/proofs.rs` `swap` | Fast |
 
 ## Known windows
 
@@ -58,6 +61,7 @@ None. `verification/tla/check.sh` expects every property to hold for the code as
 - Property 2 assumes one parser rule: a flag always takes a value, or never does. The test states the equivalences that K1 has on purpose: sorted `--cfg`, and no `--out-dir`, `-L` or `--extern` flag.
 - Property 7 holds for UTF-8 paths. A token path is text, so another byte sequence resolves to a different path. APFS stores UTF-8 names only.
 - Property 19 for dep-info holds for paths without a backslash or a line break. Rustc does not escape a backslash. Such a path parses to another path, which publish fails to hash unless it exists.
+- The collector model starts a trace in the state that the log describes (`docs/STORE_GC.md`). Property 21 and 22 hold for the code only if the scan finds every live lease; the example test `gc_deletes_only_what_nothing_holds` checks one lease held by another process.
 - Trace validation covers the runs of the coordinator tests. A log line follows its step, so lines of other processes can come between. The model allows this with a pending event per process. `docs/COORDINATOR.md`, "Trace log", lists the events.
 - A process whose log ends before `release` or `lookup hit` counts as killed, and the trace check allows one fault for it. A wrapper that stops because of a bug therefore looks like a kill of the test.
 - Kani works on this macOS host (Kani 0.68, CBMC 6.11, aarch64). A harness over UTF-8 text or a `Vec` did not finish in 10 minutes, so Kani covers the byte framing only. proptest covers the rest.
@@ -66,7 +70,8 @@ None. `verification/tla/check.sh` expects every property to hold for the code as
 
 | Command | What it runs | Wall time (M-series, warm) |
 |---|---|---|
-| `verification/tla/check.sh fast` | Safety and liveness on small configs, 11 mutants | 5 s, parallel with the Rust checks |
+| `verification/tla/check.sh fast` | Safety and liveness on small configs, 11 mutants; the collector model and 5 mutants | 5 s, parallel with the Rust checks |
+| `verification/tla/trace-gc.sh <logs>` | The collector log and 3 negative logs | 1 s |
 | `verification/tla/trace.sh <logs>` | 5 coordinator test logs and 3 negative logs | 6 s |
 | `cargo kani -p kiln-action` | The framing proof | 3 s |
 | `cargo test --lib proofs` | Property tests, 64 cases each | 3 s |

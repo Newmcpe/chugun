@@ -63,6 +63,8 @@ Each output has `role` (`rlib`, `rmeta`, `dep-info`, `exe` or `obj`), `exposure`
 
 A hit writes a template by a temporary file and a rename. A killed process leaves a temporary file, never a short output file.
 
+After a publish, the wrapper replaces each `rlib` and `exe` output in the output directory with a clone of its blob. The clone has the bytes, the mode and the modification time of the file that it replaces, so Cargo sees no change. The clone goes to a temporary name beside the output and a rename puts it in place. If any step fails, the original file stays.
+
 A failed run is never stored, so a record has no exit status.
 
 ## Store layout around records
@@ -70,6 +72,8 @@ A failed run is never stored, so a record has no exit status.
 ```
 <store>/objects/sha256/<2 hex>/<62 hex>   blobs, mode 0444
 <store>/actions/...                        records
+<store>/worktrees/                       worktree manifests, the roots of store collection
+<store>/coord/gc.lock                      store lock
 <store>/statcache/                         stat fingerprint to digest cache
 <store>/probe/                             rustc probe results
 <store>/hmac.key                           key for environment digests

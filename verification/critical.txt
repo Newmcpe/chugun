@@ -20,4 +20,8 @@ crates/kiln-sweep/src/lock.rs crates/kiln-sweep/tests/sweep.rs
 crates/kiln-sweep/src/delete.rs crates/kiln-sweep/tests/sweep.rs
 crates/kiln-sweep/src/profile.rs crates/kiln-sweep/tests/sweep.rs
 crates/kiln-rustc/src/publish.rs verification/tla/ crates/kiln-rustc/src/proofs/
+crates/kiln-gc/src/plan.rs crates/kiln-gc/src/proofs.rs verification/tla/StoreGc.tla
+crates/kiln-gc/src/collect.rs verification/tla/StoreGc.tla crates/kiln/tests/gc.rs
+crates/kiln-action/src/coord/gc.rs verification/tla/StoreGc.tla
+crates/kiln-action/src/worktree.rs verification/tla/StoreGc.tla crates/kiln/tests/gc.rs
 crates/kiln-action/src/swap.rs crates/kiln-action/src/proofs.rs

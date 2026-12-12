@@ -83,7 +83,7 @@ The trace of each test above is checked against the model. See `docs/VERIFICATIO
 - The wrapper is the runner. Nobody probes the interest lock exclusively, so it has no effect now.
 - No staging directory is used for the flight. Staging changes the output path that rustc sees, and path-neutral bytes are not proven for every output kind. kiln keeps the output directory and excludes an orphan with the live lock instead. See "Orphans".
 - Slots wait by polling, not by a blocking lock. A blocking lock on one slot file cannot wait for any of N files.
-- The wrapper takes a lease. Garbage collection is the only reader of leases, and it is not built yet.
+- The wrapper takes a lease. Store collection (`docs/STORE_GC.md`) is the only reader of leases. The wrapper creates the lease under the shared store lock.
 
 ## Trace log
 

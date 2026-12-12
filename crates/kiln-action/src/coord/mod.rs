@@ -3,6 +3,7 @@
 
 mod admit;
 mod flight;
+mod gc;
 mod lease;
 mod memory;
 mod slots;
@@ -18,6 +19,7 @@ use crate::error::{Context, Result};
 
 pub use admit::{Admitted, admit};
 pub use flight::{Flight, Interest, Owner, Resolved, resolve};
+pub use gc::GcGuard;
 pub use lease::{Lease, LeaseScan};
 pub use slots::{SlotGuard, SlotHandover, Slots, slot_count};
 

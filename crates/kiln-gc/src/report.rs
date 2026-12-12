@@ -1,0 +1,202 @@
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+use serde_json::{Value, json};
+
+use crate::plan::Reason;
+use crate::size::Size;
+
+const GIB: u64 = 1 << 30;
+
+/// What a reclaimed blob was: an output of a deleted record, a captured diagnostic, or an
+/// object that no record named.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Kind {
+    Role(String),
+    Diagnostics,
+    Orphan,
+}
+
+impl Kind {
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Kind::Role(role) => role,
+            Kind::Diagnostics => "diagnostics",
+            Kind::Orphan => "orphan",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Bucket {
+    pub count: usize,
+    pub size: Size,
+}
+
+impl Bucket {
+    pub fn add(&mut self, size: Size) {
+        self.count += 1;
+        self.size.add(size);
+    }
+}
+
+#[derive(Debug)]
+pub struct Report {
+    pub apply: bool,
+    pub evict_expired: bool,
+    pub store_before: Size,
+    pub store_after: Option<Size>,
+    pub records: BTreeMap<Reason, Bucket>,
+    pub reclaimed: BTreeMap<Kind, Bucket>,
+    pub stale: Bucket,
+    pub leased: usize,
+    pub rooted: usize,
+    pub manifests_live: usize,
+    pub manifests_expired: usize,
+    pub unreadable_records: usize,
+}
+
+impl Report {
+    #[must_use]
+    pub fn new(apply: bool, evict_expired: bool) -> Self {
+        Self {
+            apply,
+            evict_expired,
+            store_before: Size::default(),
+            store_after: None,
+            records: BTreeMap::new(),
+            reclaimed: BTreeMap::new(),
+            stale: Bucket::default(),
+            leased: 0,
+            rooted: 0,
+            manifests_live: 0,
+            manifests_expired: 0,
+            unreadable_records: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn reclaimed_total(&self) -> Bucket {
+        let mut total = Bucket::default();
+        for bucket in self.reclaimed.values() {
+            total.count += bucket.count;
+            total.size.add(bucket.size);
+        }
+        total
+    }
+
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        let size = |s: Size| json!({"apparent_bytes": s.apparent, "physical_bytes": s.physical});
+        let bucket = |b: &Bucket| json!({"count": b.count, "apparent_bytes": b.size.apparent, "physical_bytes": b.size.physical});
+        let reclaimed: serde_json::Map<String, Value> = self
+            .reclaimed
+            .iter()
+            .map(|(k, b)| (k.name().to_owned(), bucket(b)))
+            .collect();
+        let records: serde_json::Map<String, Value> = self
+            .records
+            .iter()
+            .map(|(r, b)| (reason_name(*r).to_owned(), json!(b.count)))
+            .collect();
+        json!({
+            "mode": if self.apply { "delete" } else { "report" },
+            "evict_expired": self.evict_expired,
+            "store_before": size(self.store_before),
+            "store_after": self.store_after.map(size),
+            "records": records,
+            "reclaimed": reclaimed,
+            "reclaimed_total": bucket(&self.reclaimed_total()),
+            "stale_staging": bucket(&self.stale),
+            "leased_keys": self.leased,
+            "rooted_keys": self.rooted,
+            "manifests": {"live": self.manifests_live, "expired": self.manifests_expired},
+            "unreadable_records": self.unreadable_records,
+            "blob_sweep_skipped": self.unreadable_records > 0,
+        })
+    }
+
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        let verb = if self.apply {
+            "Deleted"
+        } else {
+            "Would delete"
+        };
+        let mut out = String::new();
+        let _ = writeln!(out, "store: {}", both(self.store_before));
+        for (reason, bucket) in &self.records {
+            let _ = writeln!(
+                out,
+                "{verb} {} {} records",
+                bucket.count,
+                reason_name(*reason)
+            );
+        }
+        for (kind, bucket) in &self.reclaimed {
+            let _ = writeln!(
+                out,
+                "{verb} {} {} blobs: {}",
+                bucket.count,
+                kind.name(),
+                both(bucket.size)
+            );
+        }
+        let total = self.reclaimed_total();
+        let _ = writeln!(
+            out,
+            "{verb} {} blobs in all: {}",
+            total.count,
+            both(total.size)
+        );
+        if self.stale.count > 0 {
+            let _ = writeln!(
+                out,
+                "{verb} {} stale staging entries: {}",
+                self.stale.count,
+                both(self.stale.size)
+            );
+        }
+        let _ = writeln!(
+            out,
+            "held by {} leased and {} rooted keys; {} live and {} expired worktree manifests",
+            self.leased, self.rooted, self.manifests_live, self.manifests_expired
+        );
+        if self.unreadable_records > 0 {
+            let _ = writeln!(
+                out,
+                "{} record files could not be read: the blob sweep was skipped",
+                self.unreadable_records
+            );
+        }
+        if let Some(after) = self.store_after {
+            let _ = writeln!(out, "store after: {}", both(after));
+        } else {
+            let _ = writeln!(
+                out,
+                "Nothing was deleted. Run with --delete --yes to delete."
+            );
+        }
+        out
+    }
+}
+
+fn reason_name(reason: Reason) -> &'static str {
+    match reason {
+        Reason::Superseded => "superseded",
+        Reason::Expired => "expired",
+    }
+}
+
+fn gib(bytes: u64) -> String {
+    format!("{}.{:02}", bytes / GIB, (bytes % GIB) * 100 / GIB)
+}
+
+fn both(size: Size) -> String {
+    format!(
+        "{} GiB apparent, {} GiB physical",
+        gib(size.apparent),
+        gib(size.physical)
+    )
+}

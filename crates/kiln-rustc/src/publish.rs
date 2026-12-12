@@ -15,6 +15,7 @@ use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
 use crate::session::{self, Session};
 use crate::toolchain::Channel;
+use kiln_action::coord::Coord;
 use kiln_action::digest::{Digest, EnvName, K1, hash_file};
 use kiln_action::error::{Context, Error, Result};
 use kiln_action::record::{
@@ -155,6 +156,7 @@ type Gate<T> = std::result::Result<T, Stop>;
 /// # Errors
 /// Returns an error when a store write fails. A gate failure is `Skipped`, not an error.
 pub fn publish(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Result<Published> {
+    let _store = Coord::open(&s.services.root)?.gc_shared()?;
     match build_record(s, k1, m) {
         Ok(record) => {
             s.services.actions.publish(&record)?;

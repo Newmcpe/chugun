@@ -13,6 +13,10 @@ verification/tla/check.sh full
 export KILN_TRACE_DIR=$PWD/target/kiln-traces-full
 rm -rf "$KILN_TRACE_DIR"
 cargo test --locked -p kiln --test coordinator
+export KILN_GC_TRACE_DIR=$PWD/target/kiln-gc-traces-full
+rm -rf "$KILN_GC_TRACE_DIR"
+cargo test --locked -p kiln --test gc
+verification/tla/trace-gc.sh "$KILN_GC_TRACE_DIR"/*.log verification/tla/traces/gc/negative/*.log
 verification/tla/trace.sh "$KILN_TRACE_DIR"/*.log verification/tla/traces/negative/*.log
 cargo test --workspace --locked --lib proofs
 cargo kani -p kiln-action

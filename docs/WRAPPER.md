@@ -111,7 +111,7 @@ A hit removes the old file and clones the blob, so a hard link that Cargo made f
 
 ### Latest binary
 
-A record of an executable has a `group`: `<package>/<crate name>/<bin|test>:<source directory>/<profile directory>`. The function `kiln_action::retention::superseded` returns the records that a newer record of the same group replaces, except the records that a live root references. The full collector (milestone M4) calls it. A publish never calls it.
+A record of an executable has a `group`: `<package>/<crate name>/<bin|test>:<source directory>/<profile directory>`. The function `kiln_action::retention::superseded` returns the records that a newer record of the same group replaces, except the records that a live root references. `kiln gc` calls it (`docs/STORE_GC.md`). A publish never calls it.
 
 ## Fail-open
 

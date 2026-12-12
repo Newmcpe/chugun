@@ -10,7 +10,8 @@ pub mod hit;
 mod proofs;
 pub mod roots;
 pub mod run;
-pub mod swap;
 mod state;
+pub mod swap;
+pub mod worktree;
 
 pub use state::{digest, log, record, retention, services, snapshot};

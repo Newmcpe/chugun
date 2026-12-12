@@ -9,6 +9,7 @@ Usage: kiln <command>
 Commands:
   status     Print hit and miss counts, slot use and waits
   sweep      Remove superseded unit versions from target dirs
+  gc         Delete unreferenced records and blobs of the store
   help       Print this help
   --version  Print the version
 ";
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
         }
         Some("status") => kiln_action::coord::status::main(),
         Some("sweep") => kiln_sweep::main(&args[1..]),
+        Some("gc") => kiln_gc::main(&args[1..]),
         Some("--version" | "-V") => {
             println!("kiln {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS

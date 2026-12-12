@@ -21,7 +21,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 deslop-please
 export KILN_TRACE_DIR=$PWD/target/kiln-traces
-rm -rf "$KILN_TRACE_DIR"
+export KILN_GC_TRACE_DIR=$PWD/target/kiln-gc-traces
+rm -rf "$KILN_TRACE_DIR" "$KILN_GC_TRACE_DIR"
 cargo test --workspace --locked
 cargo kani -p kiln-action --output-format terse
 verification/structure.sh
@@ -36,3 +37,4 @@ for log in "$KILN_TRACE_DIR"/*.log; do
 done
 [ "${#traces[@]}" -ge 5 ] || { echo "expected 5 coordinator traces, found ${#traces[@]}" >&2; exit 1; }
 verification/tla/trace.sh "${traces[@]}" verification/tla/traces/negative/*.log
+verification/tla/trace-gc.sh "$KILN_GC_TRACE_DIR"/*.log verification/tla/traces/gc/negative/*.log

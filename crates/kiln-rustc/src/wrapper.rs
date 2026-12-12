@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 
 use kiln_action::coord::stats::{Stat, Stats};
-use kiln_action::coord::{self, Coord, Owner, Resolved};
+use kiln_action::coord::{self, Coord, Lease, Owner, Resolved};
+use kiln_action::digest::K1;
 use kiln_action::error::{AtStage, Context, Error, Result, Stage};
 use kiln_action::failopen::{Outcome, Status, drive};
 use kiln_action::fallback::Fallback;
@@ -16,6 +17,7 @@ use kiln_action::roots::{RootName, Roots, absolute};
 use kiln_action::run;
 use kiln_action::services::Services;
 use kiln_action::snapshot::{Nanos, Snapshot};
+use kiln_action::worktree::Manifests;
 
 use crate::allowlist::Allowlist;
 use crate::args;
@@ -152,8 +154,7 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
     };
     let coord = Coord::open(&services.root).map_err(internal(Stage::Setup))?;
     let stats = Stats::new(&services.root);
-    let mut lease = coord.lease().map_err(internal(Stage::Setup))?;
-    lease.hold(&k1).map_err(internal(Stage::Setup))?;
+    let _lease = take_lease(&coord, &services, &cwd, &k1).map_err(internal(Stage::Setup))?;
     let _interest = coord.interest(&k1).map_err(internal(Stage::Setup))?;
     let mut audited = None;
     let flight = if audit_enabled() {
@@ -187,6 +188,14 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
     let outcome = run_and_publish(&session, rustc, rest, &prepared).map_err(internal(Stage::Setup));
     release(slot, flight);
     outcome
+}
+
+fn take_lease(coord: &Coord, services: &Services, cwd: &Path, k1: &K1) -> Result<Lease> {
+    let _store = coord.gc_shared()?;
+    let mut lease = coord.lease()?;
+    lease.hold(k1)?;
+    Manifests::new(&services.root).record(cwd, k1)?;
+    Ok(lease)
 }
 
 /// The slot goes first, then the flight lock with the live lock.

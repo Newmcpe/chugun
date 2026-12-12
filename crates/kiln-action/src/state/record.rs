@@ -164,6 +164,12 @@ pub struct ActionCache {
     dir: PathBuf,
 }
 
+#[derive(Debug, Default)]
+pub struct Scan {
+    pub records: Vec<Record>,
+    pub unreadable: usize,
+}
+
 impl ActionCache {
     #[must_use]
     pub fn new(dir: PathBuf) -> Self {
@@ -204,6 +210,28 @@ impl ActionCache {
             .filter_map(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
             .filter(|r| r.v == FORMAT_VERSION)
             .collect()
+    }
+
+    /// Every record file, and the number of files that are not a record of this format.
+    #[must_use]
+    pub fn scan(&self) -> Scan {
+        let dirs = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().flatten();
+        let mut scan = Scan::default();
+        let files = dirs(self.dir.clone())
+            .flat_map(|shard| dirs(shard.path()))
+            .flat_map(|k1| dirs(k1.path()))
+            .filter(|e| e.path().extension() == Some(OsStr::new("json")));
+        for file in files {
+            let record = fs::read(file.path())
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
+                .filter(|r| r.v == FORMAT_VERSION);
+            match record {
+                Some(record) => scan.records.push(record),
+                None => scan.unreadable += 1,
+            }
+        }
+        scan
     }
 
     /// Removes one record. Its blobs stay until a sweep finds them unreferenced.

@@ -181,7 +181,9 @@ name = "kiln"
 version = "0.1.0"
 dependencies = [
  "kiln-action",
+ "kiln-gc",
  "kiln-rustc",
+ "kiln-store",
  "kiln-sweep",
  "tempfile",
 ]
@@ -198,6 +200,17 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "kiln-gc"
+version = "0.1.0"
+dependencies = [
+ "kiln-action",
+ "kiln-store",
+ "proptest",
+ "serde_json",
  "tempfile",
 ]
 

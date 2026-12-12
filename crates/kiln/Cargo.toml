@@ -8,10 +8,12 @@ publish.workspace = true
 
 [dependencies]
 kiln-action = { path = "../kiln-action" }
+kiln-gc = { path = "../kiln-gc" }
 kiln-rustc = { path = "../kiln-rustc" }
 kiln-sweep = { path = "../kiln-sweep" }
 
 [dev-dependencies]
+kiln-store = { path = "../kiln-store" }
 tempfile = "3"
 
 [lints]
