@@ -28,7 +28,9 @@ rm -rf "$KILN_TRACE_DIR" "$KILN_GC_TRACE_DIR"
 cargo test --workspace --locked
 cargo kani -p kiln-action --output-format terse
 cargo kani -p kiln-test --output-format terse
+cargo kani -p kiln-facts --harness kani_rows:: --output-format terse
 verification/structure.sh
+verification/rx.sh
 
 wait "$model_check" || { cat target/tla-check.log; exit 1; }
 cat target/tla-check.log
