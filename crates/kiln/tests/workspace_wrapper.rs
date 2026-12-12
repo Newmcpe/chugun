@@ -91,8 +91,8 @@ fn check(root: &Path, store: Option<&Path>) -> Run {
         .env("CARGO_INCREMENTAL", "0")
         .env("CARGO_TERM_COLOR", "never")
         .env_remove("CARGO_TARGET_DIR")
-        .env_remove("RUSTC_WRAPPER")
-        .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
+        .env("RUSTC_WRAPPER", "")
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
         .env_remove("RUSTC_WORKSPACE_WRAPPER");
     if let Some(store) = store {
         cmd.env("RUSTC_WRAPPER", env!("CARGO_BIN_EXE_kiln"))
@@ -111,6 +111,12 @@ fn warnings(run: &Run) -> Vec<&str> {
         .lines()
         .filter(|l| l.starts_with("warning: fake-lint"))
         .collect()
+}
+
+fn b_warnings(run: &Run) -> Vec<&str> {
+    let mut all = warnings(run);
+    all.retain(|w| w.contains("ran on b"));
+    all
 }
 
 fn events(store: &Path) -> Vec<String> {
@@ -221,4 +227,78 @@ fn an_undeclared_wrapper_passes_through() {
         "{events:?}"
     );
     assert!(events.contains(&"passthrough a".to_owned()), "{events:?}");
+}
+
+fn a_side_file(root: &Path) -> PathBuf {
+    fn find(dir: &Path) -> Option<PathBuf> {
+        fs::read_dir(dir).ok()?.flatten().find_map(|e| {
+            let p = e.path();
+            if p.is_dir() {
+                find(&p)
+            } else {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("liba-") && n.ends_with(".fake-lint.json"))
+                    .then_some(p)
+            }
+        })
+    }
+    find(&root.join("target")).unwrap()
+}
+
+fn clean_b(root: &Path) {
+    let out = Command::new("cargo")
+        .args(["clean", "-p", "b"])
+        .current_dir(root)
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+}
+
+fn published_b(store: &Path) -> usize {
+    events(store)
+        .iter()
+        .filter(|e| *e == "miss-published b")
+        .count()
+}
+
+#[test]
+fn a_changed_dependency_side_file_makes_the_dependent_miss() {
+    let (_dir, base, store) = fixture();
+    let tree = base.join("tree");
+    workspace(&tree, true);
+    check(&tree, Some(&store));
+    fs::write(a_side_file(&tree), "facts-v2\n").unwrap();
+    clean_b(&tree);
+    let run = check(&tree, Some(&store));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(
+        b_warnings(&run),
+        ["warning: fake-lint ran on b and saw facts-v2"],
+        "{}",
+        run.stderr
+    );
+    assert!(!events(&store).contains(&"hit b".to_owned()));
+    assert_eq!(published_b(&store), 2);
+}
+
+#[test]
+fn a_vanished_dependency_side_file_makes_the_dependent_miss() {
+    let (_dir, base, store) = fixture();
+    let tree = base.join("tree");
+    workspace(&tree, true);
+    check(&tree, Some(&store));
+    fs::remove_file(a_side_file(&tree)).unwrap();
+    clean_b(&tree);
+    let run = check(&tree, Some(&store));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(
+        b_warnings(&run),
+        ["warning: fake-lint ran on b"],
+        "{}",
+        run.stderr
+    );
+    assert!(!events(&store).contains(&"hit b".to_owned()));
+    assert_eq!(published_b(&store), 2);
 }
