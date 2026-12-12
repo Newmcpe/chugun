@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Interpreter scripts in the command lines of the ancestors of this process. The policy check
@@ -28,7 +28,7 @@ pub fn ancestor_scripts() -> Vec<PathBuf> {
         let Some(&(_, parent, command)) = rows.iter().find(|r| r.0 == current) else {
             break;
         };
-        for path in scripts_in(command) {
+        for path in scripts_in(command, cwd_of(current).as_deref()) {
             if !found.contains(&path) {
                 found.push(path);
             }
@@ -42,7 +42,7 @@ pub fn ancestor_scripts() -> Vec<PathBuf> {
 }
 
 /// A path may hold spaces, and `ps` does not quote them, so each run of tokens is a candidate.
-fn scripts_in(command: &str) -> Vec<PathBuf> {
+fn scripts_in(command: &str, cwd: Option<&Path>) -> Vec<PathBuf> {
     const MAX_TOKENS: usize = 48;
     let tokens: Vec<&str> = command
         .split_whitespace()
@@ -52,7 +52,7 @@ fn scripts_in(command: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for start in 0..tokens.len() {
         for end in start + 1..=tokens.len() {
-            if let Some(path) = script(&tokens[start..end].join(" ")) {
+            if let Some(path) = script(&tokens[start..end].join(" "), cwd) {
                 out.push(path);
                 break;
             }
@@ -61,11 +61,29 @@ fn scripts_in(command: &str) -> Vec<PathBuf> {
     out
 }
 
-fn script(token: &str) -> Option<PathBuf> {
+/// The working directory of a process. A relative script path in its command line is
+/// relative to it.
+fn cwd_of(pid: u32) -> Option<PathBuf> {
+    let out = Command::new("/usr/sbin/lsof")
+        .args(["-a", "-d", "cwd", "-Fn", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .find_map(|l| l.strip_prefix('n'))
+        .map(PathBuf::from)
+}
+
+fn script(token: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     if token.starts_with('-') {
         return None;
     }
-    let path = fs::canonicalize(token).ok()?;
+    let given = Path::new(token);
+    let full = match cwd {
+        Some(dir) if given.is_relative() => dir.join(given),
+        _ => given.to_path_buf(),
+    };
+    let path = fs::canonicalize(full).ok()?;
     let mut head = [0u8; 2];
     fs::File::open(&path).ok()?.read_exact(&mut head).ok()?;
     (head == *b"#!").then_some(path)
@@ -85,6 +103,14 @@ mod tests {
         let plain = spaced.join("data.txt");
         std::fs::write(&plain, "x\n").unwrap();
         let command = format!("/bin/bash {} --flag {}", script.display(), plain.display());
-        assert_eq!(scripts_in(&command), vec![script.canonicalize().unwrap()]);
+        assert_eq!(
+            scripts_in(&command, None),
+            vec![script.canonicalize().unwrap()]
+        );
+        let relative = "/bin/bash run.sh";
+        assert_eq!(
+            scripts_in(relative, Some(&spaced)),
+            vec![script.canonicalize().unwrap()]
+        );
     }
 }
