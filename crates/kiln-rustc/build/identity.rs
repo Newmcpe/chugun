@@ -14,6 +14,7 @@ pub const SOURCES: &[&str] = &[
     "kiln-action/src/hit.rs",
     "kiln-rustc/build/identity.rs",
     "kiln-rustc/src/args.rs",
+    "kiln-rustc/src/tool/clippy.rs",
     "kiln-rustc/src/depinfo.rs",
     "kiln-rustc/src/gather.rs",
     "kiln-rustc/src/key.rs",
@@ -23,7 +24,7 @@ pub const SOURCES: &[&str] = &[
     "kiln-rustc/src/path_mode.rs",
     "kiln-rustc/src/policy.rs",
     "kiln-rustc/src/publish.rs",
-    "kiln-rustc/src/toolchain.rs",
+    "kiln-rustc/src/tool/toolchain.rs",
 ];
 
 /// Hex SHA-256 over the name and the bytes of each file, length-prefixed.

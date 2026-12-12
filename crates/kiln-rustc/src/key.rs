@@ -95,6 +95,8 @@ pub struct KeyInput {
     pub loader_override: Option<String>,
     pub dylibs: Vec<PathBuf>,
     pub link: Option<LinkKey>,
+    /// The identity of the clippy-driver that runs the call.
+    pub clippy: Option<Digest>,
 }
 
 /// Policy checks that decide whether the unit may enter the cache at all.
@@ -147,6 +149,10 @@ pub fn fields(input: &KeyInput, field: &mut dyn FnMut(&str, &[u8])) {
         field("link-identity", link.identity.as_bytes());
         field("link-out-dir", link.out_dir.as_bytes());
         field("link-flags", b"oso-prefix/target-root/v1");
+    }
+    if let Some(driver) = &input.clippy {
+        field("driver", b"clippy");
+        field("clippy-identity", driver.as_bytes());
     }
     opt_fields(&input.opts, field);
     field("input", input.input_path.as_bytes());
@@ -232,6 +238,7 @@ mod tests {
                 identity: digest("linker"),
                 out_dir: out_dir.into(),
             }),
+            clippy: None,
         }
     }
 

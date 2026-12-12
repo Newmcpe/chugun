@@ -13,6 +13,8 @@ pub enum RustcPolicy {
     ProcMacroOnStable(PathBuf),
     ProcMacroNotAllowlisted { dylib: PathBuf, why: String },
     UnboundedLinkInput(String),
+    ClippyDriverOutsideSysroot(PathBuf),
+    ClippyCargoGroup,
 }
 
 #[derive(Debug)]
@@ -44,6 +46,8 @@ impl RustcPolicy {
             Self::ProcMacroOnStable(_) => "proc-macro-on-stable".into(),
             Self::ProcMacroNotAllowlisted { .. } => "proc-macro-not-allowlisted".into(),
             Self::UnboundedLinkInput(_) => "unbounded-link-input".into(),
+            Self::ClippyDriverOutsideSysroot(_) => "clippy-driver-outside-sysroot".into(),
+            Self::ClippyCargoGroup => "clippy-cargo-group".into(),
         }
     }
 }
@@ -106,6 +110,10 @@ impl fmt::Display for RustcPolicy {
             Self::UnboundedLinkInput(what) => {
                 write!(f, "link input that kiln cannot bound: {what}")
             }
+            Self::ClippyDriverOutsideSysroot(p) => {
+                write!(f, "{} is not the clippy-driver of the sysroot", p.display())
+            }
+            Self::ClippyCargoGroup => f.write_str("a lint of the clippy cargo group is enabled"),
         }
     }
 }

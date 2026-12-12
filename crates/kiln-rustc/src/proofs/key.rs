@@ -28,6 +28,7 @@ struct Normal {
     allowlist: Option<Vec<u8>>,
     target: (String, Vec<u8>),
     link: Option<(Vec<u8>, Vec<u8>)>,
+    clippy: Option<Vec<u8>>,
     opts: Vec<(Vec<u8>, Vec<u8>)>,
     cfgs: Vec<(Vec<u8>, Vec<u8>)>,
     input: Vec<u8>,
@@ -77,6 +78,7 @@ fn normalize(input: &KeyInput) -> Normal {
             TargetSpec::Json(j) => ("json".into(), d(j)),
         },
         link: input.link.as_ref().map(|l| (d(&l.identity), s(&l.out_dir))),
+        clippy: input.clippy.as_ref().map(d),
         opts,
         cfgs,
         input: input.input_path.as_bytes().to_vec(),
@@ -152,6 +154,11 @@ fn decode(fields: &[(String, Vec<u8>)]) -> Option<Normal> {
         }
         n.link = Some((val(i + 1), val(i + 2)));
         i += 4;
+    }
+    if tag(i) == Some("driver") {
+        (val(i) == b"clippy" && tag(i + 1)? == "clippy-identity").then_some(())?;
+        n.clippy = Some(val(i + 1));
+        i += 2;
     }
     while tag(i) == Some("flag") {
         (tag(i + 1)? == "value").then_some(())?;
@@ -250,11 +257,12 @@ fn key_input() -> impl Strategy<Value = KeyInput> {
         vec((text(), option::of(digest())), 0..3),
         digest(),
         digest(),
+        option::of(digest()),
     );
     (head, tail).prop_map(
         |(
             (toolchain, sysroot, path_mode, allowlist, target_spec, link, opts, input),
-            (externs, link_dirs, search_files, env, roots, root_source),
+            (externs, link_dirs, search_files, env, roots, root_source, clippy),
         )| KeyInput {
             toolchain,
             channel: Channel::Stable,
@@ -296,6 +304,7 @@ fn key_input() -> impl Strategy<Value = KeyInput> {
             loader_override: None,
             dylibs: Vec::new(),
             link: link.map(|(identity, out_dir)| LinkKey { identity, out_dir }),
+            clippy,
         },
     )
 }

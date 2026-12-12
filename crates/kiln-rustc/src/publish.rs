@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::allowlist::Allowlist;
 use crate::args::{Emit, UnitKind};
+use crate::clippy;
 use crate::depinfo::{ChecksumFault, DepInfo};
 use crate::key;
 use crate::link_report::LinkReport;
@@ -23,6 +24,7 @@ use kiln_action::record::{
 };
 use kiln_action::roots::{RootName, TokenPath, absolute};
 use kiln_action::run::Run;
+use kiln_action::settle::{self, Unsettled};
 use kiln_action::snapshot::{Answer, Fingerprint, Nanos, Refusal, Snapshot, reread};
 use kiln_action::swap;
 
@@ -35,6 +37,8 @@ pub struct Miss<'a> {
     pub run_start: Nanos,
     /// The file that `ld -dependency_info` wrote. Set for executables.
     pub link_report: Option<&'a Path>,
+    /// The answer of the clippy configuration lookup before the run. Set for clippy calls.
+    pub clippy_conf: Option<Digest>,
 }
 
 pub enum Published {
@@ -64,6 +68,11 @@ pub enum Unpublished {
     ManifestDirMissing,
     /// The linker wrote no usable report of the files that it read.
     LinkReportUnreadable,
+    /// A source file names a lint of the clippy `cargo` group.
+    ClippyCargoLint(PathBuf),
+    ClippyConfUnreadable,
+    /// A diagnostic names a file that rustc wrote under the target directory.
+    DiagnosticFile,
 }
 
 impl fmt::Display for Unpublished {
@@ -94,6 +103,15 @@ impl fmt::Display for Unpublished {
             Self::ManifestDirMissing => f.write_str("CARGO_MANIFEST_DIR is not set"),
             Self::LinkReportUnreadable => {
                 f.write_str("the linker wrote no usable report of its input files")
+            }
+            Self::ClippyCargoLint(p) => {
+                write!(f, "{} names a lint of the clippy cargo group", p.display())
+            }
+            Self::ClippyConfUnreadable => {
+                f.write_str("a clippy configuration candidate cannot be read")
+            }
+            Self::DiagnosticFile => {
+                f.write_str("a diagnostic names a file under the target directory")
             }
         }
     }
@@ -184,6 +202,7 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     reads.extend(twin_absence(s, &dep_info));
     reads.extend(absence_facts(s, &dep_info));
     reads.extend(env_facts(s, &dep_info));
+    reads.extend(clippy_reads(s, m, &dep_info)?);
     if !readers.is_empty() {
         reads.extend(manifest_facts(s, &readers)?);
     }
@@ -191,6 +210,9 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     let template = dep_info
         .template(s.roots)
         .ok_or(Unpublished::TokenSeparator)?;
+    if stderr.windows(11).any(|w| w == b".long-type-") {
+        return Err(Unpublished::DiagnosticFile.into());
+    }
     let (Some(out), Some(err)) = (
         s.roots.tokenize_bytes(stdout),
         s.roots.tokenize_bytes(stderr),
@@ -233,21 +255,11 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     })
 }
 
-/// Reads every declared input again. A digest that moved means the run saw another input
-/// than the key names, so nothing is published and nothing is retried.
 fn settle(m: &Miss<'_>) -> Gate<()> {
-    for (path, before) in m.declared {
-        match reread(path) {
-            Answer::Have(now) if now == *before => {}
-            Answer::Have(_) | Answer::Absent => {
-                return Err(Unpublished::Raced(path.clone()).into());
-            }
-            Answer::Refused(why) => {
-                return Err(Unpublished::FileRefused(path.clone(), why).into());
-            }
-        }
-    }
-    Ok(())
+    settle::settle(m.declared).map_err(|why| match why {
+        Unsettled::Raced(path) => Unpublished::Raced(path).into(),
+        Unsettled::Refused(path, why) => Unpublished::FileRefused(path, why).into(),
+    })
 }
 
 fn blob_of(s: &Session<'_>, text: &[u8]) -> Result<Option<BlobKey>> {
@@ -612,4 +624,33 @@ fn leak_fact(s: &Session<'_>, paths: &[PathBuf], texts: &[&[u8]]) -> Gate<Option
         digest: s.roots.digest_of(&pinned),
         names: pinned,
     }))
+}
+
+/// The reads that only a clippy call has. The configuration lookup is a derived read, so a
+/// record serves a worktree where the lookup answers the same way. A source that names a lint
+/// of the `cargo` group stays out of the store: that group reads manifests that no read covers.
+fn clippy_reads(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<Vec<Read>> {
+    let Some(before) = m.clippy_conf else {
+        return Ok(Vec::new());
+    };
+    for file in info
+        .files()
+        .iter()
+        .filter(|f| f.extension().is_some_and(|e| e == "rs"))
+    {
+        let path = absolute(s.cwd, file);
+        let text = fs::read(&path).map_err(|_| Unpublished::FileUnreadable(path.clone()))?;
+        if clippy::source_names_cargo_lint(&String::from_utf8_lossy(&text)) {
+            return Err(Unpublished::ClippyCargoLint(path).into());
+        }
+    }
+    let after = clippy::conf_digest(&clippy::start_dir(s.cwd), &s.services.digests)
+        .ok_or(Unpublished::ClippyConfUnreadable)?;
+    if after != before {
+        return Err(Unpublished::Raced(PathBuf::from("clippy.toml")).into());
+    }
+    Ok(vec![Read::Derived {
+        spec: SpecId(clippy::CONF_SPEC.to_owned()),
+        digest: after,
+    }])
 }

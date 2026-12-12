@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::allowlist::Allowlist;
 use crate::args::Unit;
+use crate::clippy;
 use crate::key::{
     ClosureProof, EnvInput, ExternInput, KeyInput, LinkDirInput, LinkKey, SearchFile, TargetSpec,
 };
@@ -59,6 +60,7 @@ pub struct Gather<'a> {
     pub cwd: &'a Path,
     pub path_mode: PathMode,
     pub link: Option<&'a LinkInput>,
+    pub clippy: Option<Digest>,
 }
 
 pub struct Gathered {
@@ -112,6 +114,7 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
         env: environment(g),
         root_source,
         loader_override: loader_override(),
+        clippy: g.clippy,
         dylibs: dylibs.into_iter().collect(),
         link: g.link.map(|link| LinkKey {
             identity: link.identity,
@@ -254,6 +257,9 @@ pub fn is_dylib(path: &Path) -> bool {
 /// read of the real value, so such a record still needs the same path.
 fn environment(g: &Gather<'_>) -> Vec<EnvInput> {
     let mut names: BTreeSet<EnvName> = KEY_ENV.iter().map(|n| EnvName((*n).to_owned())).collect();
+    if g.clippy.is_some() {
+        names.extend(clippy::ENV.iter().map(|n| EnvName((*n).to_owned())));
+    }
     names.extend(
         std::env::vars_os()
             .filter_map(|(k, _)| k.into_string().ok())
@@ -264,7 +270,8 @@ fn environment(g: &Gather<'_>) -> Vec<EnvInput> {
         .into_iter()
         .map(|name| {
             let value = std::env::var_os(&name.0);
-            let tokenized = (g.path_mode == PathMode::Remapped && name.0.starts_with("CARGO_"))
+            let tokenized = (g.path_mode == PathMode::Remapped
+                && (name.0.starts_with("CARGO_") || name.0 == "CLIPPY_CONF_DIR"))
                 .then(|| {
                     let text = g.roots.tokenize_everywhere(value.as_deref()?.as_bytes())?;
                     Some(OsString::from_vec(text))

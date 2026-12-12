@@ -14,9 +14,10 @@ mod policy;
 mod proofs;
 mod publish;
 mod session;
-mod toolchain;
+mod tool;
 mod wrapper;
 
 use macros::{allowlist, manifest};
+use tool::{clippy, toolchain};
 
 pub use wrapper::{is_wrapper_invocation, main as wrapper_main};

@@ -6,7 +6,7 @@ use std::process::{ExitCode, Stdio};
 
 use kiln_action::coord::stats::{Stat, Stats};
 use kiln_action::coord::{self, Coord, Lease, Owner, Resolved};
-use kiln_action::digest::K1;
+use kiln_action::digest::{Digest, K1};
 use kiln_action::error::{AtStage, Context, Error, Result, Stage};
 use kiln_action::failopen::{Outcome, Status, drive};
 use kiln_action::fallback::Fallback;
@@ -21,10 +21,11 @@ use kiln_action::worktree::Manifests;
 
 use crate::allowlist::Allowlist;
 use crate::args;
+use crate::clippy;
 use crate::depinfo::expand_template;
 use crate::gather::{self, Gather};
 use crate::key;
-use crate::link;
+use crate::link::{self, LinkInput};
 use crate::link_report::Scratch;
 use crate::manifest;
 use crate::path_mode::PathMode;
@@ -47,10 +48,52 @@ pub fn is_wrapper_invocation(args: &[OsString]) -> bool {
 
 /// Entry point as `RUSTC_WRAPPER`. `args[0]` is the rustc path.
 pub fn main(args: &[OsString]) -> ExitCode {
-    let rustc = &args[0];
-    let rest = &args[1..];
-    let plain = proc_macro_args(rustc, rest).unwrap_or_else(|| rest.to_vec());
-    drive(&crate_label(rest), rustc, &plain, || attempt(rustc, rest))
+    let call = Call::split(args);
+    let plain = proc_macro_args(call.rustc, call.rest).unwrap_or_else(|| call.rest.to_vec());
+    let mut exec_args: Vec<OsString> = call
+        .driver
+        .map(|_| call.rustc.clone())
+        .into_iter()
+        .collect();
+    exec_args.extend(plain);
+    drive(
+        &crate_label(call.rest),
+        call.driver.unwrap_or(call.rustc),
+        &exec_args,
+        || attempt(&call),
+    )
+}
+
+/// One wrapper call. A workspace wrapper such as clippy-driver sits between kiln and rustc
+/// and takes the rustc path as its first argument.
+struct Call<'a> {
+    driver: Option<&'a OsString>,
+    rustc: &'a OsString,
+    rest: &'a [OsString],
+}
+
+impl<'a> Call<'a> {
+    fn split(args: &'a [OsString]) -> Self {
+        if file_name_starts_with(&args[0], "rustc") {
+            return Self {
+                driver: None,
+                rustc: &args[0],
+                rest: &args[1..],
+            };
+        }
+        Self {
+            driver: Some(&args[0]),
+            rustc: &args[1],
+            rest: &args[2..],
+        }
+    }
+}
+
+fn file_name_starts_with(path: &OsString, prefix: &str) -> bool {
+    Path::new(path)
+        .file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|n| n.starts_with(prefix))
 }
 
 /// A proc-macro dylib is not cached, but libraries that load it key on its digest. The
@@ -88,12 +131,11 @@ fn internal(stage: Stage) -> impl Fn(Error) -> Fallback {
     move |e| Fallback::Internal(e.at(stage))
 }
 
-fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, Fallback> {
-    let name = Path::new(rustc)
-        .file_name()
-        .and_then(OsStr::to_str)
-        .unwrap_or("");
-    if !name.starts_with("rustc") {
+fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
+    let (rustc, rest) = (call.rustc, call.rest);
+    if let Some(driver) = call.driver
+        && !file_name_starts_with(driver, "clippy-driver")
+    {
         return Err(RustcPolicy::NestedWrapper.into());
     }
     let unit = args::classify(rest)?;
@@ -113,20 +155,8 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
         &toolchain.sysroot,
         path_mode,
     );
-    let link = if unit.is_executable() {
-        Some(
-            link::identify(
-                &unit,
-                &toolchain,
-                &cwd,
-                target_root(&out_dir).is_some(),
-                &services.digests,
-            )
-            .map_err(Fallback::from)?,
-        )
-    } else {
-        None
-    };
+    let (clippy, clippy_conf) = clippy_setup(call, &toolchain, &unit, &services, &cwd)?;
+    let link = link_input(&unit, &toolchain, &cwd, &out_dir, &services)?;
     let allowlist = Allowlist::load(&cwd, cargo_home.clone()).map_err(internal(Stage::Setup))?;
     let gathered = gather::gather(&Gather {
         unit: &unit,
@@ -138,6 +168,7 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
         cwd: &cwd,
         path_mode,
         link: link.as_ref(),
+        clippy,
     })
     .map_err(internal(Stage::Key))?;
     key::check_policy(&gathered.input)?;
@@ -183,6 +214,8 @@ fn attempt(rustc: &OsString, rest: &[OsString]) -> std::result::Result<Outcome, 
         k1,
         allowlist: &allowlist,
         known_files: gathered.known_files,
+        driver: call.driver,
+        clippy_conf,
     };
     stats.add(Stat::Miss);
     let outcome = run_and_publish(&session, rustc, rest, &prepared).map_err(internal(Stage::Setup));
@@ -211,7 +244,9 @@ struct Prepared<'a> {
     audited: Option<Record>,
     k1: kiln_action::digest::K1,
     allowlist: &'a Allowlist,
-    known_files: Vec<(PathBuf, kiln_action::digest::Digest)>,
+    known_files: Vec<(PathBuf, Digest)>,
+    driver: Option<&'a OsString>,
+    clippy_conf: Option<Digest>,
 }
 
 /// Flags that the wrapper adds to a compile. They sit before the caller flags.
@@ -234,6 +269,66 @@ fn oso_prefix(target: &Path) -> OsString {
     flag
 }
 
+type ClippySetup = (Option<Digest>, Option<Digest>);
+
+fn clippy_setup(
+    call: &Call<'_>,
+    toolchain: &Toolchain,
+    unit: &args::Unit,
+    services: &Services,
+    cwd: &Path,
+) -> std::result::Result<ClippySetup, Fallback> {
+    let Some(driver) = call.driver else {
+        return Ok((None, None));
+    };
+    let identity = clippy_identity(driver, toolchain, unit, services)?;
+    let conf =
+        clippy::conf_digest(&clippy::start_dir(cwd), &services.digests).ok_or_else(|| {
+            Fallback::Internal(
+                Error::new("a clippy configuration candidate cannot be read").at(Stage::Key),
+            )
+        })?;
+    Ok((Some(identity), Some(conf)))
+}
+
+fn link_input(
+    unit: &args::Unit,
+    toolchain: &Toolchain,
+    cwd: &Path,
+    out_dir: &Path,
+    services: &Services,
+) -> std::result::Result<Option<LinkInput>, Fallback> {
+    if !unit.is_executable() {
+        return Ok(None);
+    }
+    link::identify(
+        unit,
+        toolchain,
+        cwd,
+        target_root(out_dir).is_some(),
+        &services.digests,
+    )
+    .map(Some)
+    .map_err(Fallback::from)
+}
+
+fn clippy_identity(
+    driver: &OsString,
+    toolchain: &Toolchain,
+    unit: &args::Unit,
+    services: &Services,
+) -> std::result::Result<Digest, Fallback> {
+    let path = Path::new(driver);
+    if !clippy::is_sysroot_driver(path, toolchain) {
+        return Err(RustcPolicy::ClippyDriverOutsideSysroot(path.to_path_buf()).into());
+    }
+    let clippy_args = std::env::var_os("CLIPPY_ARGS");
+    if clippy::enables_cargo_group(&unit.opts, clippy_args.as_deref()) {
+        return Err(RustcPolicy::ClippyCargoGroup.into());
+    }
+    clippy::identity(path, &services.digests).map_err(internal(Stage::Key))
+}
+
 fn with_lookup<T>(s: &Session<'_>, f: impl FnOnce(&Lookup<'_>) -> T) -> T {
     let expected: BTreeSet<String> = s.unit.output_names().into_iter().map(|(_, n)| n).collect();
     let object_prefix = format!("{}.", s.unit.executable_name());
@@ -241,6 +336,9 @@ fn with_lookup<T>(s: &Session<'_>, f: impl FnOnce(&Lookup<'_>) -> T) -> T {
         s.unit.is_executable() && name.starts_with(&object_prefix) && name.ends_with(".rcgu.o")
     };
     let derived = |spec: &SpecId| {
+        if spec.0 == clippy::CONF_SPEC {
+            return clippy::conf_digest(&clippy::start_dir(s.cwd), &s.services.digests);
+        }
         let dir = std::env::var_os("CARGO_MANIFEST_DIR")?;
         manifest::input_digest(&spec.0, Path::new(&dir), s.cargo_home)
     };
@@ -315,7 +413,8 @@ fn run_and_publish(
     for (file, _) in &p.known_files {
         snapshot.record(file);
     }
-    let mut run_args = injected_args(s);
+    let mut run_args: Vec<OsString> = p.driver.map(|_| rustc.clone()).into_iter().collect();
+    run_args.extend(injected_args(s));
     let scratch = s
         .unit
         .is_executable()
@@ -331,7 +430,13 @@ fn run_and_publish(
         None => Stdio::inherit(),
     };
     let run_start = Nanos::now();
-    let run = run::tee(rustc, &run_args, stdin, p.slot.handover()?).context("start rustc")?;
+    let run = run::tee(
+        p.driver.unwrap_or(rustc),
+        &run_args,
+        stdin,
+        p.slot.handover()?,
+    )
+    .context("start rustc")?;
     let exit = if run.code == Some(0) { "ok" } else { "fail" };
     coord::trace::event(format_args!("exit {exit}"));
     let Some(code) = run.code else {
@@ -354,6 +459,7 @@ fn run_and_publish(
         run: &run,
         run_start,
         link_report: scratch.as_ref().map(Scratch::path),
+        clippy_conf: p.clippy_conf,
     };
     let result = panic::catch_unwind(AssertUnwindSafe(|| publish::publish(s, &p.k1, &miss)));
     Ok(match result {
