@@ -28,10 +28,8 @@ pub fn ancestor_scripts() -> Vec<PathBuf> {
         let Some(&(_, parent, command)) = rows.iter().find(|r| r.0 == current) else {
             break;
         };
-        for token in command.split_whitespace().skip(1) {
-            if let Some(path) = script(token)
-                && !found.contains(&path)
-            {
+        for path in scripts_in(command) {
+            if !found.contains(&path) {
                 found.push(path);
             }
         }
@@ -43,6 +41,26 @@ pub fn ancestor_scripts() -> Vec<PathBuf> {
     found
 }
 
+/// A path may hold spaces, and `ps` does not quote them, so each run of tokens is a candidate.
+fn scripts_in(command: &str) -> Vec<PathBuf> {
+    const MAX_TOKENS: usize = 48;
+    let tokens: Vec<&str> = command
+        .split_whitespace()
+        .skip(1)
+        .take(MAX_TOKENS)
+        .collect();
+    let mut out = Vec::new();
+    for start in 0..tokens.len() {
+        for end in start + 1..=tokens.len() {
+            if let Some(path) = script(&tokens[start..end].join(" ")) {
+                out.push(path);
+                break;
+            }
+        }
+    }
+    out
+}
+
 fn script(token: &str) -> Option<PathBuf> {
     if token.starts_with('-') {
         return None;
@@ -51,4 +69,22 @@ fn script(token: &str) -> Option<PathBuf> {
     let mut head = [0u8; 2];
     fs::File::open(&path).ok()?.read_exact(&mut head).ok()?;
     (head == *b"#!").then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::scripts_in;
+
+    #[test]
+    fn a_script_path_with_spaces_is_found_and_a_plain_file_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let spaced = dir.path().join("a b").join("c d");
+        std::fs::create_dir_all(&spaced).unwrap();
+        let script = spaced.join("run.sh");
+        std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        let plain = spaced.join("data.txt");
+        std::fs::write(&plain, "x\n").unwrap();
+        let command = format!("/bin/bash {} --flag {}", script.display(), plain.display());
+        assert_eq!(scripts_in(&command), vec![script.canonicalize().unwrap()]);
+    }
 }
