@@ -267,3 +267,34 @@ fn a_check_of_a_binary_and_of_its_tests_replays() {
     let hits = events.iter().filter(|e| e.starts_with("hit ")).count();
     assert_eq!(hits, 2, "{events:?}");
 }
+
+#[test]
+fn the_check_and_clippy_commands_run_cargo_through_the_wrapper() {
+    let (_dir, base, store) = fixture();
+    for tree in ["one", "two"] {
+        workspace(&base.join(tree), NEEDLESS_RETURN);
+    }
+    for (sub, needle) in [("check", "Checking"), ("clippy", "needless_return")] {
+        for tree in ["one", "two"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+                .arg(sub)
+                .current_dir(base.join(tree))
+                .env("KILN_STORE", &store)
+                .env("KILN_STRICT", "1")
+                .env("KILN_SPECULATE", "off")
+                .env("CARGO_TERM_COLOR", "never")
+                .env_remove("RUSTC_WRAPPER")
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(0), "{stderr}");
+            assert!(stderr.contains(needle), "{sub}: {stderr}");
+        }
+    }
+    let events = events(&store);
+    assert_eq!(
+        events.iter().filter(|e| e.starts_with("hit ")).count(),
+        4,
+        "{events:?}"
+    );
+}

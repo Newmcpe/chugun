@@ -1,3 +1,5 @@
+mod cargo_cmd;
+
 use std::ffi::OsString;
 use std::process::ExitCode;
 
@@ -8,6 +10,8 @@ Usage: kiln <command>
 
 Commands:
   status     Print hit and miss counts, slot use and waits
+  check      Run cargo check with kiln as the rustc wrapper
+  clippy     Run cargo clippy with kiln as the rustc wrapper
   sweep      Remove superseded unit versions from target dirs
   gc         Delete unreferenced records and blobs of the store
   help       Print this help
@@ -26,6 +30,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("status") => kiln_action::coord::status::main(),
+        Some(sub @ ("check" | "clippy")) => cargo_cmd::run(sub, &args[1..]),
         Some("sweep") => kiln_sweep::main(&args[1..]),
         Some("gc") => kiln_gc::main(&args[1..]),
         Some("--version" | "-V") => {
