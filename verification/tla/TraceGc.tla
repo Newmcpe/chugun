@@ -12,7 +12,8 @@
 (***************************************************************************)
 \* TraceData (written by trace-gc.sh for each log) defines TraceRecs, TraceBlobs,
 \* TraceSess, TraceBlobsOf, TraceEvents, and the state at the start:
-\* TraceRecsInit, TraceBlobsInit, TraceRootsInit, TraceLease.
+\* TraceRecsInit, TraceBlobsInit, TraceRootsInit, TraceLease, TraceExecInit,
+\* TraceXl.
 EXTENDS StoreGc, TraceData
 
 TInit ==
@@ -20,6 +21,8 @@ TInit ==
   /\ lease = TraceLease /\ held = [s \in Sess |-> None]
   /\ pst = [p \in Pubs |-> "idle"] /\ pw = [p \in Pubs |-> None]
   /\ gc = "idle" /\ runs = 0
+  /\ ex = TraceExecInit /\ xl = TraceXl /\ snapX = {}
+  /\ deletedExecLeased = FALSE /\ deletedExecRooted = FALSE
   /\ snap1 = {} /\ snapR = {}
   /\ deletedLeased = FALSE /\ deletedRooted = FALSE
   /\ ti = 0
@@ -27,7 +30,7 @@ TInit ==
 TNext ==
   \/ GcLock \/ GcRead \/ GcScan1 \/ GcSweep \/ GcUnlock
   \/ \E r \in Recs : GcDelRec(r)
-  \/ \E b \in Blobs : GcDelBlob(b)
+  \/ \E b \in Blobs : GcDelBlob(b) \/ GcDelExec(b)
 
 TSpec == TInit /\ [][TNext]_vars
 

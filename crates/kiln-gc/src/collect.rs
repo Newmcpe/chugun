@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use kiln_action::coord::{Coord, trace};
@@ -72,13 +72,28 @@ impl Run {
         let scan = self.actions.scan();
         let manifests = Manifests::new(self.store.root()).read_all();
         let now = SystemTime::now();
-        let leased = leased_keys(coord)?;
+        let lease_scan = coord.scan_leases()?;
+        let leased = leased_keys(&lease_scan.keys);
+        let execs = exec_entries(self.store.root());
+        for entry in &execs {
+            self.say(format_args!("exec {entry}"));
+        }
+        let exec_leased: BTreeSet<&String> = execs
+            .iter()
+            .filter(|e| holds_path(&lease_scan.paths, &self.store.root().join("exec").join(e)))
+            .collect();
         for (k1, blobs) in blobs_by_key(&scan.records) {
             let names: Vec<String> = blobs.iter().map(ContentKey::to_hex).collect();
             self.say(format_args!("rec {k1} {}", names.join(" ")));
         }
         let held = plan::rooted(&scan.records, &manifests, now);
-        self.say(format_args!("scan1 {} | {}", join(&leased), join(&held)));
+        let exec_leased_names: Vec<&str> = exec_leased.iter().map(|e| e.as_str()).collect();
+        self.say(format_args!(
+            "scan1 {} | {} | {}",
+            join(&leased),
+            join(&held),
+            exec_leased_names.join(" ")
+        ));
         self.report.leased = leased.len();
         self.report.rooted = held.len();
         self.report.manifests_expired = manifests.iter().filter(|m| plan::expired(m, now)).count();
@@ -98,6 +113,12 @@ impl Run {
         } else {
             self.sweep_blobs(&scan.records, &doomed, &kept)?;
         }
+        let live: BTreeSet<ContentKey> = kept
+            .iter()
+            .filter(|r| held.contains(&r.k1) || leased.contains(&r.k1))
+            .flat_map(blobs_of)
+            .collect();
+        self.sweep_exec(&execs, &exec_leased, &live)?;
         if options.apply {
             clean_stale(self.store.root(), &mut self.report);
             retire_manifests(&manifests, &kept, &leased, now)?;
@@ -130,6 +151,33 @@ impl Run {
             .filter(|r| !doomed_k2.contains(&r.k2))
             .cloned()
             .collect())
+    }
+
+    /// An exec clone lives while a session leases its directory or a held record names its blob.
+    fn sweep_exec(
+        &mut self,
+        entries: &[String],
+        leased: &BTreeSet<&String>,
+        live: &BTreeSet<ContentKey>,
+    ) -> Result<()> {
+        let live_names: BTreeSet<String> = live.iter().map(ContentKey::to_hex).collect();
+        for entry in entries {
+            if leased.contains(entry) || live_names.contains(entry) {
+                continue;
+            }
+            let dir = self.store.root().join("exec").join(entry);
+            let size = size::tree(&dir).context(dir.display())?;
+            if self.report.apply {
+                fs::remove_dir_all(&dir).context(dir.display())?;
+            }
+            self.say(format_args!("delexec {entry}"));
+            self.report
+                .reclaimed
+                .entry(Kind::Exec)
+                .or_default()
+                .add(size);
+        }
+        Ok(())
     }
 
     fn sweep_blobs(
@@ -172,14 +220,28 @@ impl Run {
     }
 }
 
-fn leased_keys(coord: &Coord) -> Result<BTreeSet<K1>> {
-    let scan = coord.scan_leases()?;
-    Ok(scan
-        .keys
-        .iter()
+fn leased_keys(keys: &BTreeSet<String>) -> BTreeSet<K1> {
+    keys.iter()
         .filter_map(|hex| Digest::from_hex(hex))
         .map(K1)
-        .collect())
+        .collect()
+}
+
+fn exec_entries(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(root.join("exec"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn holds_path(leased: &BTreeSet<PathBuf>, dir: &Path) -> bool {
+    leased
+        .iter()
+        .any(|path| path.starts_with(dir) || dir.starts_with(path))
 }
 
 fn blobs_of(record: &Record) -> Vec<ContentKey> {

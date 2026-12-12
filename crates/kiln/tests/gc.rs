@@ -128,9 +128,20 @@ fn gc_deletes_only_what_nothing_holds() {
         .record(Path::new("/worktree"), &rooted)
         .unwrap();
 
+    let exec = |name: &str| {
+        let dir = f.root().join("exec").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("test-binary"), "clone").unwrap();
+        dir
+    };
+    let stale_exec = exec("stale");
+    let leased_exec = exec("leased");
+    let held_exec = exec(&blobs[4].to_hex());
+
     let coord = Coord::open(&f.root()).unwrap();
     let mut lease = coord.lease().unwrap();
     lease.hold(&leased).unwrap();
+    lease.hold_path(&leased_exec.join("test-binary")).unwrap();
 
     let report = f.gc(&["--json"], None);
     assert!(report.contains("\"mode\": \"report\""));
@@ -154,6 +165,7 @@ fn gc_deletes_only_what_nothing_holds() {
         .all(|n| f.has_record(n))
     );
     assert!(!f.store.contains(&blobs[0]) && !f.store.contains(&orphan));
+    assert!(!stale_exec.exists() && leased_exec.exists() && held_exec.exists());
     assert!(f.store.contains(&shared));
     assert!(blobs[1..].iter().all(|b| f.store.contains(b)));
     drop(lease);

@@ -24,13 +24,17 @@ trace_data() {
       else if ($2 == "rec") {
         k = key($3); seen[k] = 1
         for (i = 4; i <= NF; i++) { b = blob($i); has[k, b] = 1; named[b] = 1; blobs[b] = 1 }
-      } else if ($2 == "scan1") {
+      } else if ($2 == "exec") { b = blob($3); allblobs[b] = 1; execinit[b] = 1 }
+      else if ($2 == "delexec") { b = blob($3); allblobs[b] = 1; ev[++n] = "<<" q("delexec") ", " q(b) ">>" }
+      else if ($2 == "scan1") {
         flush()
-        side = 0; delete l; delete r
-        for (i = 3; i <= NF; i++) { if ($i == "|") side = 1; else if (side) r[key($i)] = 1; else l[key($i)] = 1 }
+        side = 0; delete l; delete r; delete xs
+        for (i = 3; i <= NF; i++) { if ($i == "|") side++; else if (side == 2) { b = blob($i); allblobs[b] = 1; xs[b] = 1; xleased[b] = 1 } else if (side == 1) r[key($i)] = 1; else l[key($i)] = 1 }
+        cx = 0; for (x in xs) cx++
         c = 0; for (x in l) { c++; leasedkeys[x] = 1 } for (x in r) rootkeys[x] = 1
         if (c > sess) sess = c
-        ev[++n] = "<<" q("scan1") ", " set(l) ", " set(r) ">>"
+        if (cx > sess) sess = cx
+        ev[++n] = "<<" q("scan1") ", " set(l) ", " set(r) ", " set(xs) ">>"
       } else if ($2 == "delrec") ev[++n] = "<<" q("delrec") ", " q(key($3)) ">>"
       else if ($2 == "sweep") ev[++n] = "<<" q("sweep") ">>"
       else if ($2 == "delblob") { b = blob($3); blobs[b] = 1; ev[++n] = "<<" q("delblob") ", " q(b) ">>" }
@@ -40,9 +44,11 @@ trace_data() {
       if (n == 0) exit 1
       for (b in named) init[b] = 1
       ss = ""; sep = ""; lf = ""; lsep = ""; i = 0
-      for (x in leasedkeys) { i++; lf = lf lsep "(" q("s" i) " :> " q(x) ")"; lsep = " @@ " }
+      for (x in leasedkeys) { i++; lk[i] = x }
+      for (x in xleased) { k++; xk[k] = x }
       for (j = 1; j <= (sess ? sess : 1); j++) { ss = ss sep q("s" j); sep = ", "
-        if (j > i) { lf = lf lsep "(" q("s" j) " :> " q("none") ")"; lsep = " @@ " } }
+        lf = lf lsep "(" q("s" j) " :> " q(j <= i ? lk[j] : "none") ")"
+        xf = xf lsep "(" q("s" j) " :> " q(j <= k ? xk[j] : "none") ")"; lsep = " @@ " }
       fn = ""; sep = ""
       for (rr in recs) {
         bs = "{"; bsep = ""
@@ -52,13 +58,16 @@ trace_data() {
       print "---- MODULE TraceData ----"
       print "EXTENDS TLC, Sequences"
       print "TraceRecs == " set(recs)
-      print "TraceBlobs == " set(blobs)
+      for (b in blobs) allblobs[b] = 1
+      print "TraceBlobs == " set(allblobs)
       print "TraceSess == {" ss "}"
       print "TraceBlobsOf == " (fn == "" ? "[x \\in {} |-> {}]" : fn)
       print "TraceRecsInit == " set(seen)
       print "TraceBlobsInit == " set(blobs)
       print "TraceRootsInit == " set(rootkeys)
       print "TraceLease == " lf
+      print "TraceExecInit == " set(execinit)
+      print "TraceXl == " xf
       printf "TraceEvents == <<"
       for (i = 1; i <= n; i++) printf "%s%s", (i > 1 ? ",\n  " : "\n  "), ev[i]
       print " >>"
@@ -80,7 +89,7 @@ verdict() {
     echo "  MaxRuns = 1"
     echo "  Tracing = TRUE"
     echo "  Trace <- TraceEvents"
-    for s in GuardLease GuardRoot GuardRef PubLock LeaseLock; do echo "  $s = TRUE"; done
+    for s in GuardLease GuardRoot GuardExec GuardExecRoot GuardRef PubLock LeaseLock; do echo "  $s = TRUE"; done
     echo "INVARIANT NotAccepted"
   } > "$dir/trace.cfg"
   mkdir -p "$dir/tmp"

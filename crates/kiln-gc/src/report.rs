@@ -15,6 +15,8 @@ pub enum Kind {
     Role(String),
     Diagnostics,
     Orphan,
+    /// A private clone of a binary for a test run.
+    Exec,
 }
 
 impl Kind {
@@ -24,6 +26,7 @@ impl Kind {
             Kind::Role(role) => role,
             Kind::Diagnostics => "diagnostics",
             Kind::Orphan => "orphan",
+            Kind::Exec => "exec",
         }
     }
 }

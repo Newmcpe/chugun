@@ -29,6 +29,8 @@ CONSTANTS
   Trace,        \* sequence of collector events
   GuardLease,   \* a record is deleted only when no lease scanned at the start holds its key
   GuardRoot,    \* a record is deleted only when no unexpired root holds its key
+  GuardExec,    \* an exec clone is deleted only when no lease holds it
+  GuardExecRoot, \* an exec clone is deleted only when no held record names its blob
   GuardRef,     \* a blob is deleted only when no record names it
   PubLock,      \* a publisher holds the shared store lock for the whole publish
   LeaseLock     \* a session holds the shared store lock while it writes its lease
@@ -53,12 +55,18 @@ VARIABLES
   snapR,      \* keys that roots held at that scan
   deletedLeased,  \* ghost: a record was deleted while a session leased its key
   deletedRooted,  \* ghost: a record was deleted while an unexpired root held its key
+  ex,         \* blobs that have a private exec clone
+  xl,         \* xl[s]: the blob whose exec clone session s leases
+  snapX,      \* blobs whose exec clone a lease held at the scan
+  deletedExecLeased,  \* ghost: an exec clone was deleted while a session leased it
+  deletedExecRooted,  \* ghost: an exec clone was deleted while a held record named its blob
   ti          \* trace lines matched
 
-vars == <<blobs, recs, roots, lease, held, pst, pw, gc, runs, snap1, snapR,
+vars == <<blobs, recs, roots, lease, held, pst, pw, gc, runs, snap1, snapR, ex, xl, snapX, deletedExecLeased, deletedExecRooted,
           deletedLeased, deletedRooted, ti>>
 
 Leased == {lease[s] : s \in {x \in Sess : lease[x] # None}}
+XLeased == {xl[s] : s \in {x \in Sess : xl[x] # None}}
 
 Ev(e) ==
   IF Tracing THEN /\ ti < Len(Trace) /\ Trace[ti + 1] = e /\ ti' = ti + 1
@@ -73,6 +81,8 @@ Init ==
   /\ gc = "idle" /\ runs = 0
   /\ snap1 = {} /\ snapR = {}
   /\ deletedLeased = FALSE /\ deletedRooted = FALSE
+  /\ ex = {} /\ xl = [s \in Sess |-> None] /\ snapX = {}
+  /\ deletedExecLeased = FALSE /\ deletedExecRooted = FALSE
   /\ ti = 0
 
 Hold(s, k) ==
@@ -80,72 +90,73 @@ Hold(s, k) ==
   /\ (LeaseLock => gc = "idle")
   /\ lease' = [lease EXCEPT ![s] = k]
   /\ roots' = roots \cup {k}
-  /\ UNCHANGED <<blobs, recs, held, pst, pw, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti>>
+  /\ UNCHANGED <<blobs, recs, held, pst, pw, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
 
 Load(s) ==
   /\ lease[s] # None /\ held[s] = None
   /\ lease[s] \in recs /\ BlobsOf[lease[s]] \subseteq blobs
   /\ held' = [held EXCEPT ![s] = lease[s]]
-  /\ UNCHANGED <<blobs, recs, roots, lease, pst, pw, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti>>
+  /\ UNCHANGED <<blobs, recs, roots, lease, pst, pw, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
 
 SessEnd(s) ==
   /\ Quiet
   /\ lease' = [lease EXCEPT ![s] = None]
   /\ held' = [held EXCEPT ![s] = None]
-  /\ UNCHANGED <<blobs, recs, roots, pst, pw, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti>>
+  /\ xl' = [xl EXCEPT ![s] = None]
+  /\ UNCHANGED <<blobs, recs, roots, pst, pw, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti, ex, snapX, deletedExecLeased, deletedExecRooted>>
 
 ExpireRoot(k) ==
   /\ Quiet
   /\ k \in roots
   /\ roots' = roots \ {k}
-  /\ UNCHANGED <<blobs, recs, lease, held, pst, pw, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti>>
+  /\ UNCHANGED <<blobs, recs, lease, held, pst, pw, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
 
 PubBegin(p, r) ==
   /\ pst[p] = "idle" /\ r \notin recs
   /\ (PubLock => gc = "idle")
   /\ pst' = [pst EXCEPT ![p] = "begun"]
   /\ pw' = [pw EXCEPT ![p] = r]
-  /\ UNCHANGED <<blobs, recs, roots, lease, held, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti>>
+  /\ UNCHANGED <<blobs, recs, roots, lease, held, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
 
 PubBlobs(p) ==
   /\ pst[p] = "begun"
   /\ blobs' = blobs \cup BlobsOf[pw[p]]
   /\ pst' = [pst EXCEPT ![p] = "blobbed"]
-  /\ UNCHANGED <<recs, roots, lease, held, pw, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti>>
+  /\ UNCHANGED <<recs, roots, lease, held, pw, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
 
 PubRecord(p) ==
   /\ pst[p] = "blobbed"
   /\ recs' = recs \cup {pw[p]}
   /\ pst' = [pst EXCEPT ![p] = "idle"]
   /\ pw' = [pw EXCEPT ![p] = None]
-  /\ UNCHANGED <<blobs, roots, lease, held, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti>>
+  /\ UNCHANGED <<blobs, roots, lease, held, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
 
 PubKill(p) ==
   /\ Quiet
   /\ pst[p] # "idle"
   /\ pst' = [pst EXCEPT ![p] = "idle"]
   /\ pw' = [pw EXCEPT ![p] = None]
-  /\ UNCHANGED <<blobs, recs, roots, lease, held, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti>>
+  /\ UNCHANGED <<blobs, recs, roots, lease, held, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
 
 GcLock ==
   /\ gc = "idle" /\ runs < MaxRuns
   /\ (PubLock => \A p \in Pubs : pst[p] = "idle")
   /\ gc' = "locked" /\ runs' = runs + 1
   /\ Ev(<<"lock">>)
-  /\ UNCHANGED <<blobs, recs, roots, lease, held, pst, pw, snap1, snapR, deletedLeased, deletedRooted>>
+  /\ UNCHANGED <<blobs, recs, roots, lease, held, pst, pw, snap1, snapR, deletedLeased, deletedRooted, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
 
 GcRead ==
   /\ gc = "locked"
   /\ gc' = "read"
   /\ Ev(<<"read", recs>>)
-  /\ UNCHANGED <<blobs, recs, roots, lease, held, pst, pw, runs, snap1, snapR, deletedLeased, deletedRooted>>
+  /\ UNCHANGED <<blobs, recs, roots, lease, held, pst, pw, runs, snap1, snapR, deletedLeased, deletedRooted, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
 
 GcScan1 ==
   /\ gc = "read"
   /\ gc' = "recs"
-  /\ snap1' = Leased /\ snapR' = roots
-  /\ Ev(<<"scan1", Leased, roots>>)
-  /\ UNCHANGED <<blobs, recs, roots, lease, held, pst, pw, runs, deletedLeased, deletedRooted>>
+  /\ snap1' = Leased /\ snapR' = roots /\ snapX' = XLeased
+  /\ Ev(<<"scan1", Leased, roots, XLeased>>)
+  /\ UNCHANGED <<blobs, recs, roots, lease, held, pst, pw, runs, deletedLeased, deletedRooted, ex, xl, deletedExecLeased, deletedExecRooted>>
 
 GcDelRec(r) ==
   /\ gc = "recs" /\ r \in recs
@@ -155,26 +166,43 @@ GcDelRec(r) ==
   /\ deletedLeased' = (deletedLeased \/ r \in Leased)
   /\ deletedRooted' = (deletedRooted \/ r \in roots)
   /\ Ev(<<"delrec", r>>)
-  /\ UNCHANGED <<blobs, roots, lease, held, pst, pw, gc, runs, snap1, snapR>>
+  /\ UNCHANGED <<blobs, roots, lease, held, pst, pw, gc, runs, snap1, snapR, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
 
 GcSweep ==
   /\ gc = "recs"
   /\ gc' = "blobs"
   /\ Ev(<<"sweep">>)
-  /\ UNCHANGED <<blobs, recs, roots, lease, held, pst, pw, runs, snap1, snapR, deletedLeased, deletedRooted>>
+  /\ UNCHANGED <<blobs, recs, roots, lease, held, pst, pw, runs, snap1, snapR, deletedLeased, deletedRooted, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
 
 GcDelBlob(b) ==
   /\ gc = "blobs" /\ b \in blobs
   /\ (GuardRef => \A r \in recs : b \notin BlobsOf[r])
   /\ blobs' = blobs \ {b}
   /\ Ev(<<"delblob", b>>)
-  /\ UNCHANGED <<recs, roots, lease, held, pst, pw, gc, runs, snap1, snapR, deletedLeased, deletedRooted>>
+  /\ UNCHANGED <<recs, roots, lease, held, pst, pw, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
+
+RunHold(s, b) ==
+  /\ xl[s] = None /\ b \in blobs
+  /\ (LeaseLock => gc = "idle")
+  /\ xl' = [xl EXCEPT ![s] = b]
+  /\ ex' = ex \cup {b}
+  /\ UNCHANGED <<blobs, recs, roots, lease, held, pst, pw, gc, runs, snap1, snapR, deletedLeased, deletedRooted, ti, snapX, deletedExecLeased, deletedExecRooted>>
+
+GcDelExec(b) ==
+  /\ gc = "blobs" /\ b \in ex
+  /\ (GuardExec => b \notin snapX)
+  /\ (GuardExecRoot => \A k \in (snap1 \cup snapR) \cap recs : b \notin BlobsOf[k])
+  /\ ex' = ex \ {b}
+  /\ deletedExecLeased' = (deletedExecLeased \/ b \in XLeased)
+  /\ deletedExecRooted' = (deletedExecRooted \/ \E k \in (Leased \cup roots) \cap recs : b \in BlobsOf[k])
+  /\ Ev(<<"delexec", b>>)
+  /\ UNCHANGED <<blobs, recs, roots, lease, held, pst, pw, gc, runs, snap1, snapR, deletedLeased, deletedRooted, xl, snapX>>
 
 GcUnlock ==
   /\ gc = "blobs"
   /\ gc' = "idle"
   /\ Ev(<<"unlock">>)
-  /\ UNCHANGED <<blobs, recs, roots, lease, held, pst, pw, runs, snap1, snapR, deletedLeased, deletedRooted>>
+  /\ UNCHANGED <<blobs, recs, roots, lease, held, pst, pw, runs, snap1, snapR, deletedLeased, deletedRooted, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
 
 Next ==
   \/ \E s \in Sess, k \in Recs : Hold(s, k)
@@ -184,7 +212,8 @@ Next ==
   \/ \E p \in Pubs : PubBlobs(p) \/ PubRecord(p) \/ PubKill(p)
   \/ GcLock \/ GcRead \/ GcScan1 \/ GcSweep \/ GcUnlock
   \/ \E r \in Recs : GcDelRec(r)
-  \/ \E b \in Blobs : GcDelBlob(b)
+  \/ \E b \in Blobs : GcDelBlob(b) \/ GcDelExec(b)
+  \/ \E s \in Sess, b \in Blobs : RunHold(s, b)
 
 Spec == Init /\ [][Next]_vars
 
@@ -193,6 +222,7 @@ TypeOK ==
   /\ lease \in [Sess -> Recs \cup {None}]
   /\ held \in [Sess -> Recs \cup {None}]
   /\ pst \in [Pubs -> {"idle", "begun", "blobbed"}]
+  /\ ex \subseteq Blobs /\ xl \in [Sess -> Blobs \cup {None}]
   /\ gc \in {"idle", "locked", "read", "recs", "blobs"}
 
 \* A record under its final name has all its blobs in the store.
@@ -206,5 +236,11 @@ NoLeasedDelete == ~deletedLeased
 
 \* The collector never deletes a record whose key an unexpired root holds.
 NoRootedDelete == ~deletedRooted
+
+\* The collector never deletes an exec clone that a live session leases.
+NoLeasedExecDelete == ~deletedExecLeased
+
+\* The collector never deletes an exec clone whose blob a held record names.
+NoRootedExecDelete == ~deletedExecRooted
 
 ====

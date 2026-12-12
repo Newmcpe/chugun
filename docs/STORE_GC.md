@@ -17,6 +17,18 @@ The report shows apparent and physical bytes of the store before and after, and 
 - A manifest expires when its last write is 14 days old. An expired manifest holds nothing, and a collection removes it.
 - Within one manifest, a key of an executable group is held only if no later line of the same group exists.
 - A lease is a live session lease of the coordinator (`docs/COORDINATOR.md`). A leased key is always held.
+- A session can also lease a path with `Lease::hold_path`. A collection and `kiln sweep --delete` leave a leased path, and everything under it, alone.
+
+## Exec directory
+
+`<store>/exec/<blob digest>/` holds the private clone of a binary for a test run. The directory name is the lower-case hex digest of the blob. A clone shares extents with its blob, so the bytes stay on disk until the clone goes.
+
+A collection removes an exec directory unless one of these holds.
+
+1. A live session leases a path under the directory.
+2. A held record names the blob of the directory.
+
+The report counts the removed directories as kind `exec`.
 
 ## Rules
 
@@ -38,10 +50,12 @@ With `KILN_TRACE=<file>`, a collection writes these lines.
 |---|---|
 | `lock` | The exclusive lock is held. |
 | `rec <K1> <blob>...` | A record key and the blobs that its records name. |
-| `scan1 <leased>... \| <rooted>...` | The leased keys and the held keys. |
+| `exec <digest>` | An exec directory exists. |
+| `scan1 <leased>... \| <rooted>... \| <digest>...` | The leased keys, the held keys, and the exec directories that a lease holds. |
 | `delrec <K1>` | The last record of the key is deleted. |
 | `sweep` | The blob phase starts. |
 | `delblob <blob>` | A blob is deleted. |
+| `delexec <digest>` | An exec directory is deleted. |
 | `unlock` | The collection ends. |
 
 `verification/tla/trace-gc.sh` checks a log against the model.

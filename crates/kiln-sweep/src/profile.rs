@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::delete::{purge_trash, remove_empty_trash, remove_version};
+use crate::leases::holds;
 use crate::lock::{ProfileLock, UnitLock, lock_profile, lock_unit};
 use crate::measure::{Size, measure};
 use crate::plan::{Verdict, plan};
@@ -24,12 +25,13 @@ const NON_PROFILE_DIRS: [&str; 8] = [
 ];
 
 #[derive(Clone, Copy)]
-pub(crate) struct Options {
+pub(crate) struct Options<'a> {
     pub(crate) delete: bool,
     pub(crate) min_age: Duration,
+    pub(crate) leased: &'a [PathBuf],
 }
 
-pub(crate) fn sweep_target(target: &Path, options: Options) -> TargetReport {
+pub(crate) fn sweep_target(target: &Path, options: Options<'_>) -> TargetReport {
     let mut report = TargetReport {
         path: target.to_path_buf(),
         profiles: Vec::new(),
@@ -114,7 +116,7 @@ fn ignore_unreadable(e: io::Error) -> io::Result<()> {
     }
 }
 
-fn sweep_profile(probe: Probed, options: Options, now: SystemTime) -> ProfileReport {
+fn sweep_profile(probe: Probed, options: Options<'_>, now: SystemTime) -> ProfileReport {
     let mut report = ProfileReport::new(probe.path.clone());
     report.lock = probe.lock;
     report.error = probe.error;
@@ -132,7 +134,7 @@ fn sweep_profile(probe: Probed, options: Options, now: SystemTime) -> ProfileRep
 fn fill(
     report: &mut ProfileReport,
     path: &Path,
-    options: Options,
+    options: Options<'_>,
     now: SystemTime,
     guard: Option<Vec<File>>,
 ) -> io::Result<()> {
@@ -164,7 +166,7 @@ fn fill(
         }
     }
     if let (true, Some(_files)) = (options.delete, guard) {
-        delete_all(report, path, &versions, &reclaim_sizes)?;
+        delete_all(report, path, &versions, &reclaim_sizes, options.leased)?;
     }
     Ok(())
 }
@@ -174,9 +176,14 @@ fn delete_all(
     profile: &Path,
     versions: &[Version],
     reclaim: &[(usize, Size)],
+    leased: &[PathBuf],
 ) -> io::Result<()> {
     purge_trash(profile)?;
     for &(i, size) in reclaim {
+        if holds(leased, &versions[i].dir) {
+            report.unit_locked.add(size);
+            continue;
+        }
         let _unit_guard = match lock_unit(&versions[i].dir)? {
             UnitLock::Acquired(file) => file,
             UnitLock::Busy => {

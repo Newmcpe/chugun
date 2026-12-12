@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,6 +21,8 @@ pub struct LeaseScan {
     pub live: usize,
     pub reaped: usize,
     pub keys: BTreeSet<String>,
+    /// Paths that live sessions hold: the exec clone of a test run, for example.
+    pub paths: BTreeSet<PathBuf>,
 }
 
 impl Coord {
@@ -62,7 +64,12 @@ impl Coord {
             scan.live += 1;
             let body = fs::read_to_string(entry.path()).unwrap_or_default();
             let complete = body.rfind('\n').map_or("", |end| &body[..end]);
-            scan.keys.extend(complete.lines().map(str::to_owned));
+            for line in complete.lines() {
+                match line.strip_prefix("path ") {
+                    Some(path) => scan.paths.insert(PathBuf::from(path)),
+                    None => scan.keys.insert(line.to_owned()),
+                };
+            }
         }
         Ok(scan)
     }
@@ -79,6 +86,19 @@ impl Lease {
             .context("lease append")?;
         trace::event(format_args!("lease {k1}"));
         Ok(())
+    }
+}
+
+impl Lease {
+    /// Records that this session uses `path`. A collector and `kiln sweep` leave the path and
+    /// everything under it alone while the session lives. Call it before the first use.
+    ///
+    /// # Errors
+    /// Returns an error when the write fails.
+    pub fn hold_path(&mut self, path: &Path) -> Result<()> {
+        self.file
+            .write_all(format!("path {}\n", path.display()).as_bytes())
+            .context("lease append")
     }
 }
 

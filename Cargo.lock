@@ -241,6 +241,7 @@ dependencies = [
 name = "kiln-sweep"
 version = "0.1.0"
 dependencies = [
+ "kiln-action",
  "proptest",
  "serde_json",
  "tempfile",

@@ -1,7 +1,11 @@
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use kiln_action::services::store_root;
+
+use crate::leases::leased_paths;
 use crate::profile::{Options, sweep_target, total_reclaim};
 use crate::report::{TargetReport, render_json, render_text};
 
@@ -31,6 +35,11 @@ pub fn main(args: &[String]) -> ExitCode {
 }
 
 pub fn run(args: &[String], out: &mut impl Write) -> ExitCode {
+    run_in(&store_root().map_err(|e| e.to_string()), args, out)
+}
+
+/// Like `run`, with the store whose leases the delete honours.
+pub fn run_in(store: &Result<PathBuf, String>, args: &[String], out: &mut impl Write) -> ExitCode {
     let parsed = match parse(args) {
         Ok(Some(parsed)) => parsed,
         Ok(None) => {
@@ -42,7 +51,7 @@ pub fn run(args: &[String], out: &mut impl Write) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match execute(&parsed, out) {
+    match execute(store, &parsed, out) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("kiln sweep: {message}");
@@ -51,10 +60,21 @@ pub fn run(args: &[String], out: &mut impl Write) -> ExitCode {
     }
 }
 
-fn execute(args: &Args, out: &mut impl Write) -> Result<(), String> {
+fn execute(
+    store: &Result<PathBuf, String>,
+    args: &Args,
+    out: &mut impl Write,
+) -> Result<(), String> {
+    let leased = if args.delete {
+        let root = store.as_ref().map_err(Clone::clone)?;
+        leased_paths(root).map_err(|e| format!("cannot read the kiln leases: {e}"))?
+    } else {
+        Vec::new()
+    };
     let mut options = Options {
         delete: false,
         min_age: args.min_age,
+        leased: &leased,
     };
     let mut reports = scan_all(args, options);
     if args.delete {
@@ -68,7 +88,7 @@ fn execute(args: &Args, out: &mut impl Write) -> Result<(), String> {
     emit(out, &reports, args.delete, args.json)
 }
 
-fn scan_all(args: &Args, options: Options) -> Vec<TargetReport> {
+fn scan_all(args: &Args, options: Options<'_>) -> Vec<TargetReport> {
     args.targets
         .iter()
         .map(|t| sweep_target(std::path::Path::new(t), options))

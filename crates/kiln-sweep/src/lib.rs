@@ -6,6 +6,7 @@
 
 mod cli;
 mod delete;
+mod leases;
 mod lock;
 mod measure;
 mod plan;
@@ -15,4 +16,4 @@ mod proofs;
 mod report;
 mod scan;
 
-pub use cli::{main, run};
+pub use cli::{main, run, run_in};

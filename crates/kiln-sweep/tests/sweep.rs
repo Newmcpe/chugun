@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::RwLock;
+use std::sync::{OnceLock, RwLock};
 
 use serde_json::Value;
 use tempfile::TempDir;
@@ -93,6 +93,11 @@ fn build_all(root: &Path) {
     cargo(root, &["test", "--no-run"]);
 }
 
+fn store() -> &'static Path {
+    static STORE: OnceLock<TempDir> = OnceLock::new();
+    STORE.get_or_init(|| TempDir::new().unwrap()).path()
+}
+
 fn sweep(args: &[&str]) -> Value {
     let args: Vec<String> = args
         .iter()
@@ -101,7 +106,7 @@ fn sweep(args: &[&str]) -> Value {
         .collect();
     let mut out = Vec::new();
     let _sweeping = SPAWN_VS_SWEEP.write().unwrap();
-    let _ = kiln_sweep::run(&args, &mut out);
+    let _ = kiln_sweep::run_in(&Ok(store().to_path_buf()), &args, &mut out);
     serde_json::from_slice(&out).unwrap()
 }
 
@@ -219,6 +224,36 @@ fn held_lock_skips_the_profile() {
     assert_eq!(report["targets"][0]["skipped_locked"], true);
     assert_eq!(report["total_deleted"]["versions"], 0);
     assert_eq!(unit_dirs(&profile), before);
+}
+
+#[test]
+fn a_leased_path_keeps_its_units() {
+    let ws = workspace();
+    let root = ws.path();
+    build_all(root);
+    bump_dep(root);
+    build_all(root);
+    let profile = root.join("target/debug");
+    let before = unit_dirs(&profile);
+    let coord = kiln_action::coord::Coord::open(store()).unwrap();
+    let mut lease = coord.lease().unwrap();
+    lease.hold_path(&profile.join("build/app")).unwrap();
+
+    let report = sweep(&["--delete", "--yes", "--min-age", "0", &target(root)]);
+
+    assert!(
+        report["targets"][0]["profiles"][0]["unit_locked"]["versions"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(
+        unit_dirs(&profile)["app/test-integration-test-it"],
+        before["app/test-integration-test-it"]
+    );
+    drop(lease);
+    sweep(&["--delete", "--yes", "--min-age", "0", &target(root)]);
+    assert_eq!(unit_dirs(&profile)["app/test-integration-test-it"].len(), 1);
 }
 
 #[test]

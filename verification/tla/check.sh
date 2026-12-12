@@ -110,6 +110,8 @@ gc_mutant m-gc-rooted-record  NoRootedDelete GuardRoot=FALSE
 gc_mutant m-gc-referenced-blob RecordHasBlobs GuardRef=FALSE
 gc_mutant m-gc-no-publish-lock RecordHasBlobs PubLock=FALSE
 gc_mutant m-gc-no-lease-lock  NoLeasedDelete LeaseLock=FALSE
+gc_mutant m-gc-leased-exec    NoLeasedExecDelete GuardExec=FALSE
+gc_mutant m-gc-rooted-exec    NoRootedExecDelete GuardExecRoot=FALSE
 
 failed=0
 for i in "${!pids[@]}"; do
