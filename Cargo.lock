@@ -183,8 +183,8 @@ dependencies = [
  "kiln-action",
  "kiln-gc",
  "kiln-rustc",
- "kiln-store",
  "kiln-spec",
+ "kiln-store",
  "kiln-sweep",
  "tempfile",
 ]
