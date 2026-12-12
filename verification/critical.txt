@@ -37,3 +37,8 @@ crates/kiln-fence/src/run.rs crates/kiln-fence/tests/fence.rs
 crates/kiln-test/src/key.rs crates/kiln-test/src/key.rs crates/kiln/tests/testcache.rs
 crates/kiln-test/src/policy.rs crates/kiln-test/src/policy.rs crates/kiln/tests/testcache.rs
 crates/kiln-test/src/runner.rs crates/kiln/tests/testcache.rs
+crates/kiln-facts/src/codec.rs crates/kiln-facts/src/proofs.rs
+crates/kiln-facts/src/model.rs crates/kiln-facts/src/proofs.rs
+crates/kiln-facts/src/index.rs crates/kiln-facts/src/index_tests.rs
+crates/kiln-facts/src/query.rs crates/kiln/tests/oindex.rs
+crates/kiln-facts/src/session.rs crates/kiln/tests/oindex.rs

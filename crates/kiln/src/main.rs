@@ -18,6 +18,7 @@ Commands:
   test       Run tests with nextest and the test result cache
   test-runner  Target runner for nextest: <binary> <libtest args>
   gc         Delete unreferenced records and blobs of the store
+  q          Definitions, references, types and symbols from rustc facts
   help       Print this help
   --version  Print the version
 ";
@@ -45,6 +46,7 @@ fn main() -> ExitCode {
         Some("test") => kiln_test::workspace::main(&os_args[1..]),
         Some("test-runner") => kiln_test::runner::main(&os_args[1..]),
         Some("gc") => kiln_gc::main(&args[1..]),
+        Some("q") => kiln_facts::cli::main(&args[1..]),
         Some("--version" | "-V") => {
             println!("kiln {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS

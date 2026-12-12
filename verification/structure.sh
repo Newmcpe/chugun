@@ -27,9 +27,15 @@ if grep -n 'fs::write(' crates/kiln-action/src/hit.rs | grep -v 'fs::write(&tmp'
 fi
 
 # The lint gate has no escape hatch: no attribute silences or defers a lint.
-if grep -rnE '#!?\[(allow|expect)\b' crates --include='*.rs'; then
+if grep -rnE '#!?\[(allow|expect)\b' crates --include='*.rs' --exclude-dir='target*'; then
   echo "FAIL a source file silences a lint with #[allow] or #[expect]"; failed=1
 fi
 
-[ $failed = 0 ] && echo "ok   structure: key core pure, delivery by clone or rename, no hard links, no lint attributes"
+# The compiler internals stay behind the owned fact format in kiln-rx.
+if grep -rnE 'rustc_private|extern crate rustc_' crates --include='*.rs' --include='*.toml' --exclude-dir='target*' |
+  grep -v '^crates/kiln-rx/'; then
+  echo "FAIL rustc_private is used outside crates/kiln-rx"; failed=1
+fi
+
+[ $failed = 0 ] && echo "ok   structure: key core pure, delivery by clone or rename, no hard links, no lint attributes, rustc_private only in kiln-rx"
 exit $failed

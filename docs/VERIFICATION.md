@@ -63,6 +63,12 @@ The fault model is a SIGKILL of any process at any step. A power loss is not par
 | 34 | An environment field determines its name and value. | `kiln-test::key` | Kani proof, up to three bytes | `kiln-test/src/key.rs` | Fast |
 | 35 | The env section ignores unkeyed names, order and repeats, and a keyed entry with a new name changes it. Each name has one class. | `kiln-test::key` | Property tests and an example test | `kiln-test/src/key.rs` | Fast |
 | 36 | A record is published only when `policy::may_publish` allows it: no kill, no unavailable fence, first attempt, inputs unmoved, failure confirmed, no flake. | `kiln-test::policy` | Example tests | `kiln-test/src/policy.rs` | Fast |
+| 37 | A fact row or a table decodes in one way: decode of encode is the identity, and encode of decode is the identity on each accepted input. A strict prefix of a fact file never decodes. | `kiln-facts::codec`, `kiln-facts::model` | Bounded proof for each fixed width row; proptest for the tables and the file; a known byte vector | `kiln-facts/src/proofs.rs` | Fast |
+| 38 | A length prefixed sequence, an optional value and the interface item decode in one way, for up to 7 bytes of sequence. | `kiln-facts::codec` | Bounded proof | `kiln-facts/src/proofs.rs`, harnesses `kani_sequences` | Full |
+| 39 | The index returns the innermost type row, the resolution rows of a token and the references of a definition that a scan of the rows returns. A damaged index file is refused. | `kiln-facts::index` | Differential property tests against a scan; example tests | `kiln-facts/src/index_tests.rs` | Fast |
+| 40 | The answers of `kiln q` equal the facts that rustc gives at the same position, for each word of the sample files. A macro position without a row is never `Exact`. | `kiln-rx`, `kiln-facts::query` | Differential test against the probe of the driver, on `1.100.1` and `nightly-2026-09-02` | `kiln/tests/oindex.rs` | Fast |
+| 41 | A query for a file that changed since its unit was indexed gives `Stale`. A refresh that fails never gives `Exact` for the changed file. | `kiln-facts::query`, `kiln-facts::session` | Example test through the `kiln` binary | `kiln/tests/oindex.rs` | Fast |
+| 42 | `rustc_private` and `extern crate rustc_` appear only in `crates/kiln-rx`. | repository | Structural check | `verification/structure.sh` | Fast |
 | 37 | A kept result replays without a run. A hidden change, a kill, a contract mismatch or a false clean never gives a stale result. | `kiln-test::runner` | Integration tests with fixture crates | `kiln/tests/testcache.rs` | Fast |
 
 ## Known windows
@@ -91,6 +97,8 @@ None. `verification/tla/check.sh` expects every property to hold for the code as
 | `verification/tla/trace-gc.sh <logs>` | The collector log and 3 negative logs | 1 s |
 | `verification/tla/trace.sh <logs>` | 5 coordinator test logs and 3 negative logs | 6 s |
 | `cargo kani -p kiln-action`, `cargo kani -p kiln-test` | The framing proof and the env field proof | 6 s |
+| `cargo kani -p kiln-facts --harness kani_rows::` | The row proofs of the fact format | 35 s |
+| `scripts/check.sh`, kiln-rx steps | fmt, clippy and tests of `crates/kiln-rx` on both toolchains; the O-index oracle | about 3 min |
 | `cargo test --lib proofs` | Property tests, 64 cases each | 3 s |
 | `verification/structure.sh`, `verification/guard.sh` | Structural checks and the commit rule | below 1 s |
 | `scripts/verify-full.sh` | 4 calls, 2 slots, 2 kills; 3-call liveness; the 16-process trace; 4096 cases | about 6 min |
