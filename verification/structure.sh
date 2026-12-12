@@ -26,5 +26,10 @@ if grep -n 'fs::write(' crates/kiln-action/src/hit.rs | grep -v 'fs::write(&tmp'
   echo "FAIL hit.rs writes an output in place"; failed=1
 fi
 
-[ $failed = 0 ] && echo "ok   structure: key core pure, delivery by clone or rename, no hard links"
+# The lint gate has no escape hatch: no attribute silences or defers a lint.
+if grep -rnE '#!?\[(allow|expect)\b' crates --include='*.rs'; then
+  echo "FAIL a source file silences a lint with #[allow] or #[expect]"; failed=1
+fi
+
+[ $failed = 0 ] && echo "ok   structure: key core pure, delivery by clone or rename, no hard links, no lint attributes"
 exit $failed
