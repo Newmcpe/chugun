@@ -21,3 +21,4 @@ verification/tla/trace-gc.sh "$KILN_GC_TRACE_DIR"/*.log verification/tla/traces/
 verification/tla/trace.sh "$KILN_TRACE_DIR"/*.log verification/tla/traces/negative/*.log
 cargo test --workspace --locked --lib proofs
 cargo kani -p kiln-action
+cargo kani -p kiln-test

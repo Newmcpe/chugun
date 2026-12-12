@@ -74,6 +74,15 @@ pub struct Mark {
     pub skips: u32,
 }
 
+/// What `kiln test` needs to compute the binary key of a binary that it did not start.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Index {
+    pub binary_id: String,
+    pub manifest: PathBuf,
+    pub out_dir: Option<PathBuf>,
+    pub lists: Vec<Vec<String>>,
+}
+
 pub const RETRY_EVERY: u32 = 20;
 
 pub struct Cache {
@@ -105,7 +114,10 @@ impl Cache {
 
     fn path(&self, kind: Kind, key: &Digest) -> PathBuf {
         let hex = key.to_hex();
-        self.root.join(kind.dir()).join(&hex[..2]).join(format!("{hex}.json"))
+        self.root
+            .join(kind.dir())
+            .join(&hex[..2])
+            .join(format!("{hex}.json"))
     }
 
     fn put_blob(&self, bytes: &[u8]) -> io::Result<ContentKey> {
@@ -205,7 +217,8 @@ impl Cache {
         )
     }
 
-    /// True when each listed test has a member whose result record still exists.
+    /// True when each listed test has a member whose result record still exists and holds a
+    /// success.
     #[must_use]
     pub fn set_answers(&self, set: &Digest, tests: &[String]) -> bool {
         !tests.is_empty()
@@ -214,17 +227,50 @@ impl Cache {
                 fs::read_to_string(self.root.join("set").join(set.to_hex()).join(name))
                     .ok()
                     .and_then(|hex| Digest::from_hex(hex.trim()))
-                    .is_some_and(|key| self.get(Kind::Result, &key).is_some())
+                    .and_then(|key| self.get(Kind::Result, &key))
+                    .is_some_and(|a| a.verdict == Verdict::Success)
             })
     }
 
-    /// # Errors
-    /// Returns an error when the log cannot be appended.
-    pub fn audit_log(&self, line: &str) -> io::Result<()> {
-        let mut file = OpenOptions::new()
+    /// Appends one line to a log of the test cache: `events.log` or `audit.log`.
+    pub fn log(&self, file: &str, line: &str) {
+        let opened = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.root.join("audit.log"))?;
-        writeln!(file, "{line}")
+            .open(self.root.join(file));
+        if let Ok(mut f) = opened {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+
+    /// # Errors
+    /// Returns an error when the index cannot be written.
+    pub fn save_index(&self, binary: &Digest, entry: &Index) -> io::Result<()> {
+        let path = self
+            .root
+            .join("index")
+            .join(format!("{}.json", binary.to_hex()));
+        let mut merged = self.index(binary).unwrap_or_else(|| entry.clone());
+        for list in &entry.lists {
+            if !merged.lists.contains(list) {
+                merged.lists.push(list.clone());
+            }
+        }
+        merged.manifest.clone_from(&entry.manifest);
+        merged.out_dir.clone_from(&entry.out_dir);
+        merged.binary_id.clone_from(&entry.binary_id);
+        atomic_write(
+            &path,
+            &serde_json::to_vec(&merged).map_err(io::Error::other)?,
+        )
+    }
+
+    #[must_use]
+    pub fn index(&self, binary: &Digest) -> Option<Index> {
+        let path = self
+            .root
+            .join("index")
+            .join(format!("{}.json", binary.to_hex()));
+        serde_json::from_slice(&fs::read(path).ok()?).ok()
     }
 }

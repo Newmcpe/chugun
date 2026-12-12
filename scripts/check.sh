@@ -27,6 +27,7 @@ export KILN_GC_TRACE_DIR=$PWD/target/kiln-gc-traces
 rm -rf "$KILN_TRACE_DIR" "$KILN_GC_TRACE_DIR"
 cargo test --workspace --locked
 cargo kani -p kiln-action --output-format terse
+cargo kani -p kiln-test --output-format terse
 verification/structure.sh
 
 wait "$model_check" || { cat target/tla-check.log; exit 1; }

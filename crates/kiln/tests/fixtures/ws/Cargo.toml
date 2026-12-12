@@ -1,0 +1,3 @@
+[workspace]
+members = ["hidden", "suite", "other"]
+resolver = "3"

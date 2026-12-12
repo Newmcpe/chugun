@@ -9,8 +9,9 @@ use sha2::{Digest as _, Sha256};
 use crate::key::Literal;
 
 /// Digest of the names and contents under `root`: for each entry, its relative name, its
-/// type, its executable bit, and its bytes or link text. The mtime is not part of it. A path
-/// in `excluded` and everything under it is skipped.
+/// type, its permission bits, and its bytes or link text. A file or link also adds its
+/// mtime, so a touched but equal file moves the key. A path in `excluded` and everything
+/// under it is skipped.
 ///
 /// # Errors
 /// Returns an error when a directory or file cannot be read.
@@ -23,6 +24,11 @@ pub fn digest(root: &Path, excluded: &[PathBuf]) -> io::Result<[u8; 32]> {
 fn field(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(bytes);
+}
+
+fn mtime(hasher: &mut Sha256, meta: &fs::Metadata) {
+    field(hasher, &meta.mtime().to_le_bytes());
+    field(hasher, &meta.mtime_nsec().to_le_bytes());
 }
 
 fn walk(root: &Path, dir: &Path, excluded: &[PathBuf], hasher: &mut Sha256) -> io::Result<()> {
@@ -39,13 +45,16 @@ fn walk(root: &Path, dir: &Path, excluded: &[PathBuf], hasher: &mut Sha256) -> i
         let kind = meta.file_type();
         if kind.is_dir() {
             field(hasher, b"d");
+            field(hasher, &(meta.mode() & 0o7777).to_le_bytes());
             walk(root, &path, excluded, hasher)?;
         } else if kind.is_symlink() {
             field(hasher, b"l");
+            mtime(hasher, &meta);
             field(hasher, fs::read_link(&path)?.as_os_str().as_encoded_bytes());
         } else if kind.is_file() {
             field(hasher, b"f");
-            field(hasher, &[u8::from(meta.mode() & 0o111 != 0)]);
+            field(hasher, &(meta.mode() & 0o7777).to_le_bytes());
+            mtime(hasher, &meta);
             field(hasher, hash_file(&path)?.as_bytes());
         } else {
             field(hasher, b"o");

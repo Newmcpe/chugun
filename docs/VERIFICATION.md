@@ -60,6 +60,10 @@ The fault model is a SIGKILL of any process at any step. A power loss is not par
 | 31 | The fence profile grants each outermost root once, and every deny of it kills the caller. The profile denies `file-test-existence` and `process-fork`, and each path-free allow is in a reviewed list. | `kiln-fence::profile` | Property-tested on the rendered text | `kiln-fence/src/profile/proofs.rs` | Fast |
 | 32 | Each literal that the profile allows outside the sealed volume is a row of the test key. | `Profile::keyed_literals` | Property-tested on the rendered text | `kiln-fence/src/profile/proofs.rs` | Fast |
 | 33 | A fenced process that meets a denial dies of SIGKILL and gives no verdict. A new binary runs fenced at its first exec. | `kiln-fence::run`, the profile | Example tests with a compiled libtest fixture | `kiln-fence/tests/fence.rs` | Fast |
+| 34 | An environment field determines its name and value. | `kiln-test::key` | Kani proof, up to three bytes | `kiln-test/src/key.rs` | Fast |
+| 35 | The env section ignores unkeyed names, order and repeats, and a keyed entry with a new name changes it. Each name has one class. | `kiln-test::key` | Property tests and an example test | `kiln-test/src/key.rs` | Fast |
+| 36 | A record is published only when `policy::may_publish` allows it: no kill, no unavailable fence, first attempt, inputs unmoved, failure confirmed, no flake. | `kiln-test::policy` | Example tests | `kiln-test/src/policy.rs` | Fast |
+| 37 | A kept result replays without a run. A hidden change, a kill, a contract mismatch or a false clean never gives a stale result. | `kiln-test::runner` | Integration tests with fixture crates | `kiln/tests/testcache.rs` | Fast |
 
 ## Known windows
 
@@ -86,7 +90,7 @@ None. `verification/tla/check.sh` expects every property to hold for the code as
 | `verification/tla/check.sh fast` | Safety and liveness on small configs, 11 mutants; the collector model and 5 mutants | 5 s, parallel with the Rust checks |
 | `verification/tla/trace-gc.sh <logs>` | The collector log and 3 negative logs | 1 s |
 | `verification/tla/trace.sh <logs>` | 5 coordinator test logs and 3 negative logs | 6 s |
-| `cargo kani -p kiln-action` | The framing proof | 3 s |
+| `cargo kani -p kiln-action`, `cargo kani -p kiln-test` | The framing proof and the env field proof | 6 s |
 | `cargo test --lib proofs` | Property tests, 64 cases each | 3 s |
 | `verification/structure.sh`, `verification/guard.sh` | Structural checks and the commit rule | below 1 s |
 | `scripts/verify-full.sh` | 4 calls, 2 slots, 2 kills; 3-call liveness; the 16-process trace; 4096 cases | about 6 min |

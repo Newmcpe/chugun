@@ -12,10 +12,12 @@ kiln-gc = { path = "../kiln-gc" }
 kiln-rustc = { path = "../kiln-rustc" }
 kiln-spec = { path = "../kiln-spec" }
 kiln-sweep = { path = "../kiln-sweep" }
+kiln-test = { path = "../kiln-test" }
 
 [dev-dependencies]
 kiln-store = { path = "../kiln-store" }
 tempfile = "3"
+serde_json = "1"
 
 [lints]
 workspace = true

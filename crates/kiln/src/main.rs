@@ -15,6 +15,8 @@ Commands:
   spool      Print the entries of a KILN_SPOOL directory
   spec       Cancel speculative pre-runs: kiln spec cancel [--all]
   sweep      Remove superseded unit versions from target dirs
+  test       Run tests with nextest and the test result cache
+  test-runner  Target runner for nextest: <binary> <libtest args>
   gc         Delete unreferenced records and blobs of the store
   help       Print this help
   --version  Print the version
@@ -25,7 +27,11 @@ fn main() -> ExitCode {
     if kiln_rustc::is_wrapper_invocation(&wrapper_args) {
         return kiln_rustc::wrapper_main(&wrapper_args);
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let os_args = wrapper_args;
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     match args.first().map(String::as_str) {
         None | Some("help" | "--help" | "-h") => {
             print!("{HELP}");
@@ -36,6 +42,8 @@ fn main() -> ExitCode {
         Some("spool") => kiln_rustc::spool_main(&args[1..]),
         Some("spec") => kiln_spec::main(&args[1..]),
         Some("sweep") => kiln_sweep::main(&args[1..]),
+        Some("test") => kiln_test::workspace::main(&os_args[1..]),
+        Some("test-runner") => kiln_test::runner::main(&os_args[1..]),
         Some("gc") => kiln_gc::main(&args[1..]),
         Some("--version" | "-V") => {
             println!("kiln {}", env!("CARGO_PKG_VERSION"));
