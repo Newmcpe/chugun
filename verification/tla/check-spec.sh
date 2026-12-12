@@ -47,6 +47,7 @@ else
 fi
 row m-no-reserve        "$(violated AgentSlotLeft)"           Reserve=FALSE
 row m-no-reread         "$(violated PublishedMatchesInputs)"  Reread=FALSE
+row m-flight-before-slot "$(violated NoPriorityInversion)" SlotFirst=FALSE
 row m-orphan-publishes  "$(violated NoPublishFromCancelled)"  CancelStops=FALSE
 
 failed=0

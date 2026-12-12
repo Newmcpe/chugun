@@ -10,17 +10,22 @@
 (*   Cancel   a cancelled pre-run never publishes. Its compiler process    *)
 (*            may still run as an orphan and keeps its slots until it      *)
 (*            exits.                                                       *)
-(* Single flight on one key is the model Coordinator.tla.                  *)
+(*   Order    a pre-run takes the speculative slot before the flight lock.  *)
+(*            A pre-run that waits for a slot then holds no lock that a    *)
+(*            real run needs, so a real run never waits behind it.         *)
+(* All runs share one key here, so the flight lock is one lock. Single     *)
+(* flight itself is the model Coordinator.tla. A real run never takes a    *)
+(* speculative slot.                                                       *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
-CONSTANTS N, Specs, Reals, MaxVer, Reserve, Reread, CancelStops
+CONSTANTS N, Specs, Reals, MaxVer, Reserve, Reread, CancelStops, SlotFirst
 
 Procs == Specs \cup Reals
 
-VARIABLES pc, ver, readVer, slots, specSlots, published, cancelled
+VARIABLES pc, ver, readVer, slots, specSlots, published, cancelled, flight
 
-vars == <<pc, ver, readVer, slots, specSlots, published, cancelled>>
+vars == <<pc, ver, readVer, slots, specSlots, published, cancelled, flight>>
 
 Init ==
   /\ pc = [p \in Procs |-> "idle"]
@@ -30,26 +35,41 @@ Init ==
   /\ specSlots = {}
   /\ published = {}
   /\ cancelled = {}
+  /\ flight = "none"
 
-SpecAcquire(s) ==
-  /\ pc[s] = "idle"
+SpecReserve(s) ==
+  /\ pc[s] = IF SlotFirst THEN "idle" ELSE "locked"
   /\ Reserve => Cardinality(specSlots) < N - 1
   /\ specSlots' = specSlots \cup {s}
-  /\ pc' = [pc EXCEPT ![s] = "reserved"]
-  /\ UNCHANGED <<ver, readVer, slots, published, cancelled>>
+  /\ pc' = [pc EXCEPT ![s] = IF SlotFirst THEN "reserved" ELSE "ready"]
+  /\ UNCHANGED <<ver, readVer, slots, published, cancelled, flight>>
+
+SpecLock(s) ==
+  /\ pc[s] = IF SlotFirst THEN "reserved" ELSE "idle"
+  /\ flight = "none"
+  /\ flight' = s
+  /\ pc' = [pc EXCEPT ![s] = IF SlotFirst THEN "ready" ELSE "locked"]
+  /\ UNCHANGED <<ver, readVer, slots, specSlots, published, cancelled>>
+
+RealLock(r) ==
+  /\ pc[r] = "idle"
+  /\ flight = "none"
+  /\ flight' = r
+  /\ pc' = [pc EXCEPT ![r] = "ready"]
+  /\ UNCHANGED <<ver, readVer, slots, specSlots, published, cancelled>>
 
 Acquire(p) ==
-  /\ pc[p] = IF p \in Specs THEN "reserved" ELSE "idle"
+  /\ pc[p] = "ready"
   /\ Cardinality(slots) < N
   /\ slots' = slots \cup {p}
   /\ readVer' = [readVer EXCEPT ![p] = ver]
   /\ pc' = [pc EXCEPT ![p] = "compiling"]
-  /\ UNCHANGED <<ver, specSlots, published, cancelled>>
+  /\ UNCHANGED <<ver, specSlots, published, cancelled, flight>>
 
 Edit ==
   /\ ver < MaxVer
   /\ ver' = ver + 1
-  /\ UNCHANGED <<pc, readVer, slots, specSlots, published, cancelled>>
+  /\ UNCHANGED <<pc, readVer, slots, specSlots, published, cancelled, flight>>
 
 Finish(p) ==
   /\ pc[p] = "compiling"
@@ -58,17 +78,19 @@ Finish(p) ==
                   ELSE published
   /\ slots' = slots \ {p}
   /\ specSlots' = specSlots \ {p}
+  /\ flight' = "none"
   /\ pc' = [pc EXCEPT ![p] = "done"]
   /\ UNCHANGED <<ver, readVer, cancelled>>
 
 CancelSpec(s) ==
-  /\ pc[s] \in {"reserved", "compiling"}
+  /\ pc[s] \in {"reserved", "locked", "ready", "compiling"}
   /\ cancelled' = cancelled \cup {s}
-  /\ IF pc[s] = "reserved"
-       THEN /\ specSlots' = specSlots \ {s}
-            /\ pc' = [pc EXCEPT ![s] = "killed"]
-       ELSE /\ pc' = [pc EXCEPT ![s] = "orphan"]
+  /\ flight' = IF flight = s THEN "none" ELSE flight
+  /\ IF pc[s] = "compiling"
+       THEN /\ pc' = [pc EXCEPT ![s] = "orphan"]
             /\ UNCHANGED specSlots
+       ELSE /\ specSlots' = specSlots \ {s}
+            /\ pc' = [pc EXCEPT ![s] = "killed"]
   /\ UNCHANGED <<ver, readVer, slots, published>>
 
 OrphanEnd(s) ==
@@ -78,18 +100,20 @@ OrphanEnd(s) ==
   /\ slots' = slots \ {s}
   /\ specSlots' = specSlots \ {s}
   /\ pc' = [pc EXCEPT ![s] = "killed"]
-  /\ UNCHANGED <<ver, readVer, cancelled>>
+  /\ UNCHANGED <<ver, readVer, cancelled, flight>>
 
 Next ==
   \/ Edit
-  \/ \E s \in Specs : SpecAcquire(s) \/ CancelSpec(s) \/ OrphanEnd(s)
+  \/ \E s \in Specs : SpecReserve(s) \/ SpecLock(s) \/ CancelSpec(s) \/ OrphanEnd(s)
+  \/ \E r \in Reals : RealLock(r)
   \/ \E p \in Procs : Acquire(p) \/ Finish(p)
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
-  /\ pc \in [Procs -> {"idle", "reserved", "compiling", "orphan", "killed", "done"}]
+  /\ pc \in [Procs -> {"idle", "reserved", "locked", "ready", "compiling", "orphan", "killed", "done"}]
   /\ published \subseteq (Procs \X (0..MaxVer) \X (0..MaxVer))
+  /\ flight \in Procs \cup {"none"}
 
 SlotCap == Cardinality(slots) <= N
 
@@ -98,6 +122,13 @@ AgentSlotLeft == Cardinality(slots \cap Specs) <= N - 1
 
 \* A published result was compiled from the inputs that exist at publish time.
 PublishedMatchesInputs == \A r \in published : r[2] = r[3]
+
+\* A pre-run holds the flight lock only with a speculative slot in hand, so it
+\* never waits for a slot while a real run waits for the lock.
+NoPriorityInversion == flight \in Specs => flight \in specSlots
+
+\* A cancelled pre-run holds no flight lock, so the real run that follows is free.
+CancelFreesFlight == \A s \in cancelled : flight /= s
 
 NoPublishFromCancelled == \A r \in published : r[1] \notin cancelled
 ====
