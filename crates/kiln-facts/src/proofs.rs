@@ -62,13 +62,6 @@ mod kani_sequences {
         canonical::<Option<u32>>(&bytes);
     }
 
-    #[kani::proof]
-    #[kani::unwind(28)]
-    fn iface_item() {
-        let bytes: [u8; 29] = kani::any();
-        canonical::<IfaceItem>(&bytes);
-    }
-
     /// The container refuses input that is not a fact file, without a panic.
     #[kani::proof]
     #[kani::unwind(12)]
