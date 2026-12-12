@@ -29,6 +29,15 @@ fn temp() -> PathBuf { PathBuf::from(env::var("TMPDIR").unwrap()) }
     assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
     fs::remove_dir_all(temp().join("tree")).unwrap();
 }
+#[test] fn temp_files() {
+    let d = temp().join("files");
+    fs::create_dir(&d).unwrap();
+    fs::write(d.join("a"), "1").unwrap();
+    fs::rename(d.join("a"), d.join("b")).unwrap();
+    assert_eq!(fs::read_to_string(d.join("b")).unwrap(), "1");
+    fs::remove_file(d.join("b")).unwrap();
+    fs::remove_dir(&d).unwrap();
+}
 #[test] fn thread_and_clock() {
     let t = std::time::Instant::now();
     std::thread::spawn(|| {}).join().unwrap();
@@ -139,22 +148,34 @@ fn what_a_test_needs_runs_and_each_other_denial_kills() {
     for ok in [
         "plain",
         "reads_root",
-        "lists_root",
-        "canonicalizes_root",
         "probes_absent_in_root",
-        "temp_tree",
+        "temp_files",
         "thread_and_clock",
         "panics",
     ] {
         assert_eq!(code(&f.test(&clone, ok)), Some(0), "{ok}");
     }
     assert_eq!(code(&f.test(&clone, "fails")), Some(101));
-    for killed in ["absent_outside", "forks"] {
+    for killed in [
+        "absent_outside",
+        "forks",
+        "lists_root",
+        "canonicalizes_root",
+    ] {
         assert_eq!(f.test(&clone, killed), Outcome::Killed, "{killed}");
+    }
+    let listing = Options {
+        listing: true,
+        ..Options::default()
+    };
+    for listed in ["lists_root", "canonicalizes_root", "temp_tree"] {
+        let o = f.run(&clone, listing, &["--exact", listed, "--nocapture"]);
+        assert_eq!(code(&o), Some(0), "{listed}");
     }
     let both = Options {
         deny_fork: false,
         deny_existence: false,
+        listing: false,
     };
     for relaxed in ["absent_outside", "forks"] {
         let o = f.run(&clone, both, &["--exact", relaxed, "--nocapture"]);

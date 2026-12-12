@@ -122,7 +122,7 @@ fn a_relaxed_option_changes_only_its_own_rule() {
         fork,
         strict.replace(
             "(deny process-fork (with send-signal SIGKILL))",
-            "(allow process-fork)\n(allow process-exec*)"
+            "(allow process-fork)\n(allow process-exec*)\n(allow file-read-data)"
         )
     );
 }
@@ -138,7 +138,11 @@ fn only_reviewed_operations_have_no_path_filter() {
         binary: "b".into(),
         ..Grants::default()
     };
-    let text = g.render(Options::default()).unwrap().text;
+    let listing = Options {
+        listing: true,
+        ..Options::default()
+    };
+    let text = g.render(listing).unwrap().text;
     for line in text.lines().filter(|l| l.starts_with("(allow")) {
         let filtered = ["(literal ", "(subpath ", "(sysctl-name"]
             .iter()
@@ -159,4 +163,20 @@ fn the_second_spelling_of_the_binary_and_its_link_are_granted_and_keyed() {
         assert!(p.text.contains(&format!("(literal \"{lit}\")")), "{lit}");
         assert!(p.keyed_literals().any(|k| k == Path::new(lit)), "{lit}");
     }
+}
+
+#[test]
+fn the_default_profile_has_no_system_info_and_no_metadata_of_ancestors() {
+    let g = Grants {
+        exec_dir: "/a/b/exec/0123".into(),
+        binary: "t".into(),
+        roots: vec!["/a/c/pkg".into()],
+        ..Grants::default()
+    };
+    let text = g.render(Options::default()).unwrap().text;
+    assert!(!text.contains("system-info"));
+    assert!(
+        text.contains("(allow file-test-existence (literal \"/a\")"),
+        "{text}"
+    );
 }

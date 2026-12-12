@@ -59,6 +59,9 @@ impl std::error::Error for ProfileError {}
 pub struct Options {
     pub deny_fork: bool,
     pub deny_existence: bool,
+    /// Allows `system-info` and metadata of each ancestor, so a test can list a directory and
+    /// canonicalize a path. Both expose state that the key does not hold, so the default is off.
+    pub listing: bool,
 }
 
 impl Default for Options {
@@ -66,6 +69,7 @@ impl Default for Options {
         Self {
             deny_fork: true,
             deny_existence: true,
+            listing: false,
         }
     }
 }
@@ -132,9 +136,10 @@ pub fn preamble(options: Options) -> String {
 (subpath \"/System\") (subpath \"/usr\") (subpath \"/AppleInternal\") (literal \"/dev/dtracehelper\"))\n",
     );
     out.push_str(&deny_back_lines());
-    out.push_str(
-        "(allow file-write* file-ioctl (literal \"/dev/dtracehelper\"))\n(allow system-info)\n",
-    );
+    out.push_str("(allow file-write* file-ioctl (literal \"/dev/dtracehelper\"))\n");
+    if options.listing {
+        out.push_str("(allow system-info)\n");
+    }
     let _ = writeln!(
         out,
         "(allow process-codesigning* mach-priv-host-port)\n(allow sysctl-read {})\n(deny sysctl-read {KILL} {})",
@@ -152,12 +157,28 @@ pub fn preamble(options: Options) -> String {
     if options.deny_fork {
         let _ = writeln!(out, "(deny process-fork {KILL})");
     } else {
-        out.push_str("(allow process-fork)\n(allow process-exec*)\n");
+        out.push_str("(allow process-fork)\n(allow process-exec*)\n(allow file-read-data)\n");
     }
     out
 }
 
 impl Grants {
+    fn render_denies(&self, text: &mut String) -> Result<(), ProfileError> {
+        for (kind, paths) in [
+            ("subpath", &self.denied_trees),
+            ("literal", &self.denied_files),
+        ] {
+            for p in outermost(paths) {
+                let _ = writeln!(
+                    text,
+                    "(deny file-test-existence file-read-data file-read-metadata {KILL} ({kind} {}))",
+                    quote(&p)?
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// # Errors
     /// Returns an error when a path is relative or cannot be quoted.
     pub fn render(&self, options: Options) -> Result<Profile, ProfileError> {
@@ -177,35 +198,43 @@ impl Grants {
         anchors.extend(self.images.iter().cloned());
         anchors.insert(self.exec_dir.clone());
         anchors.insert(info_plist.clone());
+        let mut lookups: BTreeSet<PathBuf> = BTreeSet::new();
         for p in std::iter::once(&binary_path).chain(&self.lookups) {
-            anchors.insert(p.clone());
+            lookups.insert(p.clone());
             if let Some((alias, link)) = alias_spelling(p) {
-                anchors.insert(alias);
-                anchors.insert(link);
+                lookups.insert(alias);
+                lookups.insert(link);
             }
         }
-        let mut lookups: BTreeSet<PathBuf> = BTreeSet::new();
-        for anchor in &anchors {
-            lookups.extend(anchor.ancestors().skip(1).map(Path::to_path_buf));
+        let mut ancestors: BTreeSet<PathBuf> = BTreeSet::new();
+        for anchor in anchors.iter().chain(&lookups) {
+            ancestors.extend(anchor.ancestors().skip(1).map(Path::to_path_buf));
         }
-        lookups.extend(
-            std::iter::once(&binary_path)
-                .chain(&self.lookups)
-                .flat_map(|p| [Some(p.clone()), alias_spelling(p).map(|a| a.0)])
-                .flatten(),
-        );
-        lookups.retain(|p| {
-            p != Path::new("/")
-                && !is_sealed(p)
-                && *p != info_plist
-                && !read_literals.contains(p)
-                && !granted_trees.iter().any(|t| p.starts_with(t))
-        });
+        let skip = |p: &PathBuf| {
+            p == Path::new("/")
+                || is_sealed(p)
+                || *p == info_plist
+                || read_literals.contains(p)
+                || granted_trees.iter().any(|t| p.starts_with(t))
+        };
+        lookups.retain(|p| !skip(p));
+        ancestors.retain(|p| !skip(p) && !lookups.contains(p));
 
         let mut text = preamble(options);
-        if !lookups.is_empty() {
-            text.push_str("(allow file-test-existence file-read-metadata");
-            for l in &lookups {
+        let ancestor_operations = if options.listing {
+            "file-test-existence file-read-metadata"
+        } else {
+            "file-test-existence"
+        };
+        for (operations, set) in [
+            (ancestor_operations, &ancestors),
+            ("file-test-existence file-read-metadata", &lookups),
+        ] {
+            if set.is_empty() {
+                continue;
+            }
+            let _ = write!(text, "(allow {operations}");
+            for l in set {
                 let _ = write!(text, " (literal {})", quote(l)?);
             }
             text.push_str(")\n");
@@ -230,18 +259,7 @@ impl Grants {
                 quote(t)?
             );
         }
-        for (kind, paths) in [
-            ("subpath", &self.denied_trees),
-            ("literal", &self.denied_files),
-        ] {
-            for p in outermost(paths) {
-                let _ = writeln!(
-                    text,
-                    "(deny file-test-existence file-read-data file-read-metadata {KILL} ({kind} {}))",
-                    quote(&p)?
-                );
-            }
-        }
+        self.render_denies(&mut text)?;
         let _ = writeln!(
             text,
             "(allow process-exec (literal {}))",
@@ -249,6 +267,7 @@ impl Grants {
         );
 
         let mut literals: BTreeSet<PathBuf> = lookups;
+        literals.extend(ancestors);
         literals.extend(read_literals);
         literals.insert(info_plist);
         literals.extend(LOADER_LITERALS.iter().map(PathBuf::from));

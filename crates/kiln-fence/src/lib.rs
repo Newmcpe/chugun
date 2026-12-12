@@ -7,4 +7,4 @@ pub mod profile;
 pub mod run;
 
 pub use profile::{Grants, Options, Profile, ProfileError};
-pub use run::{Outcome, Spawn, run};
+pub use run::{LIMITS, Outcome, Spawn, run};

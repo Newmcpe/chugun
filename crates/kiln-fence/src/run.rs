@@ -4,6 +4,13 @@ use std::path::Path;
 use std::process::Command;
 
 const SIGKILL: i32 = 9;
+/// The fenced process starts with a fixed umask and file limit, no core file, and no
+/// descriptor above 2. The key holds these values (`LIMITS`).
+const PRELUDE: &str = "umask 022; ulimit -n 256; ulimit -c 0; i=3; \
+while [ $i -lt 64 ]; do eval \"exec $i>&-\"; i=$((i+1)); done; exec \"$@\"";
+
+pub const LIMITS: &str = "umask=022;nofile=256;core=0;fds=3;stdin=null";
+
 const SANDBOX_EXEC_FAILED: [i32; 2] = [65, 71];
 
 pub struct Spawn<'a> {
@@ -34,8 +41,10 @@ pub enum Outcome {
 pub fn run(spawn: &Spawn<'_>) -> std::io::Result<Outcome> {
     let mut cmd = match spawn.profile {
         Some(profile) => {
-            let mut c = Command::new("/usr/bin/sandbox-exec");
-            c.arg("-p").arg(profile).arg(spawn.program);
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", PRELUDE, "sh", "/usr/bin/sandbox-exec", "-p"])
+                .arg(profile)
+                .arg(spawn.program);
             c
         }
         None => Command::new(spawn.program),
