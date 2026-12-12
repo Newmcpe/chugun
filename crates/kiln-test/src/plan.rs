@@ -126,6 +126,10 @@ pub fn build(i: &Inputs<'_>) -> Option<Plan> {
     let profile_digest =
         *Digest::of(kiln_fence::profile::preamble(Options::default()).as_bytes()).as_bytes();
     let cwd = tokens.path(i.cwd);
+    let host: Vec<(Vec<u8>, Vec<u8>)> = kiln_fence::host::values()?
+        .iter()
+        .map(|(k, v)| (k.as_bytes().to_vec(), v.as_bytes().to_vec()))
+        .collect();
     let base = TestKey {
         binary: i.binary_digest,
         test: i.test.as_bytes(),
@@ -138,6 +142,7 @@ pub fn build(i: &Inputs<'_>) -> Option<Plan> {
         env: &keyed,
         images: &images,
         literals: &literals,
+        host: &host,
     };
     let agent = env_value(i.env, ENV_DIGEST)
         .map_or_else(|| agent_env_digest(i.env), |v| v.as_bytes().to_vec());

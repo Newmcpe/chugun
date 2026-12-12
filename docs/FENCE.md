@@ -12,7 +12,20 @@ The fence is a Seatbelt profile that `sandbox-exec` applies to a test process. T
 - The system spells `/private/tmp/x` also as `/tmp/x`. The first exec of a new file makes the system policy check look up the short spelling. The profile grants the short spelling and the link for existence and metadata.
 - The policy check also looks up the interpreter scripts in the command lines of the ancestors of the runner. `kiln-fence::ancestry` finds them and the profile grants them as lookups. A path with spaces is found by joining tokens, because `ps` does not quote. The relative path of a script is resolved against the working directory of its process, which `lsof` gives. A script that `ps` shows by a rewritten process name is not found. Such an ancestor kills each fenced exec, so the runner keeps no record. A real agent session has such ancestors, and the cache does not hit there until the path is found.
 - `Options::listing` is off by default. It adds `system-info` and metadata of each ancestor. A test needs both to list a directory, to canonicalize a path or to remove a tree. They also show volume statistics and link counts, and these change between runs. A test that lists is killed by default and runs plain without a record.
-- `sysctl-read` is allowed for the prefixes `kern.`, `hw.` and `security.mac.`. The profile denies back the names that carry host identity, boot and wake times and live counters. Other names under the prefixes are inputs that the key does not hold. This blocks publication: a deny-back list is a blacklist, so an unlisted name is an unkeyed input. Publication stays off until the profile allows exact names only. A list of exact names is not known, because the `sysctl` names that a libtest binary needs cannot be found with the available tools.
+- `sysctl-read` is allowed by exact name only. There is no prefix rule and no deny-back list. A read of any other name kills the process. The names are the ones that a libtest binary reads in a run, found by delta debugging against a kill profile. Each name has a positive and a negative control: the set runs, and the set without that name is killed. The probe removed each name and checked that `--list`, `--exact` with `--nocapture`, a thread spawn, `available_parallelism` and a panic still ran. The system log does not record `sysctl` denials, so the log did not help.
+- The allowed names are below. The key holds the value of each one, read with `kiln_fence::host::values`. The key also holds `kern.osversion`, the OS build, which is not allowed in the profile.
+
+| Name | Reason |
+| --- | --- |
+| `hw.ncpu` | `std::thread::available_parallelism`, which libtest calls to size the test threads. A `--list` run does not need it. |
+| `hw.pagesize_compat` | Process start, before `main`. A run without it is killed, `--list` included. |
+| `kern.bootargs` | Process start, before `main`. A run without it is killed, `--list` included. |
+| `kern.iossupportversion` | Process start, before `main`. A run without it is killed, `--list` included. |
+| `kern.osproductversion` | Process start, before `main`. A run without it is killed, `--list` included. |
+| `kern.osvariant_status` | Process start, before `main`. A run without it is killed, `--list` included. |
+| `security.mac.lockdown_mode_state` | Process start, before `main`. A run without it is killed, `--list` included. |
+
+- A name outside this table is a new input. Add it only with its value in the key.
 
 ## Process state
 

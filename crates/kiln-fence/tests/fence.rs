@@ -8,43 +8,7 @@ use kiln_fence::exec::{ExecClone, clone_binary};
 use kiln_fence::{Grants, Options, Outcome, Spawn, run};
 use tempfile::TempDir;
 
-const SOURCE: &str = r#"
-use std::{env, fs, path::PathBuf};
-fn root() -> PathBuf { PathBuf::from(env::var("ROOT").unwrap()) }
-fn temp() -> PathBuf { PathBuf::from(env::var("TMPDIR").unwrap()) }
-#[test] fn plain() { assert_eq!(1 + 1, 2); }
-#[test] fn fails() { assert_eq!(1 + 1, 3); }
-#[test] #[should_panic] fn panics() { panic!("expected"); }
-#[test] fn absent_outside() { assert!(!std::path::Path::new("/private/var/empty/zz-absent").exists()); }
-#[test] fn forks() { let _ = std::process::Command::new("/bin/echo").status(); }
-#[test] fn reads_root() { assert_eq!(fs::read_to_string(root().join("data.txt")).unwrap(), "x"); }
-#[test] fn lists_root() { assert_eq!(fs::read_dir(root()).unwrap().count(), 1); }
-#[test] fn canonicalizes_root() { fs::canonicalize(root().join("data.txt")).unwrap(); }
-#[test] fn probes_absent_in_root() { assert!(!root().join("nope").exists()); }
-#[test] fn temp_tree() {
-    let d = temp().join("tree/sub");
-    fs::create_dir_all(&d).unwrap();
-    fs::write(d.join("a"), "1").unwrap();
-    fs::rename(d.join("a"), d.join("b")).unwrap();
-    assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
-    fs::remove_dir_all(temp().join("tree")).unwrap();
-}
-#[test] fn temp_files() {
-    let d = temp().join("files");
-    fs::create_dir(&d).unwrap();
-    fs::write(d.join("a"), "1").unwrap();
-    fs::rename(d.join("a"), d.join("b")).unwrap();
-    assert_eq!(fs::read_to_string(d.join("b")).unwrap(), "1");
-    fs::remove_file(d.join("b")).unwrap();
-    fs::remove_dir(&d).unwrap();
-}
-#[test] fn thread_and_clock() {
-    let t = std::time::Instant::now();
-    std::thread::spawn(|| {}).join().unwrap();
-    let _ = (t.elapsed(), std::time::SystemTime::now());
-}
-#[test] fn reads_hostname_sysctl() { let _ = fs::metadata("/etc/hosts"); }
-"#;
+const SOURCE: &str = include_str!("probe-source/probe.rs");
 
 struct Fixture {
     _dir: TempDir,
@@ -151,6 +115,8 @@ fn what_a_test_needs_runs_and_each_other_denial_kills() {
         "probes_absent_in_root",
         "temp_files",
         "thread_and_clock",
+        "parallelism",
+        "reads_ncpu_sysctl",
         "panics",
     ] {
         assert_eq!(code(&f.test(&clone, ok)), Some(0), "{ok}");
@@ -161,6 +127,9 @@ fn what_a_test_needs_runs_and_each_other_denial_kills() {
         "forks",
         "lists_root",
         "canonicalizes_root",
+        "reads_hostname_sysctl",
+        "reads_boottime_sysctl",
+        "reads_activecpu_sysctl",
     ] {
         assert_eq!(f.test(&clone, killed), Outcome::Killed, "{killed}");
     }

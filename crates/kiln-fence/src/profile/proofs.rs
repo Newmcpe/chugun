@@ -188,3 +188,31 @@ fn the_fork_guard_kills_a_fork_and_allows_the_rest() {
         "(version 1)(allow default)(deny process-fork (with send-signal SIGKILL))"
     );
 }
+
+#[test]
+fn sysctl_is_allowed_by_exact_names_that_the_key_holds() {
+    let g = Grants {
+        exec_dir: "/x".into(),
+        binary: "b".into(),
+        ..Grants::default()
+    };
+    let text = g.render(Options::default()).unwrap().text;
+    assert!(!text.contains("sysctl-name-prefix"));
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("(allow sysctl-read"))
+        .unwrap();
+    let expected = super::SYSCTL_ALLOWED
+        .iter()
+        .map(|n| format!("(sysctl-name \"{n}\")"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(line, format!("(allow sysctl-read {expected})"));
+    assert_eq!(text.matches("sysctl-read").count(), 1);
+    for n in super::SYSCTL_ALLOWED {
+        assert!(
+            crate::host::values().unwrap().iter().any(|(k, _)| k == n),
+            "{n}"
+        );
+    }
+}

@@ -3,6 +3,7 @@
 
 pub mod ancestry;
 pub mod exec;
+pub mod host;
 pub mod profile;
 pub mod run;
 

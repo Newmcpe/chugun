@@ -1,6 +1,6 @@
 use kiln_action::digest::{Digest, frame};
 
-pub const PRODUCER: &[u8] = b"kiln-test/1";
+pub const PRODUCER: &[u8] = b"kiln-test/2";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Class {
@@ -72,6 +72,7 @@ pub struct TestKey<'a> {
     pub env: &'a [(Vec<u8>, Vec<u8>)],
     pub images: &'a [[u8; 32]],
     pub literals: &'a [(Vec<u8>, Literal)],
+    pub host: &'a [(Vec<u8>, Vec<u8>)],
 }
 
 fn emit(out: &mut Vec<u8>, tag: &[u8], value: &[u8]) {
@@ -148,6 +149,9 @@ pub fn preimage(k: &TestKey<'_>) -> Vec<u8> {
     }
     for (path, lit) in sorted_set_by_path(k.literals) {
         emit(&mut out, b"literal", &list(&[&path, &literal_value(lit)]));
+    }
+    for (name, value) in k.host {
+        emit(&mut out, b"sysctl", &list(&[name, value]));
     }
     let env: Vec<(&[u8], &[u8])> = k
         .env
@@ -262,5 +266,29 @@ mod tests {
             let more = env_section(&[(b"KEEP", b"1"), (name.as_bytes(), value.as_bytes())]);
             proptest::prop_assert_ne!(base, more);
         }
+    }
+
+    #[test]
+    fn a_changed_sysctl_value_moves_the_key() {
+        let key_of = |host: &[(Vec<u8>, Vec<u8>)]| {
+            key(&TestKey {
+                binary: [0; 32],
+                test: b"t",
+                argv: &[],
+                cwd: b"/",
+                toolchain: [0; 32],
+                profile: [0; 32],
+                limits: b"",
+                roots: &[],
+                env: &[],
+                images: &[],
+                literals: &[],
+                host,
+            })
+        };
+        let a = [(b"hw.ncpu".to_vec(), b"8".to_vec())];
+        let b = [(b"hw.ncpu".to_vec(), b"16".to_vec())];
+        assert_ne!(key_of(&a), key_of(&b));
+        assert_eq!(key_of(&a), key_of(&a));
     }
 }

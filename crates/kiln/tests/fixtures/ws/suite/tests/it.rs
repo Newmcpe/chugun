@@ -102,6 +102,45 @@ fn o9_absent_outside_the_roots() {
     assert!(!settings.exists());
 }
 
+unsafe extern "C" {
+    fn sysctlbyname(
+        name: *const std::ffi::c_char,
+        old: *mut std::ffi::c_void,
+        len: *mut usize,
+        new: *mut std::ffi::c_void,
+        newlen: usize,
+    ) -> i32;
+}
+
+fn sysctl(name: &std::ffi::CStr) -> i32 {
+    let mut buf = [0u8; 256];
+    let mut len = buf.len();
+    unsafe {
+        sysctlbyname(
+            name.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    }
+}
+
+#[test]
+fn o9_reads_the_allowed_sysctl() {
+    assert_eq!(sysctl(c"hw.ncpu"), 0);
+}
+
+#[test]
+fn o9_reads_the_hostname_sysctl() {
+    let _ = sysctl(c"kern.hostname");
+}
+
+#[test]
+fn o9_reads_the_boot_time_sysctl() {
+    let _ = sysctl(c"kern.boottime");
+}
+
 #[test]
 fn o9_absent_inside_the_root() {
     assert!(!manifest().join("data/optional.txt").exists());

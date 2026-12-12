@@ -1,0 +1,48 @@
+use std::{env, fs, path::PathBuf};
+fn root() -> PathBuf { PathBuf::from(env::var("ROOT").unwrap()) }
+fn temp() -> PathBuf { PathBuf::from(env::var("TMPDIR").unwrap()) }
+#[test] fn plain() { assert_eq!(1 + 1, 2); }
+#[test] fn fails() { assert_eq!(1 + 1, 3); }
+#[test] #[should_panic] fn panics() { panic!("expected"); }
+#[test] fn absent_outside() { assert!(!std::path::Path::new("/private/var/empty/zz-absent").exists()); }
+#[test] fn forks() { let _ = std::process::Command::new("/bin/echo").status(); }
+#[test] fn reads_root() { assert_eq!(fs::read_to_string(root().join("data.txt")).unwrap(), "x"); }
+#[test] fn lists_root() { assert_eq!(fs::read_dir(root()).unwrap().count(), 1); }
+#[test] fn canonicalizes_root() { fs::canonicalize(root().join("data.txt")).unwrap(); }
+#[test] fn probes_absent_in_root() { assert!(!root().join("nope").exists()); }
+#[test] fn temp_tree() {
+    let d = temp().join("tree/sub");
+    fs::create_dir_all(&d).unwrap();
+    fs::write(d.join("a"), "1").unwrap();
+    fs::rename(d.join("a"), d.join("b")).unwrap();
+    assert_eq!(fs::read_dir(&d).unwrap().count(), 1);
+    fs::remove_dir_all(temp().join("tree")).unwrap();
+}
+#[test] fn temp_files() {
+    let d = temp().join("files");
+    fs::create_dir(&d).unwrap();
+    fs::write(d.join("a"), "1").unwrap();
+    fs::rename(d.join("a"), d.join("b")).unwrap();
+    assert_eq!(fs::read_to_string(d.join("b")).unwrap(), "1");
+    fs::remove_file(d.join("b")).unwrap();
+    fs::remove_dir(&d).unwrap();
+}
+#[test] fn thread_and_clock() {
+    let t = std::time::Instant::now();
+    std::thread::spawn(|| {}).join().unwrap();
+    let _ = (t.elapsed(), std::time::SystemTime::now());
+}
+extern "C" {
+    fn sysctlbyname(name: *const std::ffi::c_char, old: *mut std::ffi::c_void, len: *mut usize, new: *mut std::ffi::c_void, newlen: usize) -> i32;
+}
+fn sysctl(name: &str) -> i32 {
+    let c = std::ffi::CString::new(name).unwrap();
+    let mut buf = [0u8; 4096];
+    let mut len = buf.len();
+    unsafe { sysctlbyname(c.as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) }
+}
+#[test] fn parallelism() { assert!(std::thread::available_parallelism().unwrap().get() > 0); }
+#[test] fn reads_ncpu_sysctl() { assert_eq!(sysctl("hw.ncpu"), 0); }
+#[test] fn reads_hostname_sysctl() { let _ = sysctl("kern.hostname"); }
+#[test] fn reads_boottime_sysctl() { let _ = sysctl("kern.boottime"); }
+#[test] fn reads_activecpu_sysctl() { let _ = sysctl("hw.activecpu"); }

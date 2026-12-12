@@ -4,33 +4,16 @@ use std::path::{Path, PathBuf};
 
 const KILL: &str = "(with send-signal SIGKILL)";
 
-/// Prefixes that the loader and the Rust runtime read. A name under them can still change
-/// between runs of one machine, so `SYSCTL_DENIED` cuts the known names of that kind.
-pub const SYSCTL_ALLOWED: &[&str] = &["kern.", "hw.", "security.mac."];
-
-/// Host identity, boot and wake times, and live counters.
-pub const SYSCTL_DENIED: &[&str] = &[
-    "kern.hostname",
-    "kern.boottime",
-    "kern.hostid",
-    "kern.nisdomainname",
-    "kern.uuid",
-    "kern.bootuuid",
-    "kern.bootsessionuuid",
-    "kern.waketime",
-    "kern.sleeptime",
-    "kern.shutdowntime",
-    "kern.wake_abs_time",
-    "kern.sleep_abs_time",
-    "kern.useractive_abs_time",
-    "kern.userinactive_abs_time",
-    "kern.monotonicclock_usecs",
-    "kern.num_files",
-    "kern.num_vnodes",
-    "kern.free_vnodes",
-    "kern.num_tasks",
-    "kern.num_threads",
-    "kern.num_taskthreads",
+/// The `sysctl` names that a Rust test binary reads at start and in a run. Each value is part of
+/// the test key (`host::values`).
+pub const SYSCTL_ALLOWED: &[&str] = &[
+    "hw.ncpu",
+    "hw.pagesize_compat",
+    "kern.bootargs",
+    "kern.iossupportversion",
+    "kern.osproductversion",
+    "kern.osvariant_status",
+    "security.mac.lockdown_mode_state",
 ];
 
 const SEALED_LITERAL: &[&str] = &["/"];
@@ -149,13 +132,8 @@ pub fn preamble(options: Options) -> String {
     }
     let _ = writeln!(
         out,
-        "(allow process-codesigning* mach-priv-host-port)\n(allow sysctl-read {})\n(deny sysctl-read {KILL} {})",
+        "(allow process-codesigning* mach-priv-host-port)\n(allow sysctl-read {})",
         SYSCTL_ALLOWED
-            .iter()
-            .map(|n| format!("(sysctl-name-prefix \"{n}\")"))
-            .collect::<Vec<_>>()
-            .join(" "),
-        SYSCTL_DENIED
             .iter()
             .map(|n| format!("(sysctl-name \"{n}\")"))
             .collect::<Vec<_>>()

@@ -256,6 +256,8 @@ fn a_killed_test_runs_plain_and_keeps_no_record() {
         ("o9_child_helper_skips_strict_part_when_it_fails", "fork"),
         ("o9_child_server_started", "fork"),
         ("o9_absent_outside_the_roots", "file-test-existence"),
+        ("o9_reads_the_hostname_sysctl", "other"),
+        ("o9_reads_the_boot_time_sysctl", "other"),
     ];
     for (name, class) in killed {
         let out = fx.test("suite", &exe, name, &[]);
@@ -270,6 +272,7 @@ fn a_killed_test_runs_plain_and_keeps_no_record() {
     assert_eq!(fx.records("result"), 0);
     assert_eq!(fx.count("fence-killed:fork"), 3);
     assert_eq!(fx.count("fence-killed:file-test-existence"), 1);
+    assert_eq!(fx.count("fence-killed:other"), 2);
 
     let again = fx.test("suite", &exe, "o9_child_server_started", &[]);
     assert_eq!(code(&again), 0);
@@ -279,6 +282,10 @@ fn a_killed_test_runs_plain_and_keeps_no_record() {
         "a marked test runs plain at once"
     );
     assert_eq!(fx.records("result"), 0);
+
+    let allowed = fx.test("suite", &exe, "o9_reads_the_allowed_sysctl", &[]);
+    assert_eq!(code(&allowed), 0, "{}", text(&allowed.stderr));
+    assert_eq!(fx.records("result"), 1);
 }
 
 #[test]
