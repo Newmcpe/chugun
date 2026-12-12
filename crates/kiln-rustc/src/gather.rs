@@ -10,7 +10,8 @@ use crate::allowlist::Allowlist;
 use crate::args::Unit;
 use crate::clippy;
 use crate::key::{
-    ClosureProof, EnvInput, ExternInput, KeyInput, LinkDirInput, LinkKey, SearchFile, TargetSpec,
+    ClosureProof, DriverKey, DriverKind, EnvInput, ExternInput, KeyInput, LinkDirInput, LinkKey,
+    SearchFile, TargetSpec,
 };
 use crate::link::LinkInput;
 use crate::path_mode::PathMode;
@@ -60,7 +61,7 @@ pub struct Gather<'a> {
     pub cwd: &'a Path,
     pub path_mode: PathMode,
     pub link: Option<&'a LinkInput>,
-    pub clippy: Option<Digest>,
+    pub driver: Option<DriverKey>,
 }
 
 pub struct Gathered {
@@ -114,7 +115,7 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
         env: environment(g),
         root_source,
         loader_override: loader_override(),
-        clippy: g.clippy,
+        driver: g.driver,
         dylibs: dylibs.into_iter().collect(),
         link: g.link.map(|link| LinkKey {
             identity: link.identity,
@@ -257,7 +258,7 @@ pub fn is_dylib(path: &Path) -> bool {
 /// read of the real value, so such a record still needs the same path.
 fn environment(g: &Gather<'_>) -> Vec<EnvInput> {
     let mut names: BTreeSet<EnvName> = KEY_ENV.iter().map(|n| EnvName((*n).to_owned())).collect();
-    if g.clippy.is_some() {
+    if g.driver.is_some_and(|d| d.kind == DriverKind::Clippy) {
         names.extend(clippy::ENV.iter().map(|n| EnvName((*n).to_owned())));
         names.extend(
             std::env::vars_os()

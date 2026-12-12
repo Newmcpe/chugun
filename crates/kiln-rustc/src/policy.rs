@@ -17,6 +17,7 @@ pub enum RustcPolicy {
     ClippyCargoGroup,
     ClippySysrootOverride,
     ClippyEmptyConfDir,
+    WorkspaceDriverMissing(PathBuf),
     CargoFix,
 }
 
@@ -53,6 +54,7 @@ impl RustcPolicy {
             Self::ClippyCargoGroup => "clippy-cargo-group".into(),
             Self::ClippySysrootOverride => "clippy-sysroot-override".into(),
             Self::ClippyEmptyConfDir => "clippy-empty-conf-dir".into(),
+            Self::WorkspaceDriverMissing(_) => "workspace-driver-missing".into(),
             Self::CargoFix => "cargo-fix".into(),
         }
     }
@@ -124,6 +126,13 @@ impl fmt::Display for RustcPolicy {
                 f.write_str("SYSROOT names another directory than the probed sysroot")
             }
             Self::ClippyEmptyConfDir => f.write_str("CLIPPY_CONF_DIR is set and empty"),
+            Self::WorkspaceDriverMissing(p) => {
+                write!(
+                    f,
+                    "the declared workspace driver {} is not built",
+                    p.display()
+                )
+            }
             Self::CargoFix => f.write_str("cargo fix may rewrite the sources"),
         }
     }

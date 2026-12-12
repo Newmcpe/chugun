@@ -209,6 +209,7 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     reads.extend(absence_facts(s, &dep_info));
     reads.extend(env_facts(s, &dep_info));
     reads.extend(clippy_reads(s, m, &dep_info)?);
+    reads.extend(sidecar_reads(s, &dep_info)?);
     recheck_absent(s, &reads)?;
     if !readers.is_empty() {
         reads.extend(manifest_facts(s, &readers)?);
@@ -525,6 +526,7 @@ fn store_outputs(s: &Session<'_>, m: &Miss<'_>) -> Gate<Stored> {
                 .map(|n| (Role::new("obj"), Exposure::Auxiliary, n)),
         );
     }
+    names.extend(sidecar_name(s, m).map(|n| (Role::new("sidecar"), Exposure::Interface, n)));
     for (role, exposure, name) in names {
         let path = s.out_dir.join(&name);
         if !path.is_file() {
@@ -660,6 +662,54 @@ fn clippy_reads(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<Vec<Read>
         spec: SpecId(clippy::CONF_SPEC.to_owned()),
         digest: after,
     }])
+}
+
+/// The side file of a declared wrapper sits next to the metadata path of the unit. A file that
+/// an earlier run left there is not an output of this run.
+fn sidecar_name(s: &Session<'_>, m: &Miss<'_>) -> Option<String> {
+    let name = s.sidecar_name()?;
+    let fresh = Fingerprint::of(&s.out_dir.join(&name)).ok()?.ctime_ns() >= m.run_start.0;
+    fresh.then_some(name)
+}
+
+/// The driver reads the side file of every crate that it loads. Each one is a `file` read,
+/// or an `absent` read when the crate was compiled without the driver. The libraries of the
+/// sysroot never have one.
+fn sidecar_reads(s: &Session<'_>, info: &DepInfo) -> Gate<Vec<Read>> {
+    let Some(ext) = s.sidecar else {
+        return Ok(Vec::new());
+    };
+    let libraries: BTreeSet<PathBuf> = info
+        .files()
+        .iter()
+        .map(|f| absolute(s.cwd, f))
+        .chain(
+            s.unit
+                .externs
+                .iter()
+                .filter_map(|e| e.path.as_ref())
+                .map(|p| absolute(s.cwd, p)),
+        )
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| matches!(e.to_str(), Some("rlib" | "rmeta")))
+                && !p.starts_with(&s.toolchain.sysroot)
+        })
+        .map(|p| p.with_extension(ext))
+        .collect();
+    let mut reads = Vec::new();
+    for path in libraries {
+        let token = s.roots.tokenize_path(&path);
+        match s.services.digests.answer(&path) {
+            Answer::Have(digest) => reads.push(Read::File {
+                path: token,
+                digest,
+            }),
+            Answer::Absent => reads.push(Read::Absent { path: token }),
+            Answer::Refused(why) => return Err(Unpublished::FileRefused(path, why).into()),
+        }
+    }
+    Ok(reads)
 }
 
 /// An `Absent` read that a rule derived is read again after the run. A file that appeared in

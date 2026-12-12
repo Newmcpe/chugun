@@ -250,12 +250,35 @@ With `KILN_AUDIT=1`, a lookup that finds a record does not deliver it. rustc run
 `kiln check` and `kiln clippy` run `cargo check` and `cargo clippy` with the same arguments and with kiln as `RUSTC_WRAPPER`. No daemon is involved. The wrapper replays each unit.
 
 - A check of a library, a binary or a test harness is a unit with the outputs `rmeta` and dep-info. The record holds the stdout and the stderr of the run, so a hit prints the same diagnostics, rendered text and JSON, as a real run. A run with a non-zero exit status stores nothing, so a failing check always runs again.
-- Cargo calls `kiln clippy-driver rustc ...` for a workspace unit. The wrapper accepts this call only when the driver is the `bin/clippy-driver` of the probed sysroot. Any other workspace wrapper, and any call with `__CARGO_FIX_PLZ` in the environment, passes through.
+- Cargo calls `kiln clippy-driver rustc ...` for a workspace unit. The wrapper accepts this call only when the driver is the `bin/clippy-driver` of the probed sysroot. A workspace wrapper that `kiln.toml` declares is a known driver, see "Workspace wrapper". Any other workspace wrapper, and any call with `__CARGO_FIX_PLZ` in the environment, passes through.
 - The key of a clippy unit adds the digest of the driver binary and every variable that starts with `CLIPPY_`, and `SYSROOT`. A call passes through when `SYSROOT` names another directory than the probed sysroot, or when `CLIPPY_CONF_DIR` is set and empty. `CARGO_PRIMARY_PACKAGE` is a key variable through the `CARGO_` rule. A crate that is not primary gets no lints from the driver, so its record never answers a primary request.
 - The record holds one derived read for the configuration lookup. It answers `File` or `Absent` for `.clippy.toml` and `clippy.toml` in the start directory and in each ancestor, by the lexical path and by the resolved path. The digest holds no path, so a record serves a worktree whose directories answer the same way. A candidate that cannot be read stops the publish.
 - A lint of the `clippy::cargo` group runs `cargo metadata`, whose answer no read covers. A call whose flags or `CLIPPY_ARGS` name such a lint passes through. The check splits `CLIPPY_ARGS` at `__CLIPPY_HACKERY__`, strips `-W`, `-A`, `-D` and `-F`, and compares whole names. The scan of a source ignores blanks around `::`. A source file that names one stops the publish. The list of names is checked against `clippy-driver -W help`. The name check is only a fast path. A call of a clippy-driver that will be recorded runs under a Seatbelt profile that kills a process that forks. The `cargo` lints start `cargo metadata`, so such a run is killed, runs again without the profile, and publishes nothing. Without `sandbox-exec`, a clippy call publishes nothing. The profile also holds back the output of the first run until it ends.
 - A diagnostic that names a `.long-type-` file under the target directory stops the publish.
 - Before the publish, each rule-derived `Absent` read is read again. A file that appeared stops the publish with `raced`.
+
+## Workspace wrapper
+
+Cargo runs a workspace wrapper before rustc for each workspace member: `kiln <wrapper> rustc ...`. kiln caches such a call only when the nearest `kiln.toml` above the working directory declares the wrapper. An undeclared wrapper passes through with the reason `policy:nested-wrapper`.
+
+```
+[[workspace-wrapper]]
+script = "scripts/rustc-wrapper"
+binary = "lints/target/release/lint-driver"
+env = ["LINT_LEVEL"]
+files = ["lint.toml"]
+sidecar = "lint.json"
+```
+
+- `script` is the program that Cargo runs. `binary` is the driver that the script runs. Both paths are relative to the directory of `kiln.toml`.
+- The identity of the wrapper is part of K1. It holds the digests of the script and of the binary, the value of each name in `env`, the digest or absence of each path in `files`, and the `sidecar` extension.
+- A `binary` that does not exist makes the call pass through with the reason `policy:workspace-driver-missing`. The script then prints its own "not built" error.
+- A declared wrapper runs without the fork guard of clippy, because a script may start subprocesses. The declaration states that the wrapper reads only rustc inputs, the listed variables and files, and the side files.
+- `sidecar` names a side file that the driver writes at `lib<crate><extra-filename>.<sidecar>` in the output directory, and reads at the same name next to each library that it loads. A fresh side file is an output of the record, so a hit restores it. The record holds a `file` or `absent` read for the side file of each `rlib` and `rmeta` that the unit loads, except the libraries of the sysroot.
+- The stdout, the stderr and the exit status of the wrapper are replayed as for rustc. A failed run stores nothing.
+- The wrapper is not run in the fence. A driver that reads another file, or a variable that the declaration does not list, makes a record wrong. Declare each read.
+- Cargo hashes the path of the workspace wrapper into the metadata of each workspace member. Two worktrees with different wrapper paths get different `-C metadata` values, so their workspace units never share a record. A second build in one worktree, after `cargo clean`, hits.
+- `cargo clippy` sets `RUSTC_WORKSPACE_WRAPPER`, which replaces the wrapper of the Cargo configuration. A clippy call therefore never runs a declared wrapper.
 
 ## Speculation
 

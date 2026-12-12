@@ -95,8 +95,20 @@ pub struct KeyInput {
     pub loader_override: Option<String>,
     pub dylibs: Vec<PathBuf>,
     pub link: Option<LinkKey>,
-    /// The identity of the clippy-driver that runs the call.
-    pub clippy: Option<Digest>,
+    /// The driver that runs the call between Cargo and rustc.
+    pub driver: Option<DriverKey>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriverKind {
+    Clippy,
+    Workspace,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DriverKey {
+    pub kind: DriverKind,
+    pub identity: Digest,
 }
 
 /// Policy checks that decide whether the unit may enter the cache at all.
@@ -150,9 +162,22 @@ pub fn fields(input: &KeyInput, field: &mut dyn FnMut(&str, &[u8])) {
         field("link-out-dir", link.out_dir.as_bytes());
         field("link-flags", b"oso-prefix/target-root/v1");
     }
-    if let Some(driver) = &input.clippy {
-        field("driver", b"clippy");
-        field("clippy-identity", driver.as_bytes());
+    match &input.driver {
+        Some(DriverKey {
+            kind: DriverKind::Clippy,
+            identity,
+        }) => {
+            field("driver", b"clippy");
+            field("clippy-identity", identity.as_bytes());
+        }
+        Some(DriverKey {
+            kind: DriverKind::Workspace,
+            identity,
+        }) => {
+            field("driver", b"workspace");
+            field("workspace-identity", identity.as_bytes());
+        }
+        None => {}
     }
     opt_fields(&input.opts, field);
     field("input", input.input_path.as_bytes());
@@ -238,7 +263,7 @@ mod tests {
                 identity: digest("linker"),
                 out_dir: out_dir.into(),
             }),
-            clippy: None,
+            driver: None,
         }
     }
 

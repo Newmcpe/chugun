@@ -24,7 +24,7 @@ use crate::args;
 use crate::clippy;
 use crate::depinfo::expand_template;
 use crate::gather::{self, Gather};
-use crate::key;
+use crate::key::{self, DriverKey, DriverKind};
 use crate::link::{self, LinkInput};
 use crate::link_report::Scratch;
 use crate::manifest;
@@ -35,6 +35,7 @@ use crate::sandbox;
 use crate::session::{self, Session};
 use crate::spool::{self, Outcome as SpoolOutcome};
 use crate::toolchain::{Channel, Toolchain};
+use crate::workspace;
 
 /// True when Cargo invoked us as `RUSTC_WRAPPER`: the first argument is a rustc path,
 /// or a workspace wrapper followed by a rustc path.
@@ -76,7 +77,10 @@ struct Call<'a> {
 
 impl<'a> Call<'a> {
     fn split(args: &'a [OsString]) -> Self {
-        if file_name_starts_with(&args[0], "rustc") {
+        let rustc_follows = args.get(1).is_some_and(|a| {
+            file_name_starts_with(a, "rustc") && Path::new(a).extension().is_none_or(|e| e != "rs")
+        });
+        if file_name_starts_with(&args[0], "rustc") && !rustc_follows {
             return Self {
                 driver: None,
                 rustc: &args[0],
@@ -135,7 +139,7 @@ fn internal(stage: Stage) -> impl Fn(Error) -> Fallback {
 
 fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
     let (rustc, rest) = (call.rustc, call.rest);
-    refuse_foreign_call(call)?;
+    refuse_cargo_fix()?;
     let unit = args::classify(rest)?;
     let services = Services::open().map_err(internal(Stage::Setup))?;
     let toolchain =
@@ -153,7 +157,7 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
         &toolchain.sysroot,
         path_mode,
     );
-    let (clippy, clippy_conf) = clippy_setup(call, &toolchain, &unit, &services, &cwd)?;
+    let setup = driver_setup(call, &toolchain, &unit, &services, &cwd)?;
     let link = link_input(&unit, &toolchain, &cwd, &out_dir, &services)?;
     let allowlist = Allowlist::load(&cwd, cargo_home.clone()).map_err(internal(Stage::Setup))?;
     let gathered = gather::gather(&Gather {
@@ -166,7 +170,7 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
         cwd: &cwd,
         path_mode,
         link: link.as_ref(),
-        clippy,
+        driver: setup.key,
     })
     .map_err(internal(Stage::Key))?;
     key::check_policy(&gathered.input)?;
@@ -180,6 +184,7 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
         cargo_home: cargo_home.as_deref(),
         out_dir,
         path_mode,
+        sidecar: setup.declared.as_ref().and_then(|d| d.sidecar.as_deref()),
     };
     let coord = Coord::open(&services.root).map_err(internal(Stage::Setup))?;
     let stats = Stats::new(&services.root);
@@ -224,7 +229,8 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
         allowlist: &allowlist,
         known_files: gathered.known_files,
         driver: call.driver,
-        clippy_conf,
+        clippy_conf: setup.clippy_conf,
+        workspace_driver: setup.declared.is_some(),
     };
     stats.add(Stat::Miss);
     let outcome = run_and_publish(&session, rustc, rest, &prepared).map_err(internal(Stage::Setup));
@@ -256,6 +262,7 @@ struct Prepared<'a> {
     known_files: Vec<(PathBuf, Digest)>,
     driver: Option<&'a OsString>,
     clippy_conf: Option<Digest>,
+    workspace_driver: bool,
 }
 
 /// Flags that the wrapper adds to a compile. They sit before the caller flags.
@@ -278,18 +285,26 @@ fn oso_prefix(target: &Path) -> OsString {
     flag
 }
 
-type ClippySetup = (Option<Digest>, Option<Digest>);
+#[derive(Default)]
+struct DriverSetup {
+    key: Option<DriverKey>,
+    clippy_conf: Option<Digest>,
+    declared: Option<workspace::Declared>,
+}
 
-fn clippy_setup(
+fn driver_setup(
     call: &Call<'_>,
     toolchain: &Toolchain,
     unit: &args::Unit,
     services: &Services,
     cwd: &Path,
-) -> std::result::Result<ClippySetup, Fallback> {
+) -> std::result::Result<DriverSetup, Fallback> {
     let Some(driver) = call.driver else {
-        return Ok((None, None));
+        return Ok(DriverSetup::default());
     };
+    if !file_name_starts_with(driver, "clippy-driver") {
+        return declared_setup(Path::new(driver), cwd, services);
+    }
     let identity = clippy_identity(driver, toolchain, unit, services)?;
     let conf =
         clippy::conf_digest(&clippy::start_dir(cwd), &services.digests).ok_or_else(|| {
@@ -297,15 +312,40 @@ fn clippy_setup(
                 Error::new("a clippy configuration candidate cannot be read").at(Stage::Key),
             )
         })?;
-    Ok((Some(identity), Some(conf)))
+    Ok(DriverSetup {
+        key: Some(DriverKey {
+            kind: DriverKind::Clippy,
+            identity,
+        }),
+        clippy_conf: Some(conf),
+        declared: None,
+    })
 }
 
-fn refuse_foreign_call(call: &Call<'_>) -> std::result::Result<(), Fallback> {
-    if let Some(driver) = call.driver
-        && !file_name_starts_with(driver, "clippy-driver")
-    {
-        return Err(RustcPolicy::NestedWrapper.into());
+/// A workspace wrapper runs only when the project declared it. Any other wrapper may read
+/// files that no key covers.
+fn declared_setup(
+    driver: &Path,
+    cwd: &Path,
+    services: &Services,
+) -> std::result::Result<DriverSetup, Fallback> {
+    match workspace::find(driver, cwd, &services.digests).map_err(internal(Stage::Key))? {
+        workspace::Found::Undeclared => Err(RustcPolicy::NestedWrapper.into()),
+        workspace::Found::BinaryMissing(path) => {
+            Err(RustcPolicy::WorkspaceDriverMissing(path).into())
+        }
+        workspace::Found::Declared(declared) => Ok(DriverSetup {
+            key: Some(DriverKey {
+                kind: DriverKind::Workspace,
+                identity: declared.identity,
+            }),
+            clippy_conf: None,
+            declared: Some(declared),
+        }),
     }
+}
+
+fn refuse_cargo_fix() -> std::result::Result<(), Fallback> {
     if std::env::var_os("__CARGO_FIX_PLZ").is_some() {
         return Err(RustcPolicy::CargoFix.into());
     }
@@ -361,8 +401,12 @@ fn clippy_identity(
 fn with_lookup<T>(s: &Session<'_>, f: impl FnOnce(&Lookup<'_>) -> T) -> T {
     let expected: BTreeSet<String> = s.unit.output_names().into_iter().map(|(_, n)| n).collect();
     let object_prefix = format!("{}.", s.unit.executable_name());
+    let sidecar = s.sidecar_name();
     let optional = |name: &str| {
-        s.unit.is_executable() && name.starts_with(&object_prefix) && name.ends_with(".rcgu.o")
+        sidecar.as_deref() == Some(name)
+            || s.unit.is_executable()
+                && name.starts_with(&object_prefix)
+                && name.ends_with(".rcgu.o")
     };
     let derived = |spec: &SpecId| {
         if spec.0 == clippy::CONF_SPEC {
@@ -505,12 +549,12 @@ fn run_and_publish(
     }
     let run_start = Nanos::now();
     let program = p.driver.unwrap_or(rustc);
-    let fence = p
-        .driver
+    let clippy = p.driver.filter(|_| !p.workspace_driver);
+    let fence = clippy
         .filter(|_| !s.unit.is_executable())
         .and_then(|d| sandbox::wrap(d, &run_args));
     let mut unpublished =
-        (p.driver.is_some() && fence.is_none()).then_some(Unpublished::ClippyUnfenced);
+        (clippy.is_some() && fence.is_none()).then_some(Unpublished::ClippyUnfenced);
     let run = match &fence {
         Some((program, args)) => {
             let run = run::capture(program, args, stdin_of(p)?, p.slot.handover()?)

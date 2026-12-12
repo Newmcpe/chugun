@@ -10,8 +10,8 @@ use proptest::strategy::LazyJust;
 
 use crate::args::Opt;
 use crate::key::{
-    ClosureProof, EnvInput, ExternInput, KeyInput, LinkDirInput, LinkKey, SearchFile, TargetSpec,
-    fields,
+    ClosureProof, DriverKey, DriverKind, EnvInput, ExternInput, KeyInput, LinkDirInput, LinkKey,
+    SearchFile, TargetSpec, fields,
 };
 use crate::path_mode::PathMode;
 use crate::toolchain::Channel;
@@ -28,7 +28,7 @@ struct Normal {
     allowlist: Option<Vec<u8>>,
     target: (String, Vec<u8>),
     link: Option<(Vec<u8>, Vec<u8>)>,
-    clippy: Option<Vec<u8>>,
+    driver: Option<(DriverKind, Vec<u8>)>,
     opts: Vec<(Vec<u8>, Vec<u8>)>,
     cfgs: Vec<(Vec<u8>, Vec<u8>)>,
     input: Vec<u8>,
@@ -78,7 +78,7 @@ fn normalize(input: &KeyInput) -> Normal {
             TargetSpec::Json(j) => ("json".into(), d(j)),
         },
         link: input.link.as_ref().map(|l| (d(&l.identity), s(&l.out_dir))),
-        clippy: input.clippy.as_ref().map(d),
+        driver: input.driver.as_ref().map(|k| (k.kind, d(&k.identity))),
         opts,
         cfgs,
         input: input.input_path.as_bytes().to_vec(),
@@ -156,8 +156,12 @@ fn decode(fields: &[(String, Vec<u8>)]) -> Option<Normal> {
         i += 4;
     }
     if tag(i) == Some("driver") {
-        (val(i) == b"clippy" && tag(i + 1)? == "clippy-identity").then_some(())?;
-        n.clippy = Some(val(i + 1));
+        let kind = match (val(i).as_slice(), tag(i + 1)?) {
+            (b"clippy", "clippy-identity") => DriverKind::Clippy,
+            (b"workspace", "workspace-identity") => DriverKind::Workspace,
+            _ => return None,
+        };
+        n.driver = Some((kind, val(i + 1)));
         i += 2;
     }
     while tag(i) == Some("flag") {
@@ -257,12 +261,15 @@ fn key_input() -> impl Strategy<Value = KeyInput> {
         vec((text(), option::of(digest())), 0..3),
         digest(),
         digest(),
-        option::of(digest()),
+        option::of((
+            prop_oneof![Just(DriverKind::Clippy), Just(DriverKind::Workspace)],
+            digest(),
+        )),
     );
     (head, tail).prop_map(
         |(
             (toolchain, sysroot, path_mode, allowlist, target_spec, link, opts, input),
-            (externs, link_dirs, search_files, env, roots, root_source, clippy),
+            (externs, link_dirs, search_files, env, roots, root_source, driver),
         )| KeyInput {
             toolchain,
             channel: Channel::Stable,
@@ -304,7 +311,7 @@ fn key_input() -> impl Strategy<Value = KeyInput> {
             loader_override: None,
             dylibs: Vec::new(),
             link: link.map(|(identity, out_dir)| LinkKey { identity, out_dir }),
-            clippy,
+            driver: driver.map(|(kind, identity)| DriverKey { kind, identity }),
         },
     )
 }

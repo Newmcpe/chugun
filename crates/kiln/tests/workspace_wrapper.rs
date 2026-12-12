@@ -1,0 +1,224 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use tempfile::TempDir;
+
+const DRIVER: &str = r#"#!/bin/sh
+rustc=$1; shift
+name=; extra=; out=; externs=; prev=
+for arg in "$@"; do
+  case "$prev" in
+    --crate-name) name=$arg ;;
+    --out-dir) out=$arg ;;
+    --extern) externs="$externs ${arg#*=}" ;;
+    -C) case "$arg" in extra-filename=*) extra=${arg#extra-filename=} ;; esac ;;
+  esac
+  prev=$arg
+done
+seen=
+for e in $externs; do
+  f="${e%.*}.fake-lint.json"
+  [ -f "$f" ] && seen="$seen $(cat "$f")"
+done
+echo "warning: fake-lint ran on $name${seen:+ and saw$seen}" >&2
+"$rustc" "$@" || exit $?
+[ -n "$out" ] && echo "facts-of-$name" > "$out/lib$name$extra.fake-lint.json"
+exit 0
+"#;
+
+const SCRIPT: &str = "#!/bin/sh\nroot=\"$(cd \"$(dirname \"$0\")/..\" && pwd)\"\nexec \"$root/scripts/fake-driver\" \"$@\"\n";
+
+const DECLARATION: &str = "[[workspace-wrapper]]\nscript = \"scripts/rustc-wrapper\"\nbinary = \"scripts/fake-driver\"\nsidecar = \"fake-lint.json\"\n";
+
+fn write(root: &Path, rel: &str, text: &str, executable: bool) {
+    let path = root.join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, text).unwrap();
+    if executable {
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+fn workspace(root: &Path, declared: bool) {
+    write(
+        root,
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"3\"\n",
+        false,
+    );
+    for (name, deps, source) in [
+        ("a", "", "pub fn a() -> u32 { 1 }\n"),
+        (
+            "b",
+            "[dependencies]\na = { path = \"../a\" }\n",
+            "pub fn b() -> u32 { a::a() + 1 }\n",
+        ),
+    ] {
+        write(
+            root,
+            &format!("{name}/Cargo.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n{deps}"
+            ),
+            false,
+        );
+        write(root, &format!("{name}/src/lib.rs"), source, false);
+    }
+    write(
+        root,
+        ".cargo/config.toml",
+        "[build]\nrustc-workspace-wrapper = \"scripts/rustc-wrapper\"\n",
+        false,
+    );
+    write(root, "scripts/rustc-wrapper", SCRIPT, true);
+    write(root, "scripts/fake-driver", DRIVER, true);
+    if declared {
+        write(root, "kiln.toml", DECLARATION, false);
+    }
+}
+
+struct Run {
+    code: Option<i32>,
+    stderr: String,
+}
+
+fn check(root: &Path, store: Option<&Path>) -> Run {
+    let mut cmd = Command::new("cargo");
+    cmd.args(["check", "--message-format", "short"])
+        .current_dir(root)
+        .env("CARGO_INCREMENTAL", "0")
+        .env("CARGO_TERM_COLOR", "never")
+        .env_remove("CARGO_TARGET_DIR")
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER");
+    if let Some(store) = store {
+        cmd.env("RUSTC_WRAPPER", env!("CARGO_BIN_EXE_kiln"))
+            .env("KILN_STORE", store)
+            .env("KILN_STRICT", "1");
+    }
+    let out = cmd.output().unwrap();
+    Run {
+        code: out.status.code(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+fn warnings(run: &Run) -> Vec<&str> {
+    run.stderr
+        .lines()
+        .filter(|l| l.starts_with("warning: fake-lint"))
+        .collect()
+}
+
+fn events(store: &Path) -> Vec<String> {
+    let log = fs::read_to_string(store.join("kiln.log")).unwrap_or_default();
+    log.lines()
+        .filter_map(|l| {
+            let mut w = l.split(' ').skip(2);
+            let event = w.next()?;
+            let krate = w.next()?.strip_prefix("label=")?;
+            matches!(
+                event,
+                "hit" | "miss-published" | "miss-unpublished" | "passthrough"
+            )
+            .then(|| format!("{event} {krate}"))
+        })
+        .collect()
+}
+
+fn fixture() -> (TempDir, PathBuf, PathBuf) {
+    let dir = TempDir::new().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let store = base.join("store");
+    (dir, base, store)
+}
+
+fn side_files(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(side_files(&path));
+        } else if let Some(name) = path.file_name().and_then(|n| n.to_str())
+            && name.ends_with(".fake-lint.json")
+        {
+            found.push(name.to_owned());
+        }
+    }
+    found
+}
+
+/// Cargo hashes the path of a workspace wrapper into the metadata of each workspace member,
+/// so a record serves only the worktree whose wrapper path it was made with.
+fn clean(root: &Path) {
+    fs::remove_dir_all(root.join("target")).unwrap();
+}
+
+#[test]
+fn a_declared_wrapper_hit_replays_the_warning_and_restores_the_side_file() {
+    let (_dir, base, store) = fixture();
+    let (tree, plain) = (base.join("tree"), base.join("plain"));
+    workspace(&tree, true);
+    workspace(&plain, false);
+    let first = check(&tree, Some(&store));
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    clean(&tree);
+    let replayed = check(&tree, Some(&store));
+    let real = check(&plain, None);
+    assert_eq!(replayed.code, real.code);
+    assert_eq!(warnings(&replayed), warnings(&real));
+    assert_eq!(
+        warnings(&real),
+        [
+            "warning: fake-lint ran on a",
+            "warning: fake-lint ran on b and saw facts-of-a"
+        ]
+    );
+    let events = events(&store);
+    assert!(events.contains(&"hit a".to_owned()), "{events:?}");
+    assert!(events.contains(&"hit b".to_owned()), "{events:?}");
+    assert_eq!(side_files(&tree.join("target")).len(), 2);
+}
+
+#[test]
+fn a_changed_driver_binary_misses() {
+    let (_dir, base, store) = fixture();
+    let tree = base.join("tree");
+    workspace(&tree, true);
+    check(&tree, Some(&store));
+    let changed = format!("{DRIVER}# another build\n");
+    write(&tree, "scripts/fake-driver", &changed, true);
+    clean(&tree);
+    let run = check(&tree, Some(&store));
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(warnings(&run).len(), 2, "{}", run.stderr);
+    let events = events(&store);
+    assert!(!events.iter().any(|e| e.starts_with("hit ")), "{events:?}");
+    assert_eq!(
+        events.iter().filter(|e| *e == "miss-published a").count(),
+        2,
+        "{events:?}"
+    );
+}
+
+#[test]
+fn an_undeclared_wrapper_passes_through() {
+    let (_dir, base, store) = fixture();
+    let tree = base.join("tree");
+    workspace(&tree, false);
+    for _ in 0..2 {
+        let run = check(&tree, Some(&store));
+        assert_eq!(run.code, Some(0), "{}", run.stderr);
+        assert_eq!(warnings(&run).len(), 2, "{}", run.stderr);
+        clean(&tree);
+    }
+    let events = events(&store);
+    assert!(
+        events.iter().all(|e| e.starts_with("passthrough ")),
+        "{events:?}"
+    );
+    assert!(events.contains(&"passthrough a".to_owned()), "{events:?}");
+}

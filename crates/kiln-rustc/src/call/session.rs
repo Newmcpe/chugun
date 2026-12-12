@@ -21,4 +21,18 @@ pub struct Session<'a> {
     pub cargo_home: Option<&'a Path>,
     pub out_dir: PathBuf,
     pub path_mode: PathMode,
+    /// The extension of the side file of a declared workspace wrapper.
+    pub sidecar: Option<&'a str>,
+}
+
+impl Session<'_> {
+    /// The side file sits next to the metadata path of the unit, whatever the unit emits.
+    #[must_use]
+    pub fn sidecar_name(&self) -> Option<String> {
+        Some(format!(
+            "lib{}.{}",
+            self.unit.executable_name(),
+            self.sidecar?
+        ))
+    }
 }
