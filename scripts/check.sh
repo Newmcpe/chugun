@@ -16,6 +16,8 @@ verification/guard.sh
 mkdir -p target
 verification/tla/check.sh fast > target/tla-check.log 2>&1 &
 model_check=$!
+verification/tla/check-spec.sh fast > target/tla-spec.log 2>&1 &
+spec_check=$!
 
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -29,6 +31,8 @@ verification/structure.sh
 
 wait "$model_check" || { cat target/tla-check.log; exit 1; }
 cat target/tla-check.log
+wait "$spec_check" || { cat target/tla-spec.log; exit 1; }
+cat target/tla-spec.log
 
 # The trace of the 16-process test takes about a minute of TLC. verify-full.sh checks it.
 traces=()

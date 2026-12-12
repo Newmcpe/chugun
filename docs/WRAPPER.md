@@ -244,3 +244,32 @@ With `KILN_AUDIT=1`, a lookup that finds a record does not deliver it. rustc run
 
 - No difference: the log has `audit-ok`.
 - A difference: the log has `audit-failure`, and the counter file has `audit-failure`. With `KILN_STRICT=1` the call exits with status 70. Otherwise the exit status of rustc stays.
+
+## Check and clippy
+
+`kiln check` and `kiln clippy` run `cargo check` and `cargo clippy` with the same arguments and with kiln as `RUSTC_WRAPPER`. No daemon is involved. The wrapper replays each unit.
+
+- A check of a library, a binary or a test harness is a unit with the outputs `rmeta` and dep-info. The record holds the stdout and the stderr of the run, so a hit prints the same diagnostics, rendered text and JSON, as a real run. A run with a non-zero exit status stores nothing, so a failing check always runs again.
+- Cargo calls `kiln clippy-driver rustc ...` for a workspace unit. The wrapper accepts this call only when the driver is the `bin/clippy-driver` of the probed sysroot. Any other workspace wrapper, and any call with `__CARGO_FIX_PLZ` in the environment, passes through.
+- The key of a clippy unit adds the digest of the driver binary and the variables `CLIPPY_ARGS`, `CLIPPY_CONF_DIR`, `CLIPPY_TERMINAL_WIDTH` and `SYSROOT`. `CARGO_PRIMARY_PACKAGE` is a key variable through the `CARGO_` rule. A crate that is not primary gets no lints from the driver, so its record never answers a primary request.
+- The record holds one derived read for the configuration lookup. It answers `File` or `Absent` for `.clippy.toml` and `clippy.toml` in the start directory and in each ancestor, by the lexical path and by the resolved path. The digest holds no path, so a record serves a worktree whose directories answer the same way. A candidate that cannot be read stops the publish.
+- A lint of the `clippy::cargo` group runs `cargo metadata`, whose answer no read covers. A call whose flags or `CLIPPY_ARGS` name such a lint passes through. A source file that names one stops the publish. The list of names is checked against `clippy-driver -W help`.
+- A diagnostic that names a `.long-type-` file under the target directory stops the publish.
+- Before the publish, each rule-derived `Absent` read is read again. A file that appeared stops the publish with `raced`.
+
+## Speculation
+
+After a successful `kiln check`, kiln starts a detached `kiln spec run` that runs `cargo clippy` and then `cargo test --no-run` for the same arguments. After `kiln clippy`, it runs the test build. `KILN_SPECULATE=off` turns this off.
+
+- The pre-run uses a private target directory under `<store>/spec/<worktree id>/`. It runs with `--locked --offline -j 2`, so it never writes `Cargo.lock`, never uses the network and uses two jobs at most. It drops `--fix` and `--target-dir`.
+- The runner lowers its own priority with `nice` and `taskpolicy -b -p`. It starts only when the load average is below `KILN_SPEC_LOAD_LIMIT` (default: the CPU count), when at least two compile slots exist, and when one of two runner locks is free. It stops itself when the load average passes twice the limit.
+- The wrapper calls of a pre-run set `KILN_SPECULATIVE=1`. Each takes a speculative slot before a compile slot. There is one speculative slot fewer than compile slots, so a pre-run never holds every compile slot.
+- The private directories share 16 GiB (`KILN_SPEC_DISK_GIB`). The oldest directory without a live runner goes first.
+- `kiln spec cancel [--all]` ends the live pre-runs of the worktree, or of all worktrees. It kills the process group of Cargo and then the runner, only while the runner holds its run lock. A killed wrapper publishes nothing.
+- A pre-run publishes through the normal publish path. Its records are ordinary records, and the settle step reads each input again, so an edit during the run stops the publish.
+- A real call that needs a unit that a pre-run compiles now waits for that compile through the flight lock, as for any other process.
+
+## Spool
+
+`KILN_SPOOL=<dir>` makes the wrapper write one file per call: the label, `K1`, the outcome (`hit`, `miss` or `failed`), the exit status, the argument list and the stderr with root tokens, and the digests of the inputs. `kiln spool <dir>` prints one line per entry. A pass-through call writes no entry.
+

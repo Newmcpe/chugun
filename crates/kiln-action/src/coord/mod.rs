@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use crate::digest::K1;
 use crate::error::{Context, Result};
 
-pub use admit::{Admitted, admit};
+pub use admit::{Admitted, Priority, admit};
 pub use flight::{Flight, Interest, Owner, Resolved, resolve};
 pub use gc::GcGuard;
 pub use lease::{Lease, LeaseScan};
@@ -39,6 +39,16 @@ impl Coord {
     #[must_use]
     pub fn slots(&self, count: usize) -> Slots {
         Slots::new(self.root.join("slots"), count)
+    }
+
+    /// The slots that only a speculative compile takes, one fewer than the compile slots.
+    /// A compile of a real call therefore always finds a compile slot that no pre-run holds.
+    #[must_use]
+    pub fn speculative_slots(&self, compile_slots: usize) -> Slots {
+        Slots::new(
+            self.root.join("spec-slots"),
+            compile_slots.saturating_sub(1),
+        )
     }
 
     fn key_file(&self, dir: &str, k1: &K1, extension: &str) -> PathBuf {

@@ -184,6 +184,7 @@ dependencies = [
  "kiln-gc",
  "kiln-rustc",
  "kiln-store",
+ "kiln-spec",
  "kiln-sweep",
  "tempfile",
 ]
@@ -227,6 +228,16 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "kiln-spec"
+version = "0.1.0"
+dependencies = [
+ "kiln-action",
+ "proptest",
+ "rustix",
+ "tempfile",
 ]
 
 [[package]]

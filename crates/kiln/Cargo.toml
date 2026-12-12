@@ -10,6 +10,7 @@ publish.workspace = true
 kiln-action = { path = "../kiln-action" }
 kiln-gc = { path = "../kiln-gc" }
 kiln-rustc = { path = "../kiln-rustc" }
+kiln-spec = { path = "../kiln-spec" }
 kiln-sweep = { path = "../kiln-sweep" }
 
 [dev-dependencies]

@@ -212,7 +212,8 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
             Resolved::Compile(owner) => Some(owner),
         }
     };
-    let slot = coord::admit(&coord, &stats).map_err(internal(Stage::Setup))?;
+    let slot = coord::admit(&coord, &stats, coord::Priority::from_env())
+        .map_err(internal(Stage::Setup))?;
     let prepared = Prepared {
         owner: flight.as_ref(),
         slot: &slot,

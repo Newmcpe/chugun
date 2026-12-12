@@ -1,0 +1,48 @@
+use std::fs;
+use std::path::Path;
+
+use kiln_action::log::{Event, Log};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+
+use crate::state::Dir;
+
+pub fn kill_group(group: i32) {
+    if let Some(pid) = Pid::from_raw(group) {
+        let _ = kill_process_group(pid, Signal::TERM);
+    }
+}
+
+/// Stops the live pre-runs: the Cargo process group first, then the runner. A pre-run is live
+/// only while its runner holds the run lock, and the pid file is valid only then. The runner
+/// ends before it could start the next kind, and a process that dies publishes nothing.
+/// Returns the number of runs that it stopped.
+pub fn cancel(store: &Path, only: Option<&Dir>) -> usize {
+    let log = Log::new(Some(store));
+    let dirs: Vec<Dir> = match only {
+        Some(dir) => vec![Dir {
+            path: dir.path.clone(),
+        }],
+        None => fs::read_dir(store.join("spec")).map_or_else(
+            |_| Vec::new(),
+            |d| {
+                d.flatten()
+                    .filter(|e| e.path().join("lock").exists())
+                    .map(|e| Dir { path: e.path() })
+                    .collect()
+            },
+        ),
+    };
+    let mut stopped = 0;
+    for dir in dirs.iter().filter(|d| d.live()) {
+        let (runner, group) = dir.pids();
+        if let Some(group) = group {
+            kill_group(group);
+        }
+        if let Some(pid) = runner.and_then(Pid::from_raw) {
+            let _ = kill_process(pid, Signal::TERM);
+        }
+        log.event(Event::SpecCancel, "-", &dir.path.display());
+        stopped += 1;
+    }
+    stopped
+}

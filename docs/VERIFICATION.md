@@ -51,6 +51,12 @@ The fault model is a SIGKILL of any process at any step. A power loss is not par
 | 22 | The collector never deletes a blob that a record names, and a publish never loses a blob to the collector. | `collect::sweep_blobs`, `Coord::gc_shared`, `publish::publish` | Model-checked (`RecordHasBlobs`, `HeldHasBlobs`), mutants `m-gc-referenced-blob`, `m-gc-no-publish-lock`. Trace-validated. Example test for a shared blob. | `StoreGc.tla`; `kiln/tests/gc.rs` | Fast, larger on demand |
 | 23 | A worktree file that replaces a published output keeps its bytes, its mode and its modification time, and its digest equals the blob. A failed swap leaves the file as it was, and the output name never lacks a file (clone to a temporary name, then rename). | `swap::adopt` | Property-tested | `kiln-action/src/proofs.rs` `swap` | Fast |
 | 24 | `kiln sweep --delete` leaves a unit whose path a live session leases, and refuses to delete when it cannot read the leases. | `kiln-sweep::leases` | Example test | `kiln-sweep/tests/sweep.rs` `a_leased_path_keeps_its_units` | Fast |
+| 25 | A clippy record never answers a call whose clippy key, configuration lookup or lint group differs. | `call/clippy.rs`, `key::fields`, `publish::clippy_reads` | Example tests with planted changes (ancestor `clippy.toml`, `CARGO_PRIMARY_PACKAGE`, `CLIPPY_ARGS`, `SYSROOT`, `__CARGO_FIX_PLZ`, a `clippy::cargo` lint in the source only). Unit test of the digest. | `kiln/tests/clippy.rs`, `call/clippy.rs` | Fast |
+| 26 | A replayed clippy answer has the bytes and the exit status of a real run, in another worktree, for text and JSON. | `hit::deliver`, `publish::build_record` | Example test against a plain run | `kiln/tests/clippy.rs` `replayed_clippy_answer_equals_a_real_run_in_another_worktree` | Fast |
+| 27 | The derived read set covers every lookup of rustc and clippy-driver in the fixtures, absent paths included. | module rule, dep-info, clippy lookup | Seatbelt profile with the `file-test-existence` deny. Negative controls: a missing grant kills the run, and the profile is applied. | `kiln/tests/fence.rs` | Fast |
+| 28 | A pre-run holds at most N-1 compile slots, publishes only from inputs that did not change, and never publishes after a cancel. | `coord::admit`, `kiln-spec` | Model-checked (`AgentSlotLeft`, `PublishedMatchesInputs`, `NoPublishFromCancelled`), mutants `m-no-reserve`, `m-no-reread`, `m-orphan-publishes`. Example test for the slot rule and for cancel. | `verification/tla/Speculation.tla`; `kiln/tests/spec.rs`; `coord/admit.rs` | Fast, larger on demand |
+| 29 | The arguments of a pre-run always hold `--locked` and `--offline`, one `-j 2`, and never `--fix`, `--target-dir` or `--message-format`. | `plan::cargo_args` | Property-tested | `kiln-spec/src/proofs.rs` | Fast |
+| 30 | The spool parser never panics, refuses a foreign version and reads back what the wrapper writes. | `call/spool.rs` | Property-tested | `kiln-rustc/src/proofs/parsers.rs` | Fast |
 
 ## Known windows
 
@@ -67,10 +73,13 @@ None. `verification/tla/check.sh` expects every property to hold for the code as
 - A process whose log ends before `release` or `lookup hit` counts as killed, and the trace check allows one fault for it. A wrapper that stops because of a bug therefore looks like a kill of the test.
 - Kani works on this macOS host (Kani 0.68, CBMC 6.11, aarch64). A harness over UTF-8 text or a `Vec` did not finish in 10 minutes, so Kani covers the byte framing only. proptest covers the rest.
 
+- `Speculation.tla` has no trace validation. It models the slot reserve, the reread of inputs and the cancel. Single flight on one key is in `Coordinator.tla`, because a pre-run is one more wrapper process. The model does not cover the run lock per worktree or the load gate; the tests do.
+
 ## How to run
 
 | Command | What it runs | Wall time (M-series, warm) |
 |---|---|---|
+| `verification/tla/check-spec.sh fast` | Speculation safety and 3 mutants | 3 s, parallel |
 | `verification/tla/check.sh fast` | Safety and liveness on small configs, 11 mutants; the collector model and 5 mutants | 5 s, parallel with the Rust checks |
 | `verification/tla/trace-gc.sh <logs>` | The collector log and 3 negative logs | 1 s |
 | `verification/tla/trace.sh <logs>` | 5 coordinator test logs and 3 negative logs | 6 s |

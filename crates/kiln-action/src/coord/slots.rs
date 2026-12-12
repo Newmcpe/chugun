@@ -18,7 +18,7 @@ pub struct SlotGuard {
 /// A copy of a slot descriptor that a child process inherits. Drop it right after the
 /// spawn, so no later child gets the slot.
 pub struct SlotHandover {
-    _copy: File,
+    _copies: Vec<File>,
 }
 
 impl SlotGuard {
@@ -31,7 +31,22 @@ impl SlotGuard {
     pub fn handover(&self) -> Result<SlotHandover> {
         let copy = self.file.try_clone().context("slot handover")?;
         rustix::io::fcntl_setfd(&copy, rustix::io::FdFlags::empty()).context("slot handover")?;
-        Ok(SlotHandover { _copy: copy })
+        Ok(SlotHandover {
+            _copies: vec![copy],
+        })
+    }
+}
+
+impl SlotHandover {
+    /// One handover that keeps both slots until the child exits.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        let Self {
+            _copies: mut copies,
+        } = self;
+        let Self { _copies: more } = other;
+        copies.extend(more);
+        Self { _copies: copies }
     }
 }
 

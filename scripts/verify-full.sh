@@ -10,6 +10,7 @@ export CARGO_INCREMENTAL=0
 export PROPTEST_CASES=${PROPTEST_CASES:-4096}
 
 verification/tla/check.sh full
+verification/tla/check-spec.sh full
 export KILN_TRACE_DIR=$PWD/target/kiln-traces-full
 rm -rf "$KILN_TRACE_DIR"
 cargo test --locked -p kiln --test coordinator

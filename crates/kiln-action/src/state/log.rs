@@ -18,6 +18,9 @@ pub enum Event {
     Fallback,
     AuditOk,
     AuditFailure,
+    SpecRun,
+    SpecSkip,
+    SpecCancel,
 }
 
 impl Event {
@@ -32,6 +35,9 @@ impl Event {
             Self::Fallback => "fallback",
             Self::AuditOk => "audit-ok",
             Self::AuditFailure => "audit-failure",
+            Self::SpecRun => "spec-run",
+            Self::SpecSkip => "spec-skip",
+            Self::SpecCancel => "spec-cancel",
         }
     }
 }

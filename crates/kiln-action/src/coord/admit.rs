@@ -13,13 +13,37 @@ const MEMORY_POLL: Duration = Duration::from_millis(500);
 /// A compile slot. The slot ends on drop or on process death.
 pub struct Admitted {
     slot: SlotGuard,
+    reserve: Option<SlotGuard>,
+}
+
+/// A real call takes any compile slot. A speculative call needs a speculative slot first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Priority {
+    Real,
+    Speculative,
+}
+
+impl Priority {
+    /// `KILN_SPECULATIVE=1` marks a call of a pre-run.
+    #[must_use]
+    pub fn from_env() -> Self {
+        if std::env::var_os("KILN_SPECULATIVE").is_some_and(|v| v == "1") {
+            Self::Speculative
+        } else {
+            Self::Real
+        }
+    }
 }
 
 impl Admitted {
     /// # Errors
     /// Returns an error when the descriptor cannot be prepared for a child.
     pub fn handover(&self) -> Result<SlotHandover> {
-        self.slot.handover()
+        let handover = self.slot.handover()?;
+        match &self.reserve {
+            Some(reserve) => Ok(handover.and(reserve.handover()?)),
+            None => Ok(handover),
+        }
     }
 }
 
@@ -30,8 +54,12 @@ impl Admitted {
 ///
 /// # Errors
 /// Returns an error when a slot lock call fails.
-pub fn admit(coord: &Coord, stats: &Stats) -> Result<Admitted> {
-    let slots = coord.slots(slot_count());
+pub fn admit(coord: &Coord, stats: &Stats, priority: Priority) -> Result<Admitted> {
+    admit_with(coord, stats, priority, slot_count())
+}
+
+fn admit_with(coord: &Coord, stats: &Stats, priority: Priority, count: usize) -> Result<Admitted> {
+    let slots = coord.slots(count);
     let start = process::id() as usize;
     let floor = memory::min_free_bytes();
     let memory_wait = Instant::now();
@@ -44,6 +72,10 @@ pub fn admit(coord: &Coord, stats: &Stats) -> Result<Admitted> {
         stats.add(Stat::MemoryWait(memory_wait.elapsed()));
     }
     trace::event(format_args!("mem {}", slots.count()));
+    let reserve = match priority {
+        Priority::Real => None,
+        Priority::Speculative => Some(wait_for_reserve(&coord.speculative_slots(count), start)?),
+    };
     let slot_wait = Instant::now();
     let mut slot_waited = false;
     loop {
@@ -52,9 +84,44 @@ pub fn admit(coord: &Coord, stats: &Stats) -> Result<Admitted> {
                 stats.add(Stat::SlotWait(slot_wait.elapsed()));
             }
             trace::event(format_args!("slot"));
-            return Ok(Admitted { slot });
+            return Ok(Admitted { slot, reserve });
         }
         slot_waited = true;
         thread::sleep(SLOT_POLL);
+    }
+}
+
+/// With one compile slot there is no speculative slot, so the pre-run waits until it is cancelled.
+fn wait_for_reserve(reserve: &super::Slots, start: usize) -> Result<SlotGuard> {
+    loop {
+        if reserve.count() > 0
+            && let Some(guard) = reserve.try_acquire(start)?
+        {
+            return Ok(guard);
+        }
+        thread::sleep(SLOT_POLL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_speculative_call_leaves_one_compile_slot_to_a_real_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let coord = Coord::open(dir.path()).unwrap();
+        let stats = Stats::new(dir.path());
+        let first = admit_with(&coord, &stats, Priority::Speculative, 2).unwrap();
+        let reserve = coord.speculative_slots(2);
+        assert!(
+            reserve.try_acquire(0).unwrap().is_none(),
+            "the one speculative slot is taken"
+        );
+        let real = admit_with(&coord, &stats, Priority::Real, 2).unwrap();
+        assert_eq!(coord.slots(2).busy().unwrap(), 2);
+        drop(first);
+        assert!(reserve.try_acquire(0).unwrap().is_some());
+        drop(real);
     }
 }
