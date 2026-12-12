@@ -10,6 +10,7 @@ pub mod hit;
 mod proofs;
 pub mod roots;
 pub mod run;
+pub mod settle;
 mod state;
 pub mod swap;
 pub mod worktree;

@@ -43,7 +43,7 @@ The wrapper caches a rustc call only when all of these hold.
 - The environment holds no `DYLD_*` variable except `DYLD_FALLBACK_LIBRARY_PATH`, and no `LD_PRELOAD`.
 - The target is a built-in triple, or a JSON file that kiln can read.
 
-Proc-macro crates, dynamic libraries, static libraries, check-only compiles of binaries and all probe calls (`-vV`, `--print`) pass through.
+Proc-macro crates, dynamic libraries, static libraries and all probe calls (`-vV`, `--print`) pass through. A check of a binary or a test harness (`--emit=dep-info,metadata`) is cached like a library check.
 
 ## Executables
 

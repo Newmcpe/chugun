@@ -211,6 +211,9 @@ pub fn classify(args: &[OsString]) -> Result<Unit, Unsupported> {
     if !unit.emit.contains(&Emit::DepInfo) {
         return Err(Unsupported::NoDepInfo);
     }
+    if matches!(unit.kind, UnitKind::Executable { .. }) && is_check_only(&unit.emit) {
+        unit.kind = UnitKind::Library;
+    }
     if matches!(unit.kind, UnitKind::Executable { .. })
         && (!unit.emit.contains(&Emit::Link) || unit.emit.contains(&Emit::Metadata))
     {
@@ -218,6 +221,12 @@ pub fn classify(args: &[OsString]) -> Result<Unit, Unsupported> {
     }
     unit.out_dir = out_dir.ok_or(Unsupported::NoOutDir)?;
     Ok(unit)
+}
+
+/// A check of a binary or a test harness emits metadata and no code, so it has the outputs of a
+/// library check and needs no linker.
+fn is_check_only(emit: &[Emit]) -> bool {
+    emit.contains(&Emit::Metadata) && !emit.contains(&Emit::Link)
 }
 
 fn unit_kind(crate_types: &[String], harness: bool) -> Result<UnitKind, Unsupported> {
@@ -434,6 +443,32 @@ mod tests {
             "src/lib.rs",
         ]);
         assert!(classify(&args).is_ok());
+    }
+
+    #[test]
+    fn a_check_of_a_binary_or_a_test_harness_is_a_library_unit() {
+        for extra in [&["--crate-type", "bin"][..], &["--test"][..]] {
+            let mut args = argv(&[
+                "--crate-name=a",
+                "--emit=dep-info,metadata",
+                "--out-dir=out",
+                "src/main.rs",
+            ]);
+            args.extend(extra.iter().map(OsString::from));
+            let unit = classify(&args).unwrap();
+            assert_eq!(unit.kind, UnitKind::Library, "{extra:?}");
+        }
+        let linked = argv(&[
+            "--crate-name=a",
+            "--crate-type=bin",
+            "--emit=dep-info,metadata,link",
+            "--out-dir=out",
+            "src/main.rs",
+        ]);
+        assert!(matches!(
+            classify(&linked),
+            Err(Unsupported::ExecutableEmit)
+        ));
     }
 
     #[test]
