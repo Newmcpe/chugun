@@ -121,6 +121,13 @@ fn deny_back_lines() -> String {
     )
 }
 
+/// A profile that allows everything except `fork`, and kills the caller of a `fork`. A guard
+/// for a process that must not start children, with no other limit.
+#[must_use]
+pub fn fork_guard() -> String {
+    format!("(version 1)(allow default)(deny process-fork {KILL})")
+}
+
 /// The part of the profile that holds no path of the run. Its digest names the fence in a key.
 #[must_use]
 pub fn preamble(options: Options) -> String {

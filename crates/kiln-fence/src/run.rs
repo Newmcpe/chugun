@@ -11,6 +11,7 @@ while [ $i -lt 64 ]; do eval \"exec $i>&-\"; i=$((i+1)); done; exec \"$@\"";
 
 pub const LIMITS: &str = "umask=022;nofile=256;core=0;fds=3;stdin=null";
 
+pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const SANDBOX_EXEC_FAILED: [i32; 2] = [65, 71];
 
 pub struct Spawn<'a> {
@@ -42,7 +43,7 @@ pub fn run(spawn: &Spawn<'_>) -> std::io::Result<Outcome> {
     let mut cmd = match spawn.profile {
         Some(profile) => {
             let mut c = Command::new("/bin/sh");
-            c.args(["-c", PRELUDE, "sh", "/usr/bin/sandbox-exec", "-p"])
+            c.args(["-c", PRELUDE, "sh", SANDBOX_EXEC, "-p"])
                 .arg(profile)
                 .arg(spawn.program);
             c

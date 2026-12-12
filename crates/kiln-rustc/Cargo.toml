@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 kiln-action = { path = "../kiln-action" }
+kiln-fence = { path = "../kiln-fence" }
 kiln-store = { path = "../kiln-store" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"

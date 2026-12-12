@@ -6,5 +6,5 @@ pub mod exec;
 pub mod profile;
 pub mod run;
 
-pub use profile::{Grants, Options, Profile, ProfileError};
-pub use run::{LIMITS, Outcome, Spawn, run};
+pub use profile::{Grants, Options, Profile, ProfileError, fork_guard};
+pub use run::{LIMITS, Outcome, SANDBOX_EXEC, Spawn, run};

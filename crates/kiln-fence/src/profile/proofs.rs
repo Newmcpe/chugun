@@ -180,3 +180,11 @@ fn the_default_profile_has_no_system_info_and_no_metadata_of_ancestors() {
         "{text}"
     );
 }
+
+#[test]
+fn the_fork_guard_kills_a_fork_and_allows_the_rest() {
+    assert_eq!(
+        super::fork_guard(),
+        "(version 1)(allow default)(deny process-fork (with send-signal SIGKILL))"
+    );
+}

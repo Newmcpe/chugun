@@ -8,8 +8,7 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::path::Path;
 
-const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
-const PROFILE: &str = "(version 1)(allow default)(deny process-fork (with send-signal SIGKILL))";
+use kiln_fence::{SANDBOX_EXEC, fork_guard};
 
 /// `sandbox-exec` is a restricted binary, so the system removes the `DYLD_` variables from
 /// the environment that it passes on. The script puts the values back before the exec.
@@ -44,7 +43,7 @@ pub fn wrap(program: &OsString, args: &[OsString]) -> Option<(OsString, Vec<OsSt
     }
     let mut wrapped: Vec<OsString> = vec![
         "-p".into(),
-        PROFILE.into(),
+        fork_guard().into(),
         "/bin/sh".into(),
         "-c".into(),
         script(|n| std::env::var_os(n)).into(),
