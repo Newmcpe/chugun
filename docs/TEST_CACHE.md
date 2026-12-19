@@ -22,7 +22,7 @@ The key of a test holds these fields:
 - the digest of each granted root, with names, type, permission bits, and bytes or link text;
 - the digest of each shared image;
 - each allowed literal outside the sealed volume, as absent, directory, file digest or unreadable;
-- the value of each allowed `sysctl` name and the OS build (`kern.osversion`);
+- the value of each allowed `sysctl` name and the OS build (`kern.osversion`). On Linux, the key holds `kernel.osrelease`, `kernel.ostype` and `kernel.version` from `/proc/sys/kernel` and the number of CPUs that the process can use;
 - the keyed environment.
 
 The key does not hold the removed and the not-keyed environment. `TERM`, `PWD`, `OLDPWD`, `SHLVL`, `_`, `TERM_SESSION_ID`, `RUST_BACKTRACE`, `RUST_LIB_BACKTRACE` and `SSH_*` are removed from the child. The nextest run identifiers and the `KILN_*` switches are not keyed. The paths of the package, the temporary root and the store are tokens.

@@ -70,13 +70,14 @@ fn scripts_in(command: &str, cwd: Option<&Path>) -> Vec<PathBuf> {
 /// The working directory of each process. A relative script path in a command line is
 /// relative to it. One `lsof` call answers for all processes, because each call costs tens of
 /// milliseconds.
+#[cfg(not(target_os = "linux"))]
 fn cwds_of(pids: impl Iterator<Item = u32>) -> HashMap<u32, PathBuf> {
     let list: Vec<String> = pids.map(|p| p.to_string()).collect();
     let mut cwds = HashMap::new();
     if list.is_empty() {
         return cwds;
     }
-    let Ok(out) = Command::new("/usr/sbin/lsof")
+    let Ok(out) = std::process::Command::new("/usr/sbin/lsof")
         .args(["-a", "-d", "cwd", "-Fn", "-p", &list.join(",")])
         .output()
     else {
@@ -92,6 +93,14 @@ fn cwds_of(pids: impl Iterator<Item = u32>) -> HashMap<u32, PathBuf> {
         }
     }
     cwds
+}
+
+/// The working directory of each process. A relative script path in a command line is
+/// relative to it.
+#[cfg(target_os = "linux")]
+fn cwds_of(pids: impl Iterator<Item = u32>) -> HashMap<u32, PathBuf> {
+    pids.filter_map(|pid| Some((pid, fs::read_link(format!("/proc/{pid}/cwd")).ok()?)))
+        .collect()
 }
 
 fn script(token: &str, cwd: Option<&Path>) -> Option<PathBuf> {

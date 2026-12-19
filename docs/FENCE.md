@@ -2,6 +2,8 @@
 
 The fence is a Seatbelt profile that `sandbox-exec` applies to a test process. The profile denies by default. Each deny kills the process that makes the call. No denial returns an error to the test.
 
+The fence exists on macOS only. On another platform the runner finds no setup and runs each test plain, so the test cache keeps no record there.
+
 ## Profile
 
 - `kiln-fence::Grants::render` builds the text. A grant that is a path is absolute and has no quote, backslash or control character.

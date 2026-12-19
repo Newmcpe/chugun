@@ -318,3 +318,9 @@ After a successful `kiln check`, kiln starts a detached `kiln spec run` that run
 
 `KILN_SPOOL=<dir>` makes the wrapper write one file per call: the label, `K1`, the outcome (`hit`, `miss` or `failed`), the exit status, the argument list and the stderr with root tokens, and the digests of the inputs. `kiln spool <dir>` prints one line per entry. A pass-through call writes no entry.
 
+## Linux
+
+- kiln builds and runs on Linux. The store, the key, the coordinator and the hit path are the same as on macOS.
+- A store file system without clones gives a copy in place of each clone. A hit then costs a copy of each output.
+- A link passes through with `policy:unbounded-link-input`, because the link identity covers the macOS linker and SDK only. Libraries and `cargo check` units are cached.
+- There is no `sandbox-exec`, so a clippy-driver call runs unfenced and is not published.

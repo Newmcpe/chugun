@@ -101,6 +101,14 @@ fn extra_roots(manifest: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The fence runs only under Seatbelt, so another platform has no setup and runs each test
+/// plain.
+#[cfg(not(target_os = "macos"))]
+fn images(_binary: &Path) -> Option<Vec<PathBuf>> {
+    None
+}
+
+#[cfg(target_os = "macos")]
 fn images(binary: &Path) -> Option<Vec<PathBuf>> {
     let out = Command::new("/usr/bin/otool")
         .arg("-L")

@@ -1,6 +1,5 @@
-use std::process::Command;
-
-/// The one-minute load average from `sysctl -n vm.loadavg`, which prints `{ 1.20 1.30 1.40 }`.
+/// The one-minute load average. macOS `sysctl -n vm.loadavg` prints `{ 1.20 1.30 1.40 }`, and
+/// Linux `/proc/loadavg` holds `1.20 1.30 1.40 2/345 6789`.
 #[must_use]
 pub fn parse_load(text: &str) -> Option<f64> {
     text.trim()
@@ -11,9 +10,16 @@ pub fn parse_load(text: &str) -> Option<f64> {
         .ok()
 }
 
+#[cfg(target_os = "linux")]
 #[must_use]
 pub fn load_average() -> Option<f64> {
-    let out = Command::new("sysctl")
+    parse_load(&std::fs::read_to_string("/proc/loadavg").ok()?)
+}
+
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn load_average() -> Option<f64> {
+    let out = std::process::Command::new("sysctl")
         .args(["-n", "vm.loadavg"])
         .output()
         .ok()?;

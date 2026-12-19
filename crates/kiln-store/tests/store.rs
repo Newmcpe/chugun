@@ -105,7 +105,7 @@ fn concurrent_publishers_of_same_bytes_leave_one_object() {
     assert_eq!(objects(&dir.path().join("store")).len(), 1);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn rewriting_a_delivered_file_in_place_leaves_the_store_object_unchanged() {
     let (dir, store) = fixture(Verify::Full);
@@ -123,7 +123,7 @@ fn rewriting_a_delivered_file_in_place_leaves_the_store_object_unchanged() {
     assert_eq!(fs::read(&again).unwrap(), b"original");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn verify_on_read_detects_corruption_and_off_skips_it() {
     let (dir, store) = fixture(Verify::Full);
@@ -143,7 +143,7 @@ fn verify_on_read_detects_corruption_and_off_skips_it() {
     lax.materialize(&key, &out).unwrap();
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn materialize_of_missing_object_is_not_found() {
     let (dir, store) = fixture(Verify::Full);

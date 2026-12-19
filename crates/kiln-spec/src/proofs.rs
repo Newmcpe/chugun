@@ -60,7 +60,8 @@ proptest! {
 }
 
 #[test]
-fn the_load_parser_reads_the_sysctl_format() {
+fn the_load_parser_reads_the_sysctl_and_proc_formats() {
     assert_eq!(parse_load("{ 2.50 1.00 0.75 }\n"), Some(2.5));
+    assert_eq!(parse_load("2.50 1.00 0.75 2/345 6789\n"), Some(2.5));
     assert_eq!(parse_load("garbage"), None);
 }
