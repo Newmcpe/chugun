@@ -175,6 +175,55 @@ impl Snapshot {
     }
 }
 
+/// The stat fingerprint of a file, taken before its content is read. A later equal
+/// fingerprint shows that the content did not change, under the racy rule of `DigestCache`:
+/// the file must be older than the stamp by a margin, because a write in the same timestamp
+/// tick can leave every field equal.
+#[derive(Clone, Copy, Debug)]
+pub struct Stamp {
+    fp: Fingerprint,
+    at: Nanos,
+}
+
+impl Stamp {
+    #[must_use]
+    pub fn take(path: &Path) -> Option<Self> {
+        Self::taken_at(path, Nanos::now())
+    }
+
+    /// A stamp with a given time. Tests use it to reach the trusted case without a wait.
+    #[must_use]
+    pub fn taken_at(path: &Path, at: Nanos) -> Option<Self> {
+        Fingerprint::of(path).ok().map(|fp| Self { fp, at })
+    }
+
+    /// True only when the file still has the stamped fingerprint and was old enough when the
+    /// stamp was taken. False sends the caller to a full read.
+    #[must_use]
+    pub fn unchanged(&self, path: &Path) -> bool {
+        self.at.0 - self.fp.newest_ns() >= RACY_MARGIN_NS
+            && Fingerprint::of(path).is_ok_and(|now| now == self.fp)
+    }
+}
+
+/// The stamps of the declared inputs of one call, by path.
+#[derive(Default)]
+pub struct Stamps(HashMap<PathBuf, Stamp>);
+
+impl Stamps {
+    /// Takes the stamp of `path`. Call it before the content is read.
+    pub fn take(&mut self, path: &Path) {
+        if let Some(stamp) = Stamp::take(path) {
+            self.0.insert(path.to_path_buf(), stamp);
+        }
+    }
+
+    #[must_use]
+    pub fn unchanged(&self, path: &Path) -> bool {
+        self.0.get(path).is_some_and(|s| s.unchanged(path))
+    }
+}
+
 /// Maps a path to a digest. An entry is trusted only when the full stat fingerprint matches
 /// and the file was already older than the entry by a margin (the git "racy" rule).
 pub struct DigestCache {

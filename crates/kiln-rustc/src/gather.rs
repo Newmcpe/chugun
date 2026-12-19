@@ -20,7 +20,7 @@ use crate::toolchain::{Channel, Toolchain};
 use kiln_action::digest::{Digest, EnvHasher, EnvName, hash_file};
 use kiln_action::error::{Context, Result};
 use kiln_action::roots::{RootName, Roots, absolute};
-use kiln_action::snapshot::DigestCache;
+use kiln_action::snapshot::{DigestCache, Stamps};
 
 const KEY_ENV: &[&str] = &[
     "MACOSX_DEPLOYMENT_TARGET",
@@ -67,20 +67,23 @@ pub struct Gather<'a> {
 pub struct Gathered {
     pub input: KeyInput,
     pub known_files: Vec<(PathBuf, Digest)>,
+    pub stamps: Stamps,
 }
 
 /// # Errors
 /// Returns an error when an input file cannot be read.
 pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
     let root_path = absolute(g.cwd, &g.unit.input);
+    let mut stamps = Stamps::default();
+    stamps.take(&root_path);
     let root_source = hash_file(&root_path).context("root source")?;
     let mut known_files = vec![(root_path, root_source)];
-    let externs = externs(g, &mut known_files)?;
+    let externs = externs(g, &mut known_files, &mut stamps)?;
     let proof = match g.toolchain.channel {
         Channel::Stable => ClosureProof::Argv,
         Channel::Unstable => ClosureProof::DepInfo(g.allowlist.identity()),
     };
-    let (search_files, mut dylibs) = search_files(g, &proof, &mut known_files)?;
+    let (search_files, mut dylibs) = search_files(g, &proof, &mut known_files, &mut stamps)?;
     dylibs.extend(
         g.unit
             .externs
@@ -125,7 +128,11 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
                 .to_string(),
         }),
     };
-    Ok(Gathered { input, known_files })
+    Ok(Gathered {
+        input,
+        known_files,
+        stamps,
+    })
 }
 
 fn link_dirs(g: &Gather<'_>) -> Vec<LinkDirInput> {
@@ -165,7 +172,11 @@ fn target_spec(g: &Gather<'_>) -> Result<TargetSpec> {
     })
 }
 
-fn externs(g: &Gather<'_>, known: &mut Vec<(PathBuf, Digest)>) -> Result<Vec<ExternInput>> {
+fn externs(
+    g: &Gather<'_>,
+    known: &mut Vec<(PathBuf, Digest)>,
+    stamps: &mut Stamps,
+) -> Result<Vec<ExternInput>> {
     g.unit
         .externs
         .iter()
@@ -173,6 +184,7 @@ fn externs(g: &Gather<'_>, known: &mut Vec<(PathBuf, Digest)>) -> Result<Vec<Ext
             let digest = match &e.path {
                 Some(path) => {
                     let path = absolute(g.cwd, path);
+                    stamps.take(&path);
                     let d = g.cache.answer(&path).have(&path)?;
                     known.push((path, d));
                     Some(d)
@@ -203,6 +215,7 @@ fn search_files(
     g: &Gather<'_>,
     proof: &ClosureProof,
     known: &mut Vec<(PathBuf, Digest)>,
+    stamps: &mut Stamps,
 ) -> Result<(Vec<SearchFile>, BTreeSet<PathBuf>)> {
     let mut found = Vec::new();
     let mut dylibs = BTreeSet::new();
@@ -235,6 +248,7 @@ fn search_files(
             if is_dylib(&file) {
                 dylibs.insert(file.clone());
             }
+            stamps.take(&file);
             let digest: Digest = g.cache.answer(&file).have(&file)?;
             found.push(SearchFile {
                 name: file.file_name().unwrap_or_default().to_owned(),

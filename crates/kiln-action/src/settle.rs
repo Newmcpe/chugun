@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::digest::Digest;
-use crate::snapshot::{Answer, Refusal, reread};
+use crate::snapshot::{Answer, Refusal, Stamps, reread};
 
 /// Why a result stays out of the store although the run itself is fine.
 #[derive(Debug, PartialEq, Eq)]
@@ -11,16 +11,20 @@ pub enum Unsettled {
     Refused(PathBuf, Refusal),
 }
 
-/// Reads every declared input again. A digest that moved means the run saw another input
-/// than the key names, so nothing is published and nothing is retried.
+/// Checks every declared input again. A digest that moved means the run saw another input
+/// than the key names, so nothing is published and nothing is retried. An input whose stamp
+/// shows no change is not read again; any other input is read and hashed.
 ///
 /// # Errors
 /// Returns the first input that moved or cannot be read.
 pub fn settle<'a>(
     declared: impl IntoIterator<Item = &'a (PathBuf, Digest)>,
+    stamps: &Stamps,
 ) -> Result<(), Unsettled> {
     for (path, before) in declared {
-        check(path, before)?;
+        if !stamps.unchanged(path) {
+            check(path, before)?;
+        }
     }
     Ok(())
 }

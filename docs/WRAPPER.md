@@ -311,7 +311,7 @@ After a successful `kiln check`, kiln starts a detached `kiln spec run` that run
 - `kiln spec cancel [--all]` ends the live pre-runs of the worktree, or of all worktrees. It kills the process group of Cargo and then the runner, only while the runner holds its run lock. A killed wrapper publishes nothing.
 - `kiln check` and `kiln clippy` cancel the live pre-runs of the worktree before they run Cargo. A speculative wrapper call takes its speculative slot before the flight lock.
 - A pre-run runs build scripts and procedural macros of the project, as a real build does. It drops `--config`, `--artifact-dir` and `--out-dir`.
-- A pre-run publishes through the normal publish path. Its records are ordinary records, and the settle step reads each input again, so an edit during the run stops the publish.
+- A pre-run publishes through the normal publish path. Its records are ordinary records, and the settle step checks each input again, so an edit during the run stops the publish. The check reads an input again unless its stat fingerprint is unchanged since the stamp taken before the hash, and the input was older than the stamp by 2 s.
 - A real call that needs a unit that a pre-run compiles now waits for that compile through the flight lock, as for any other process.
 
 ## Spool

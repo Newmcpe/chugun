@@ -412,3 +412,62 @@ mod swap {
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }
+
+#[cfg(test)]
+mod stamps {
+    use std::fs;
+
+    use crate::snapshot::Stamp;
+
+    // The stamp time is moved forward to reach the trusted case. A file system with a coarse
+    // clock, such as ext4, can then give a write the same ctime as the stamp. In real use the
+    // racy margin covers that case, so this property runs where timestamps have nanoseconds.
+    #[cfg(target_os = "macos")]
+    mod nanosecond_clock {
+        use std::fs::{self, File};
+
+        use proptest::collection::vec;
+        use proptest::prelude::*;
+
+        use crate::snapshot::{Nanos, Stamp};
+
+        const MARGIN_NS: i128 = 3_000_000_000;
+
+        proptest! {
+            /// A stamp trusts the file only while every write leaves a trace in the
+            /// fingerprint. A write of the same size that puts back the old mtime still moves
+            /// the ctime, so the recheck reads the file again.
+            #[test]
+            fn a_trusted_stamp_never_hides_a_write(
+                bytes in vec(any::<u8>(), 1..64),
+                flip in any::<prop::sample::Index>(),
+                restore_mtime in any::<bool>(),
+            ) {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("input");
+                fs::write(&path, &bytes).unwrap();
+                let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+                let stamp = Stamp::taken_at(&path, Nanos(Nanos::now().0 + MARGIN_NS)).unwrap();
+                prop_assert!(stamp.unchanged(&path));
+
+                let mut changed = bytes.clone();
+                let i = flip.index(changed.len());
+                changed[i] ^= 0xff;
+                fs::write(&path, &changed).unwrap();
+                if restore_mtime {
+                    File::options().write(true).open(&path).unwrap().set_modified(mtime).unwrap();
+                }
+                prop_assert!(!stamp.unchanged(&path));
+            }
+        }
+    }
+
+    #[test]
+    fn a_fresh_file_is_always_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input");
+        fs::write(&path, b"new").unwrap();
+        let stamp = Stamp::take(&path).unwrap();
+        assert!(!stamp.unchanged(&path));
+    }
+}

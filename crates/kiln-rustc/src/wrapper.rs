@@ -16,7 +16,7 @@ use kiln_action::record::{Record, SpecId};
 use kiln_action::roots::{RootName, Roots, absolute};
 use kiln_action::run;
 use kiln_action::services::Services;
-use kiln_action::snapshot::{Nanos, Snapshot};
+use kiln_action::snapshot::{Nanos, Snapshot, Stamps};
 use kiln_action::worktree::Manifests;
 
 use crate::allowlist::Allowlist;
@@ -259,6 +259,7 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
         k1,
         allowlist: &allowlist,
         known_files: gathered.known_files,
+        stamps: gathered.stamps,
         driver: call.driver,
         clippy_conf: setup.clippy_conf,
         workspace_driver: setup.declared.is_some(),
@@ -291,6 +292,7 @@ struct Prepared<'a> {
     k1: kiln_action::digest::K1,
     allowlist: &'a Allowlist,
     known_files: Vec<(PathBuf, Digest)>,
+    stamps: Stamps,
     driver: Option<&'a OsString>,
     clippy_conf: Option<Digest>,
     workspace_driver: bool,
@@ -644,6 +646,7 @@ fn run_and_publish(
         allowlist: p.allowlist,
         snapshot: &snapshot,
         declared: &p.known_files,
+        stamps: &p.stamps,
         run: &run,
         run_start,
         link_report: scratch.as_ref().map(Scratch::path),

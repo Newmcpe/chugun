@@ -26,7 +26,7 @@ use kiln_action::record::{
 use kiln_action::roots::{RootName, TokenPath, absolute};
 use kiln_action::run::Run;
 use kiln_action::settle::{self, Unsettled};
-use kiln_action::snapshot::{Answer, Fingerprint, Nanos, Refusal, Snapshot, reread};
+use kiln_action::snapshot::{Answer, Fingerprint, Nanos, Refusal, Snapshot, Stamps, reread};
 use kiln_action::swap;
 
 pub struct Miss<'a> {
@@ -34,6 +34,7 @@ pub struct Miss<'a> {
     pub snapshot: &'a Snapshot,
     /// Inputs that the key covers, with the digest that the key used.
     pub declared: &'a [(PathBuf, Digest)],
+    pub stamps: &'a Stamps,
     pub run: &'a Run,
     pub run_start: Nanos,
     /// The file that `ld -dependency_info` wrote. Set for executables.
@@ -270,7 +271,7 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
 }
 
 fn settle(m: &Miss<'_>) -> Gate<()> {
-    settle::settle(m.declared).map_err(|why| match why {
+    settle::settle(m.declared, m.stamps).map_err(|why| match why {
         Unsettled::Raced(path) => Unpublished::Raced(path).into(),
         Unsettled::Refused(path, why) => Unpublished::FileRefused(path, why).into(),
     })
