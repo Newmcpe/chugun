@@ -228,6 +228,7 @@ impl Stamps {
 /// and the file was already older than the entry by a margin (the git "racy" rule).
 pub struct DigestCache {
     dir: PathBuf,
+    hash: fn(&Path) -> io::Result<Digest>,
 }
 
 const RACY_MARGIN_NS: i128 = 2_000_000_000;
@@ -235,7 +236,13 @@ const RACY_MARGIN_NS: i128 = 2_000_000_000;
 impl DigestCache {
     #[must_use]
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self::with_hash(dir, hash_file)
+    }
+
+    /// A cache whose entries hold `hash` of a file. Each hash function needs its own `dir`.
+    #[must_use]
+    pub fn with_hash(dir: PathBuf, hash: fn(&Path) -> io::Result<Digest>) -> Self {
+        Self { dir, hash }
     }
 
     #[must_use]
@@ -258,7 +265,7 @@ impl DigestCache {
             return Ok(digest);
         }
         let recorded = Nanos::now().0;
-        let digest = hash_file(path)?;
+        let digest = (self.hash)(path)?;
         let stable = Fingerprint::of(path).is_ok_and(|after| after == before);
         if stable && recorded - before.newest_ns() >= RACY_MARGIN_NS {
             self.store(&entry, before, recorded, digest);

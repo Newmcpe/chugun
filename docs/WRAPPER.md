@@ -135,7 +135,7 @@ Phase 1 is `K1`, a digest of the declared inputs:
 - the `rustc -vV` text, the digest of the rustc driver, and the digests of the standard library files for host and target;
 - the target-spec file digest;
 - the full normalized argument list, without `--out-dir`, with `--cfg` and `--check-cfg` sorted;
-- the digest of each `--extern` file, the kind and tokenized path of each `-L` directory, and the digests of all `.a` files in every `-L native` directory;
+- the digest of each `--extern` file, the kind and tokenized path of each `-L` directory, and the archive digests of all `.a` files in every `-L native` directory. An archive digest sets the date field of each member header to zero before it hashes the file. On macOS, `ranlib` writes the time of the run into the date of the symbol table member, so each run of a build script that compiles C gives another archive. No linker and no rustc reads the date field. A file that does not parse as an archive hashes as its bytes. The recheck after the run still compares the bytes;
 - on stable only: the digests of all `.rmeta`, `.rlib` (when no `.rmeta` exists) and dynamic library files in every `-L dependency` and `-L crate` directory;
 - on nightly only: the digest of the allowlist texts;
 - keyed digests of the environment variables that rustc reads on its own, and of all `CARGO_*` variables except a deny list;

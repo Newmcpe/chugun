@@ -8,14 +8,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use kiln_action::digest::{ActionKind, Digest, EnvHasher, K1, K2, KeyHasher};
-use kiln_action::record::{
-    ActionCache, BlobKey, Exposure, FORMAT_VERSION, Form, Output, Read, Record, Role,
-};
+use kiln_action::digest::{ActionKind, Digest, K1, K2, KeyHasher};
+use kiln_action::record::{BlobKey, Exposure, FORMAT_VERSION, Form, Output, Read, Record, Role};
 use kiln_action::roots::{RootName, Roots};
 use kiln_action::services::Services;
-use kiln_action::snapshot::{Answer, DigestCache};
-use kiln_store::{Store, Verify};
+use kiln_action::snapshot::Answer;
 use serde::{Deserialize, Serialize};
 
 use crate::codec::decode;
@@ -27,13 +24,7 @@ use crate::model::Facts;
 /// # Errors
 /// Returns an error when the store cannot be opened.
 pub fn services_at(root: &Path) -> Result<Services> {
-    Ok(Services {
-        actions: ActionCache::new(root.join("actions")),
-        digests: DigestCache::new(root.join("statcache")),
-        store: Store::open(root, Verify::Full).map_err(|e| SessionError(e.to_string()))?,
-        env_hasher: EnvHasher::open(&root.join("hmac.key"))?,
-        root: root.to_path_buf(),
-    })
+    Ok(Services::at(root.to_path_buf())?)
 }
 
 pub const KIND: &str = "kiln-rx-facts/1";

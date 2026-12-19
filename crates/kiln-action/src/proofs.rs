@@ -511,3 +511,73 @@ mod env_paths {
         }
     }
 }
+
+#[cfg(test)]
+mod archive_dates {
+    use proptest::prelude::*;
+
+    use crate::digest::{Digest, hash_archive};
+
+    fn archive(members: &[(Vec<u8>, u64)]) -> Vec<u8> {
+        let mut out = b"!<arch>\n".to_vec();
+        for (i, (data, date)) in members.iter().enumerate() {
+            let header = format!(
+                "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                format!("m{i}.o/"),
+                date,
+                501,
+                20,
+                100_644,
+                data.len()
+            );
+            out.extend_from_slice(header.as_bytes());
+            out.extend_from_slice(data);
+            if data.len() % 2 == 1 {
+                out.push(b'\n');
+            }
+        }
+        out
+    }
+
+    fn digest(bytes: &[u8]) -> Digest {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lib.a");
+        std::fs::write(&path, bytes).unwrap();
+        hash_archive(&path).unwrap()
+    }
+
+    proptest! {
+        /// Two archives that differ only in the dates of their members hash the same. Any
+        /// change of a member's bytes, name or size, or of a file that is no archive, still
+        /// changes the digest.
+        #[test]
+        fn only_the_member_dates_are_ignored(
+            data in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..40), 1..4),
+            dates in prop::collection::vec(0u64..2_000_000_000, 4),
+            flip in any::<prop::sample::Index>(),
+            bit in 0u8..8,
+        ) {
+            let with = |shift: usize| -> Vec<(Vec<u8>, u64)> {
+                data.iter().cloned().zip(dates.iter().cycle().skip(shift).copied()).collect()
+            };
+            let a = archive(&with(0));
+            prop_assert_eq!(digest(&a), digest(&archive(&with(1))));
+            let total: usize = data.iter().map(Vec::len).sum();
+            prop_assume!(total > 0);
+            let mut changed = data.clone();
+            let mut n = flip.index(total);
+            for member in &mut changed {
+                if n < member.len() {
+                    member[n] ^= 1 << bit;
+                    break;
+                }
+                n -= member.len();
+            }
+            let other: Vec<_> = changed.into_iter().zip(dates.iter().copied()).collect();
+            prop_assert_ne!(digest(&a), digest(&archive(&other)));
+            let mut broken = a.clone();
+            broken.truncate(a.len() - 2);
+            prop_assert_eq!(digest(&broken), Digest::of(&broken));
+        }
+    }
+}

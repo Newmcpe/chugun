@@ -163,6 +163,58 @@ pub fn hash_file(path: &Path) -> io::Result<Digest> {
     Ok(Digest(hasher.finalize().into()))
 }
 
+/// Hashes a file. A Unix `ar` archive hashes with the date field of each member header set
+/// to zero. On macOS, `ranlib` writes the time of the run into the date of the symbol table
+/// member, so one build script gives another archive in each run. No linker and no rustc
+/// reads that field. Any other file, and an archive that does not parse, hashes as its bytes.
+///
+/// # Errors
+/// Returns an error when the file cannot be read.
+pub fn hash_archive(path: &Path) -> io::Result<Digest> {
+    let mut bytes = fs::read(path)?;
+    if let Some(dates) = member_dates(&bytes) {
+        for at in dates {
+            if let Some(field) = bytes.get_mut(at..at + AR_DATE_LEN) {
+                field.copy_from_slice(AR_ZERO_DATE);
+            }
+        }
+    }
+    Ok(Digest::of(&bytes))
+}
+
+const AR_MAGIC: &[u8] = b"!<arch>\n";
+const AR_HEADER_LEN: usize = 60;
+const AR_DATE_AT: usize = 16;
+const AR_DATE_LEN: usize = 12;
+const AR_ZERO_DATE: &[u8; AR_DATE_LEN] = b"0           ";
+const AR_SIZE_AT: usize = 48;
+const AR_SIZE_LEN: usize = 10;
+const AR_END: &[u8] = b"`\n";
+
+/// The offset of the date field of each member, or `None` when `bytes` is not a complete
+/// archive.
+fn member_dates(bytes: &[u8]) -> Option<Vec<usize>> {
+    let mut at = AR_MAGIC.len();
+    if !bytes.starts_with(AR_MAGIC) {
+        return None;
+    }
+    let mut dates = Vec::new();
+    while at < bytes.len() {
+        let header = bytes.get(at..at.checked_add(AR_HEADER_LEN)?)?;
+        if header.get(AR_HEADER_LEN - AR_END.len()..)? != AR_END {
+            return None;
+        }
+        let size = header.get(AR_SIZE_AT..AR_SIZE_AT + AR_SIZE_LEN)?;
+        let size: usize = std::str::from_utf8(size).ok()?.trim_end().parse().ok()?;
+        dates.push(at + AR_DATE_AT);
+        at = at
+            .checked_add(AR_HEADER_LEN)?
+            .checked_add(size)?
+            .checked_add(size % 2)?;
+    }
+    (at <= bytes.len() + 1).then_some(dates)
+}
+
 /// Keyed digest for environment values. Records never hold the values themselves.
 pub struct EnvHasher([u8; 32]);
 

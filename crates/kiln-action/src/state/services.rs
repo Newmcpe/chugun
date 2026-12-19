@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use kiln_store::{Store, Verify};
 
-use crate::digest::EnvHasher;
+use crate::digest::{EnvHasher, hash_archive};
 use crate::error::{Context, Error, Result};
 use crate::log::Log;
 use crate::record::ActionCache;
@@ -18,6 +18,7 @@ pub struct Services {
     pub store: Store,
     pub actions: ActionCache,
     pub digests: DigestCache,
+    pub archive_digests: DigestCache,
     pub env_hasher: EnvHasher,
 }
 
@@ -27,12 +28,20 @@ impl Services {
     /// # Errors
     /// Returns an error when no location can be found or the directories cannot be created.
     pub fn open() -> Result<Self> {
-        let root = store_root()?;
+        Self::at(store_root()?)
+    }
+
+    /// Services of the store at `root`, without reading `KILN_STORE`.
+    ///
+    /// # Errors
+    /// Returns an error when the store cannot be opened.
+    pub fn at(root: PathBuf) -> Result<Self> {
         let store = Store::open(&root, Verify::Full)?;
         let env_hasher = EnvHasher::open(&root.join("hmac.key"))?;
         Ok(Self {
             actions: ActionCache::new(root.join("actions")),
             digests: DigestCache::new(root.join("statcache")),
+            archive_digests: DigestCache::with_hash(root.join("statcache-archive"), hash_archive),
             store,
             env_hasher,
             root,

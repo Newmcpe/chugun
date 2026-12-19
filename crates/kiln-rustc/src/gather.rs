@@ -17,10 +17,11 @@ use crate::link::LinkInput;
 use crate::path_mode::PathMode;
 use crate::session;
 use crate::toolchain::{Channel, Toolchain};
-use kiln_action::digest::{Digest, EnvHasher, EnvName, hash_file};
+use kiln_action::digest::{Digest, EnvName, hash_file};
 use kiln_action::error::{Context, Result};
 use kiln_action::roots::{RootName, Roots, absolute};
-use kiln_action::snapshot::{DigestCache, Stamps};
+use kiln_action::services::Services;
+use kiln_action::snapshot::Stamps;
 
 const KEY_ENV: &[&str] = &[
     "MACOSX_DEPLOYMENT_TARGET",
@@ -55,8 +56,7 @@ pub struct Gather<'a> {
     pub unit: &'a Unit,
     pub toolchain: &'a Toolchain,
     pub roots: &'a Roots,
-    pub cache: &'a DigestCache,
-    pub env_hasher: &'a EnvHasher,
+    pub services: &'a Services,
     pub allowlist: &'a Allowlist,
     pub cwd: &'a Path,
     pub path_mode: PathMode,
@@ -102,7 +102,7 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
     let input = KeyInput {
         toolchain: g
             .toolchain
-            .identity(g.unit.target.as_deref(), g.cache)
+            .identity(g.unit.target.as_deref(), &g.services.digests)
             .context("toolchain identity")?,
         channel: g.toolchain.channel,
         sysroot: g.toolchain.sysroot.clone(),
@@ -185,7 +185,7 @@ fn externs(
                 Some(path) => {
                     let path = absolute(g.cwd, path);
                     stamps.take(&path);
-                    let d = g.cache.answer(&path).have(&path)?;
+                    let d = g.services.digests.answer(&path).have(&path)?;
                     known.push((path, d));
                     Some(d)
                 }
@@ -207,7 +207,9 @@ fn externs(
 /// With the argv proof, every library file in a Rust search directory can be loaded by rustc,
 /// so its content is a key input. With the dep-info proof, only the files that rustc loaded
 /// matter, and the record reads them. Static archives in native search directories stay key
-/// inputs in both cases, because rustc bundles them into an rlib. A `.rmeta` stands for its
+/// inputs in both cases, because rustc bundles them into an rlib. The key holds the digest of a
+/// static archive without the dates of its members, and the declared inputs hold its bytes. A
+/// `.rmeta` stands for its
 /// `.rlib`, because an rlib may still be in progress while a pipelined dependent starts. An
 /// executable links the rlib bytes, and Cargo finishes every rlib before the link starts, so
 /// there the rlib stays.
@@ -249,10 +251,15 @@ fn search_files(
                 dylibs.insert(file.clone());
             }
             stamps.take(&file);
-            let digest: Digest = g.cache.answer(&file).have(&file)?;
+            let digest: Digest = g.services.digests.answer(&file).have(&file)?;
+            let key_digest = if ext == "a" {
+                g.services.archive_digests.answer(&file).have(&file)?
+            } else {
+                digest
+            };
             found.push(SearchFile {
                 name: file.file_name().unwrap_or_default().to_owned(),
-                digest,
+                digest: key_digest,
             });
             known.push((file, digest));
         }
@@ -300,6 +307,7 @@ fn environment(g: &Gather<'_>) -> Vec<EnvInput> {
                 .flatten();
             EnvInput {
                 digest: g
+                    .services
                     .env_hasher
                     .digest(&name, tokenized.as_deref().or(value.as_deref())),
                 name,
