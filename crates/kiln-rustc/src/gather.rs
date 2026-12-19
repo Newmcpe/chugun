@@ -276,7 +276,7 @@ pub fn is_dylib(path: &Path) -> bool {
 
 /// A `CARGO_*` value with a path in it may only differ by the working directory. The key
 /// then holds the tokenized value. A unit that reads the variable with `env!` gets an `env`
-/// read of the real value, so such a record still needs the same path.
+/// read of the token path, and the leak check pins the root when the path reaches an output.
 fn environment(g: &Gather<'_>) -> Vec<EnvInput> {
     let mut names: BTreeSet<EnvName> = KEY_ENV.iter().map(|n| EnvName((*n).to_owned())).collect();
     if g.driver.is_some_and(|d| d.kind == DriverKind::Clippy) {

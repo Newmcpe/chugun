@@ -677,22 +677,31 @@ fn rlib_exposure(s: &Session<'_>) -> Exposure {
 /// `texts` are the tokenized text outputs.
 fn leak_fact(s: &Session<'_>, paths: &[PathBuf], texts: &[&[u8]]) -> Gate<Option<Read>> {
     let floating = [RootName::new(session::TARGET), RootName::new(session::OUT)];
+    let test_tmp = [RootName::new(session::TEST_TMP)];
     let cwd = [RootName::new(session::CWD)];
     let remapped = s.path_mode == PathMode::Remapped;
     let mut pinned = Vec::new();
-    let mut in_cwd = false;
+    let (mut in_target, mut in_test_tmp, mut in_cwd) = (false, false, false);
     for path in paths {
         let bytes = fs::read(path).context(path.display())?;
-        if s.roots.contains_root_text(&bytes, &floating) && pinned.is_empty() {
-            let target = RootName::new(session::TARGET);
-            if s.roots.root(&target).is_none() {
-                return Err(Unpublished::BuildDirLeak.into());
-            }
-            pinned.push(target);
-        }
+        in_target |= s.roots.contains_root_text(&bytes, &floating);
+        in_test_tmp |= s.roots.contains_root_text(&bytes, &test_tmp);
         in_cwd |= remapped && s.roots.contains_root_text(&bytes, &cwd);
     }
+    in_test_tmp |= texts
+        .iter()
+        .any(|t| s.roots.contains_root_text(t, &test_tmp));
     in_cwd |= remapped && texts.iter().any(|t| s.roots.contains_root_text(t, &cwd));
+    if in_target {
+        let target = RootName::new(session::TARGET);
+        if s.roots.root(&target).is_none() {
+            return Err(Unpublished::BuildDirLeak.into());
+        }
+        pinned.push(target);
+    }
+    if in_test_tmp {
+        pinned.extend(test_tmp);
+    }
     if in_cwd {
         pinned.extend(cwd);
     }

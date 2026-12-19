@@ -482,17 +482,29 @@ mod env_paths {
     use crate::roots::{RootName, Roots};
 
     fn roots(target: &str) -> Roots {
-        let name = RootName::new("TARGET");
-        Roots::new(Path::new("/w"), vec![(name.clone(), target.into())]).env_paths(name)
+        let target_name = RootName::new("TARGET");
+        let tmp_name = RootName::new("TEST_TMP");
+        let tmp = format!("{target}-tmp");
+        Roots::new(
+            Path::new("/w"),
+            vec![
+                (target_name.clone(), target.into()),
+                (tmp_name.clone(), tmp.into()),
+                (RootName::new("CWD"), "/w".into()),
+            ],
+        )
+        .env_paths(target_name)
+        .env_paths(tmp_name)
     }
 
     proptest! {
-        /// A value under the target root hashes the same in every target directory, and a
-        /// value outside it keeps its real text, so it still tells two builds apart.
+        /// A value under a named root hashes the same in every directory of that root, and
+        /// a value outside the named roots keeps its real text, so it still tells two builds
+        /// apart. The working directory is a root, but not one for environment values here.
         #[test]
         fn only_a_path_under_the_target_root_loses_its_location(
-            a in "/[a-z]{1,8}/t[a-z]{0,4}",
-            b in "/[a-z]{1,8}/u[a-z]{0,4}",
+            a in "/[a-v]{1,8}/t[a-z]{0,4}",
+            b in "/[a-v]{1,8}/u[a-z]{0,4}",
             tail in "[a-z]{1,6}(/[a-z]{1,6}){0,3}",
             other in "[a-z/]{0,20}",
         ) {
@@ -504,8 +516,15 @@ mod env_paths {
             );
             let token = format!("$TARGET/{tail}");
             prop_assert_eq!(roots(&a).env_text(OsStr::new(&in_a)), OsStr::new(&token));
+            let tmp_a = format!("{a}-tmp/{tail}");
+            let tmp_b = format!("{b}-tmp/{tail}");
+            let tmp_token = format!("$TEST_TMP/{tail}");
+            prop_assert_eq!(roots(&a).env_text(OsStr::new(&tmp_a)), OsStr::new(&tmp_token));
+            prop_assert_eq!(roots(&b).env_text(OsStr::new(&tmp_b)), OsStr::new(&tmp_token));
             let outside = format!("/elsewhere/{other}");
             prop_assert_eq!(roots(&a).env_text(OsStr::new(&outside)), OsStr::new(&outside));
+            let in_cwd = format!("/w/{tail}");
+            prop_assert_eq!(roots(&a).env_text(OsStr::new(&in_cwd)), OsStr::new(&in_cwd));
             let relative = format!("{}/{tail}", &a[1..]);
             prop_assert_eq!(roots(&a).env_text(OsStr::new(&relative)), OsStr::new(&relative));
         }

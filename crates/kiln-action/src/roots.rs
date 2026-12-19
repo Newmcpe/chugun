@@ -39,7 +39,7 @@ pub struct Roots {
     entries: Vec<(RootName, PathBuf)>,
     cwd: PathBuf,
     relative_only: Option<RootName>,
-    env_paths: Option<RootName>,
+    env_paths: Vec<RootName>,
 }
 
 impl Roots {
@@ -57,7 +57,7 @@ impl Roots {
             entries: ordered,
             cwd: cwd.to_path_buf(),
             relative_only: None,
-            env_paths: None,
+            env_paths: Vec::new(),
         }
     }
 
@@ -74,7 +74,7 @@ impl Roots {
     /// in an output is found by the leak check, which pins the root.
     #[must_use]
     pub fn env_paths(mut self, name: RootName) -> Self {
-        self.env_paths = Some(name);
+        self.env_paths.push(name);
         self
     }
 
@@ -82,12 +82,14 @@ impl Roots {
     #[must_use]
     pub fn env_text<'a>(&self, value: &'a OsStr) -> Cow<'a, OsStr> {
         let path = Path::new(value);
+        if !path.is_absolute() {
+            return Cow::Borrowed(value);
+        }
         let under = self
-            .env_paths
-            .as_ref()
-            .and_then(|name| self.root(name).map(|root| (name, root)))
-            .filter(|_| path.is_absolute())
-            .and_then(|(name, root)| Some((name, path.strip_prefix(root).ok()?)));
+            .entries
+            .iter()
+            .filter(|(name, _)| self.env_paths.contains(name))
+            .find_map(|(name, root)| Some((name, path.strip_prefix(root).ok()?)));
         match under {
             Some((name, rest)) if rest.as_os_str().is_empty() => {
                 Cow::Owned(format!("${name}").into())

@@ -10,6 +10,8 @@ pub const CWD: &str = "CWD";
 pub const CARGO_HOME: &str = "CARGO_HOME";
 pub const TARGET: &str = "TARGET";
 pub const OUT: &str = "OUT";
+/// The directory that `CARGO_TARGET_TMPDIR` names for an integration test.
+pub const TEST_TMP: &str = "TEST_TMP";
 pub const SYSROOT: &str = "SYSROOT";
 pub const DRIVER: &str = "DRIVER";
 

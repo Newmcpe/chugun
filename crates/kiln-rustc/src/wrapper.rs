@@ -519,12 +519,22 @@ fn build_roots(
         entries.push((name(session::TARGET), target));
     }
     entries.push((name(session::OUT), out_dir.to_path_buf()));
+    entries.extend(
+        std::env::var_os("CARGO_TARGET_TMPDIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .map(|p| (name(session::TEST_TMP), p)),
+    );
     entries.extend(cargo_home.map(|c| (name(session::CARGO_HOME), c.to_path_buf())));
     entries.push((name(session::SYSROOT), sysroot.to_path_buf()));
     entries.extend(driver_binary.map(|b| (name(session::DRIVER), b.to_path_buf())));
-    let roots = Roots::new(cwd, entries).env_paths(name(session::TARGET));
+    let roots = Roots::new(cwd, entries)
+        .env_paths(name(session::TARGET))
+        .env_paths(name(session::TEST_TMP));
     match path_mode {
-        PathMode::Remapped => roots.relative_only(name(session::CWD)),
+        PathMode::Remapped => roots
+            .relative_only(name(session::CWD))
+            .env_paths(name(session::CWD)),
         PathMode::Pinned => roots,
     }
 }
