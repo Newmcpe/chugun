@@ -1,3 +1,6 @@
+//! The fence runs only under Seatbelt, so these tests run on macOS only.
+#![cfg(target_os = "macos")]
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};

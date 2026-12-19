@@ -209,6 +209,7 @@ fn sysctl_is_allowed_by_exact_names_that_the_key_holds() {
         .join(" ");
     assert_eq!(line, format!("(allow sysctl-read {expected})"));
     assert_eq!(text.matches("sysctl-read").count(), 1);
+    #[cfg(target_os = "macos")]
     for n in super::SYSCTL_ALLOWED {
         assert!(
             crate::host::values().unwrap().iter().any(|(k, _)| k == n),
