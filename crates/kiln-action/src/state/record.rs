@@ -330,9 +330,9 @@ impl Verifier<'_> {
                 .is_some_and(|p| self.cache.answer(&p) == Answer::Absent),
             Read::Unique { files, dirs } => self.unique(files, dirs),
             Read::Env { name, digest } => {
-                self.env_hasher
-                    .digest(name, std::env::var_os(&name.0).as_deref())
-                    == *digest
+                let value = std::env::var_os(&name.0);
+                let text = value.as_deref().map(|v| self.roots.env_text(v));
+                self.env_hasher.digest(name, text.as_deref()) == *digest
             }
             Read::Roots { names, digest } => self.roots.digest_of(names) == *digest,
             Read::Derived { spec, digest } => (self.derived)(spec).is_some_and(|d| d == *digest),

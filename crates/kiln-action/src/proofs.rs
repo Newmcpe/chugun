@@ -471,3 +471,43 @@ mod stamps {
         assert!(!stamp.unchanged(&path));
     }
 }
+
+#[cfg(test)]
+mod env_paths {
+    use std::ffi::OsStr;
+    use std::path::Path;
+
+    use proptest::prelude::*;
+
+    use crate::roots::{RootName, Roots};
+
+    fn roots(target: &str) -> Roots {
+        let name = RootName::new("TARGET");
+        Roots::new(Path::new("/w"), vec![(name.clone(), target.into())]).env_paths(name)
+    }
+
+    proptest! {
+        /// A value under the target root hashes the same in every target directory, and a
+        /// value outside it keeps its real text, so it still tells two builds apart.
+        #[test]
+        fn only_a_path_under_the_target_root_loses_its_location(
+            a in "/[a-z]{1,8}/t[a-z]{0,4}",
+            b in "/[a-z]{1,8}/u[a-z]{0,4}",
+            tail in "[a-z]{1,6}(/[a-z]{1,6}){0,3}",
+            other in "[a-z/]{0,20}",
+        ) {
+            let in_a = format!("{a}/{tail}");
+            let in_b = format!("{b}/{tail}");
+            prop_assert_eq!(
+                roots(&a).env_text(OsStr::new(&in_a)),
+                roots(&b).env_text(OsStr::new(&in_b))
+            );
+            let token = format!("$TARGET/{tail}");
+            prop_assert_eq!(roots(&a).env_text(OsStr::new(&in_a)), OsStr::new(&token));
+            let outside = format!("/elsewhere/{other}");
+            prop_assert_eq!(roots(&a).env_text(OsStr::new(&outside)), OsStr::new(&outside));
+            let relative = format!("{}/{tail}", &a[1..]);
+            prop_assert_eq!(roots(&a).env_text(OsStr::new(&relative)), OsStr::new(&relative));
+        }
+    }
+}

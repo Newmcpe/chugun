@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fmt;
 use std::os::unix::ffi::OsStrExt;
@@ -38,6 +39,7 @@ pub struct Roots {
     entries: Vec<(RootName, PathBuf)>,
     cwd: PathBuf,
     relative_only: Option<RootName>,
+    env_paths: Option<RootName>,
 }
 
 impl Roots {
@@ -55,6 +57,7 @@ impl Roots {
             entries: ordered,
             cwd: cwd.to_path_buf(),
             relative_only: None,
+            env_paths: None,
         }
     }
 
@@ -64,6 +67,34 @@ impl Roots {
     pub fn relative_only(mut self, name: RootName) -> Self {
         self.relative_only = Some(name);
         self
+    }
+
+    /// Makes an environment value that is an absolute path under the named root hash as its
+    /// token path. Such a value differs only by the directory of the build. A path that ends
+    /// in an output is found by the leak check, which pins the root.
+    #[must_use]
+    pub fn env_paths(mut self, name: RootName) -> Self {
+        self.env_paths = Some(name);
+        self
+    }
+
+    /// The text of an environment value that an `env` read hashes.
+    #[must_use]
+    pub fn env_text<'a>(&self, value: &'a OsStr) -> Cow<'a, OsStr> {
+        let path = Path::new(value);
+        let under = self
+            .env_paths
+            .as_ref()
+            .and_then(|name| self.root(name).map(|root| (name, root)))
+            .filter(|_| path.is_absolute())
+            .and_then(|(name, root)| Some((name, path.strip_prefix(root).ok()?)));
+        match under {
+            Some((name, rest)) if rest.as_os_str().is_empty() => {
+                Cow::Owned(format!("${name}").into())
+            }
+            Some((name, rest)) => Cow::Owned(format!("${name}/{}", rest.display()).into()),
+            None => Cow::Borrowed(value),
+        }
     }
 
     fn skipped(&self, name: &RootName, include_relative_only: bool) -> bool {

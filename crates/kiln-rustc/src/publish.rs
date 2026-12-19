@@ -535,11 +535,10 @@ fn env_facts(s: &Session<'_>, info: &DepInfo) -> Vec<Read> {
         .into_iter()
         .map(|name| {
             let name = EnvName(name.to_owned());
+            let value = std::env::var_os(&name.0);
+            let text = value.as_deref().map(|v| s.roots.env_text(v));
             Read::Env {
-                digest: s
-                    .services
-                    .env_hasher
-                    .digest(&name, std::env::var_os(&name.0).as_deref()),
+                digest: s.services.env_hasher.digest(&name, text.as_deref()),
                 name,
             }
         })
