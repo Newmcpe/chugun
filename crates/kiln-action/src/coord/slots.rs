@@ -1,6 +1,5 @@
 use std::fs::File;
 use std::path::PathBuf;
-use std::process::Command;
 
 use super::open_lock_file;
 use crate::error::{Context, Result};
@@ -93,26 +92,14 @@ impl Slots {
     }
 }
 
-/// `KILN_SLOTS`, or the number of performance cores, or the available parallelism.
+/// `KILN_SLOTS`, or the available parallelism. Cargo starts as many jobs as the available
+/// parallelism by default, so a lower count makes a compile wait where plain Cargo runs it.
 #[must_use]
 pub fn slot_count() -> usize {
     std::env::var("KILN_SLOTS")
         .ok()
         .and_then(|v| v.trim().parse().ok())
         .filter(|n| *n > 0)
-        .or_else(performance_cores)
         .or_else(|| std::thread::available_parallelism().ok().map(Into::into))
         .unwrap_or(1)
-}
-
-fn performance_cores() -> Option<usize> {
-    let out = Command::new("sysctl")
-        .args(["-n", "hw.perflevel0.physicalcpu"])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .ok()
-        .filter(|n| *n > 0)
 }

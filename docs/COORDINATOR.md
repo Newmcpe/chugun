@@ -34,7 +34,7 @@ The owner writes no failure record. A waiter that gets the flight lock after a f
 
 ## Slots
 
-- The slot count is `KILN_SLOTS`. The default is the number of performance cores (`sysctl hw.perflevel0.physicalcpu`), or the available parallelism when sysctl gives no value.
+- The slot count is `KILN_SLOTS`. The default is the available parallelism, which is also the default job count of Cargo. With fewer slots than Cargo jobs, a compile waits for a slot where plain Cargo runs it.
 - A process tries each slot with a non-blocking lock, starting at its pid modulo the count. If all slots are busy, it sleeps 20 ms and tries again.
 - Cargo's jobserver still limits one Cargo process. Slots limit the sum over all processes.
 - Processes with different `KILN_SLOTS` values use the first N slot files each. The limit of the machine is then the largest value in use.
