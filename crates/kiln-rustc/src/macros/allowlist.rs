@@ -34,6 +34,9 @@ struct Entry {
 enum Class {
     Safe,
     Manifest,
+    /// The macro reads `CARGO_MANIFEST_DIR` joined with its string literal argument, and
+    /// nothing else.
+    Package,
 }
 
 #[derive(Deserialize)]
@@ -178,6 +181,11 @@ impl Allowlist {
                     "macro {pkg} holds the literal {found:?} of a feature that kiln does not support"
                 ));
             }
+        }
+        if entry.class == Class::Package {
+            return Ok(Attested {
+                reader: Some(super::manifest::PACKAGE.to_owned()),
+            });
         }
         let reader = (entry.class == Class::Manifest)
             .then(|| entry.reader.clone())

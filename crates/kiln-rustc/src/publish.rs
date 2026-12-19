@@ -70,6 +70,8 @@ pub enum Unpublished {
     TokenSeparator,
     BuildDirLeak,
     ManifestDirMissing,
+    /// A macro reads files of its package, and the package files cannot be bounded.
+    PackageFilesUnbounded,
     /// The linker wrote no usable report of the files that it read.
     LinkReportUnreadable,
     /// A source file names a lint of the clippy `cargo` group.
@@ -109,6 +111,9 @@ impl fmt::Display for Unpublished {
             Self::TokenSeparator => f.write_str("captured text holds a token separator"),
             Self::BuildDirLeak => f.write_str("an output holds a build directory path"),
             Self::ManifestDirMissing => f.write_str("CARGO_MANIFEST_DIR is not set"),
+            Self::PackageFilesUnbounded => f.write_str(
+                "a macro reads package files, and the package is not a registry package or a source names a path outside it",
+            ),
             Self::LinkReportUnreadable => {
                 f.write_str("the linker wrote no usable report of its input files")
             }
@@ -548,6 +553,7 @@ fn env_facts(s: &Session<'_>, info: &DepInfo) -> Vec<Read> {
 fn manifest_facts(s: &Session<'_>, readers: &BTreeSet<String>) -> Gate<Vec<Read>> {
     let dir = std::env::var_os("CARGO_MANIFEST_DIR").ok_or(Unpublished::ManifestDirMissing)?;
     Ok(manifest::choose(readers, Path::new(&dir), s.cargo_home)
+        .ok_or(Unpublished::PackageFilesUnbounded)?
         .into_iter()
         .map(|(spec, digest)| Read::Derived {
             spec: SpecId(spec),

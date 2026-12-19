@@ -27,6 +27,11 @@ version = "1.10.2"
 class = "safe"
 
 [[macro]]
+name = "curve25519-dalek-derive"
+version = "0.1.1"
+class = "safe"
+
+[[macro]]
 name = "derive-where"
 version = "1.7.0"
 class = "safe"
@@ -216,3 +221,9 @@ version = "0.20.1"
 class = "manifest"
 reader = "bevy_macro_utils@0.20.1/1"
 forbid_literals = ["bevy_reflect_type_registrations", "_bevy_reflect_register_"]
+
+# Reads CARGO_MANIFEST_DIR joined with its string literal argument, and nothing else.
+[[macro]]
+name = "wayland-scanner"
+version = "0.31.11"
+class = "package"
