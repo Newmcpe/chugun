@@ -2,6 +2,10 @@ use std::collections::BTreeSet;
 use std::fmt::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+mod rules;
+
+pub use kiln_seccomp::{Access, Rules};
+
 const KILL: &str = "(with send-signal SIGKILL)";
 
 /// The `sysctl` names that a Rust test binary reads at start and in a run. Each value is part of
@@ -145,6 +149,17 @@ pub fn preamble(options: Options) -> String {
         out.push_str("(allow process-fork)\n(allow process-exec*)\n(allow file-read-data)\n");
     }
     out
+}
+
+/// The text that names the fence of this platform in a key: the Seatbelt preamble on macOS,
+/// and the system rules of the seccomp fence elsewhere.
+#[must_use]
+pub fn identity(options: Options) -> String {
+    if cfg!(target_os = "macos") {
+        preamble(options)
+    } else {
+        rules::linux_identity(options)
+    }
 }
 
 impl Grants {

@@ -125,7 +125,7 @@ pub fn build(i: &Inputs<'_>) -> Option<Plan> {
     let argv: Vec<Vec<u8>> = i.args.iter().map(|a| a.as_bytes().to_vec()).collect();
     let toolchain = i.setup.toolchain;
     let profile_digest =
-        *Digest::of(kiln_fence::profile::preamble(Options::default()).as_bytes()).as_bytes();
+        *Digest::of(kiln_fence::profile::identity(Options::default()).as_bytes()).as_bytes();
     let cwd = tokens.path(i.cwd);
     let host: Vec<(Vec<u8>, Vec<u8>)> = kiln_fence::host::values()?
         .iter()

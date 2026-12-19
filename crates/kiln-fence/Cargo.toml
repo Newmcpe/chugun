@@ -1,12 +1,13 @@
 [package]
 name = "kiln-fence"
-description = "Seatbelt fence for test processes"
+description = "Fence for test processes: Seatbelt on macOS, seccomp on Linux"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+kiln-seccomp = { path = "../kiln-seccomp" }
 sha2 = "0.10"
 
 [dev-dependencies]

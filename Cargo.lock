@@ -223,6 +223,7 @@ dependencies = [
 name = "kiln-fence"
 version = "0.1.0"
 dependencies = [
+ "kiln-seccomp",
  "proptest",
  "sha2",
  "tempfile",
@@ -253,6 +254,13 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "kiln-seccomp"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

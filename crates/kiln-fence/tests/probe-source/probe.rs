@@ -32,9 +32,11 @@ fn temp() -> PathBuf { PathBuf::from(env::var("TMPDIR").unwrap()) }
     std::thread::spawn(|| {}).join().unwrap();
     let _ = (t.elapsed(), std::time::SystemTime::now());
 }
+#[cfg(target_os = "macos")]
 extern "C" {
     fn sysctlbyname(name: *const std::ffi::c_char, old: *mut std::ffi::c_void, len: *mut usize, new: *mut std::ffi::c_void, newlen: usize) -> i32;
 }
+#[cfg(target_os = "macos")]
 fn sysctl(name: &str) -> i32 {
     let c = std::ffi::CString::new(name).unwrap();
     let mut buf = [0u8; 4096];
@@ -42,7 +44,8 @@ fn sysctl(name: &str) -> i32 {
     unsafe { sysctlbyname(c.as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) }
 }
 #[test] fn parallelism() { assert!(std::thread::available_parallelism().unwrap().get() > 0); }
-#[test] fn reads_ncpu_sysctl() { assert_eq!(sysctl("hw.ncpu"), 0); }
-#[test] fn reads_hostname_sysctl() { let _ = sysctl("kern.hostname"); }
-#[test] fn reads_boottime_sysctl() { let _ = sysctl("kern.boottime"); }
-#[test] fn reads_activecpu_sysctl() { let _ = sysctl("hw.activecpu"); }
+#[cfg(target_os = "macos")] #[test] fn reads_ncpu_sysctl() { assert_eq!(sysctl("hw.ncpu"), 0); }
+#[cfg(target_os = "macos")] #[test] fn reads_hostname_sysctl() { let _ = sysctl("kern.hostname"); }
+#[cfg(target_os = "macos")] #[test] fn reads_boottime_sysctl() { let _ = sysctl("kern.boottime"); }
+#[cfg(target_os = "macos")] #[test] fn reads_activecpu_sysctl() { let _ = sysctl("hw.activecpu"); }
+#[test] fn reads_hostname_file() { let _ = fs::read_to_string("/etc/hostname"); }

@@ -101,9 +101,32 @@ fn extra_roots(manifest: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The fence runs only under Seatbelt, so another platform has no setup and runs each test
-/// plain.
-#[cfg(not(target_os = "macos"))]
+/// The seccomp fence is a prototype. Without `KILN_TEST_FENCE=seccomp` a Linux test has no
+/// setup and runs plain. With it, the images are the shared libraries that the loader maps.
+#[cfg(target_os = "linux")]
+fn images(binary: &Path) -> Option<Vec<PathBuf>> {
+    if std::env::var_os("KILN_TEST_FENCE").is_none_or(|v| v != "seccomp") {
+        return None;
+    }
+    let out = Command::new("ldd").arg(binary).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut found = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let line = line.trim();
+        let path = line.split_once("=> ").map_or(line, |(_, rest)| rest);
+        let path = path.split(" (").next()?.trim();
+        if path.starts_with('/') {
+            found.push(fs::canonicalize(path).ok()?);
+        } else if line.contains("=>") {
+            return None;
+        }
+    }
+    Some(found)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn images(_binary: &Path) -> Option<Vec<PathBuf>> {
     None
 }

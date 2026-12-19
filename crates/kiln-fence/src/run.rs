@@ -3,6 +3,8 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::Command;
 
+use crate::profile::Rules;
+
 const SIGKILL: i32 = 9;
 /// The fenced process starts with a fixed umask and file limit, no core file, and no
 /// descriptor above 2. The key holds these values (`LIMITS`).
@@ -15,7 +17,10 @@ pub const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const SANDBOX_EXEC_FAILED: [i32; 2] = [65, 71];
 
 pub struct Spawn<'a> {
+    /// The Seatbelt profile on macOS.
     pub profile: Option<&'a str>,
+    /// The rules of the seccomp fence on Linux.
+    pub rules: Option<&'a Rules>,
     pub program: &'a Path,
     pub args: &'a [OsString],
     pub env: &'a [(OsString, OsString)],
@@ -31,7 +36,7 @@ pub enum Outcome {
     },
     /// The process died of SIGKILL. A fenced run reads this as a denial.
     Killed,
-    /// `sandbox-exec` itself failed, so the program never ran.
+    /// The fence itself failed, so the program never ran.
     Unavailable(String),
 }
 
@@ -40,6 +45,9 @@ pub enum Outcome {
 /// # Errors
 /// Returns an error when `sandbox-exec` or the program cannot be started.
 pub fn run(spawn: &Spawn<'_>) -> std::io::Result<Outcome> {
+    if cfg!(target_os = "linux") && spawn.profile.is_some() {
+        return Ok(linux_fenced(spawn));
+    }
     let mut cmd = match spawn.profile {
         Some(profile) => {
             let mut c = Command::new("/bin/sh");
@@ -82,4 +90,41 @@ pub fn run(spawn: &Spawn<'_>) -> std::io::Result<Outcome> {
         stdout: out.stdout,
         stderr: out.stderr,
     })
+}
+
+/// The seccomp fence kills a denied path with `SIGKILL` and a denied fork with `SIGSYS`.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn linux_fenced(spawn: &Spawn<'_>) -> Outcome {
+    const SIGSYS: i32 = 31;
+    let Some(rules) = spawn.rules else {
+        return Outcome::Unavailable("the seccomp fence has no rules".into());
+    };
+    let mut cmd = Command::new(spawn.program);
+    cmd.args(spawn.args)
+        .env_clear()
+        .envs(spawn.env.iter().map(|(k, v)| (k, v)))
+        .current_dir(spawn.cwd)
+        .stdin(std::process::Stdio::null());
+    let out = match kiln_seccomp::run(&mut cmd, rules.clone()) {
+        Ok(out) => out,
+        Err(why) => return Outcome::Unavailable(why),
+    };
+    match out.status.signal() {
+        Some(SIGKILL | SIGSYS) => Outcome::Killed,
+        Some(signal) => Outcome::Exited {
+            code: 128 + signal,
+            stdout: out.stdout,
+            stderr: out.stderr,
+        },
+        None => Outcome::Exited {
+            code: out.status.code().unwrap_or(1),
+            stdout: out.stdout,
+            stderr: out.stderr,
+        },
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+fn linux_fenced(_spawn: &Spawn<'_>) -> Outcome {
+    Outcome::Unavailable("the seccomp fence supports only x86_64".into())
 }

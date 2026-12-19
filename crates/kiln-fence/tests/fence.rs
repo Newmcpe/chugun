@@ -74,6 +74,7 @@ impl Fixture {
         ];
         run(&Spawn {
             profile: Some(&profile),
+            rules: None,
             program: &clone.path(),
             args: &args,
             env: &env,
@@ -160,6 +161,7 @@ fn a_broken_profile_is_unavailable_not_a_verdict() {
     let f = fixture();
     let out = run(&Spawn {
         profile: Some("(version 1)(bogus"),
+        rules: None,
         program: &f.binary,
         args: &[],
         env: &[],

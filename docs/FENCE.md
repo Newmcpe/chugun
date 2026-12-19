@@ -74,8 +74,27 @@ The fence uses seccomp user notification, with bwrap as an optional namespace la
 
 Each path syscall of the test makes two context switches and one read of the test memory. That is about 5 to 20 µs. A libtest binary makes some hundred path syscalls at start, and a test that reads assets makes some thousand. The fence then adds 1 to 50 ms for each test process. A test with more path syscalls is slower fenced than plain, and the runner can mark it to run plain.
 
+### Prototype
+
+The crate `kiln-seccomp` holds the prototype for `x86_64`. It is the only crate of the workspace with `unsafe` code, and its lints require a `// SAFETY:` comment on each `unsafe` block. The switch `KILN_TEST_FENCE=seccomp` turns it on. Without the switch, a Linux test runs plain.
+
+- The child installs the filter after `fork` and before `exec`. It sends the listener descriptor to the supervisor thread over a socket pair.
+- The supervisor reads the path from `/proc/<pid>/mem` and resolves it. `/proc/self` and `/proc/thread-self` resolve to `/proc/<pid>`.
+- The rules are `Rules` of `kiln-seccomp/src/rules.rs`, with the access kinds read, write, exists, list and exec. The grants come from the same `Grants` and `Options` as the Seatbelt profile.
+- A denied path kills the process group with `SIGKILL`. A `fork`, a `vfork` or a `clone` without `CLONE_THREAD` gets `SIGSYS` from the filter. `clone3`, `io_uring_setup`, the handle calls and `fanotify_init` return `ENOSYS`.
+- The runner reads `SIGKILL` and `SIGSYS` as a denial.
+
+The test `kiln-fence/tests/seccomp.rs` runs the probe tests of the Seatbelt fence under the prototype. A granted read, a temporary file, a thread and a panic run. A read outside the grants, a fork, a listing of a root and a read of `/etc/hostname` kill. A listing grant and the relaxed options remove only their own kill. The test passed on Linux 6.8 in the Docker container of the bench server.
+
+Gaps of the prototype:
+
+- The kernel reads the path again after the supervisor lets the call continue. Another thread of the test can change the path between the two reads. The supervisor does not stop this race.
+- `connect` and `bind` of a Unix socket stay in the kernel.
+- A `stat` of an ancestor of a granted path continues, so the test sees the metadata of the ancestor.
+- `realpath` and `canonicalize` continue on granted paths.
+- `openat2` is a write for the rules, because the prototype does not read its flags from the `open_how` structure.
+- The prototype does not run on `aarch64`.
+
 ### Open points
 
-- The workspace forbids `unsafe` code. The filter, the notification `ioctl` calls and the read of the test memory need raw system calls. A small crate with `unsafe` behind `// SAFETY:` comments, or a dependency that holds the `unsafe` code, needs the approval of the owner.
 - The default seccomp profile of Docker must allow `seccomp(SECCOMP_SET_MODE_FILTER)` with `SECCOMP_FILTER_FLAG_NEW_LISTENER`. When the call fails, the fence is unavailable and the runner runs each test plain.
-- A switch `KILN_TEST_FENCE=seccomp` turns the prototype on. The default stays plain until the fence passes the macOS fence tests on Linux: a granted read runs, and each other access kills.

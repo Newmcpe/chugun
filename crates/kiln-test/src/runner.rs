@@ -140,6 +140,7 @@ fn plain_run(inv: &Invocation, store: &Path) -> Option<(i32, Vec<u8>, Vec<u8>)> 
     let env = env::plain(&inv.env, &temp.0);
     let out = run(&Spawn {
         profile: None,
+        rules: None,
         program: &inv.binary,
         args: &inv.args,
         env: &env,
@@ -324,10 +325,12 @@ fn fenced(cx: &Context<'_>, options: Options) -> Option<Outcome> {
     let mut grants = cx.plan.grants.clone();
     grants.temp = Some(temp.0.clone());
     let profile = grants.render(options).ok()?;
+    let rules = grants.rules(options);
     let env = env::fenced(&cx.plan.fenced_env, &temp.0);
 
     run(&Spawn {
         profile: Some(&profile.text),
+        rules: Some(&rules),
         program: &cx.clone.path(),
         args: &cx.inv.args,
         env: &env,
