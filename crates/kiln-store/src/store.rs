@@ -1,6 +1,6 @@
 use std::fs::{self, File, OpenOptions, Permissions};
-use std::io::{self, Read, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,41 +68,24 @@ impl Store {
         self.object_path(key).is_file()
     }
 
+    /// Clones the source into a private staging directory, or copies it where the file
+    /// system cannot clone, and hashes the staged bytes. The key therefore names the staged
+    /// bytes even when the source changes later.
+    ///
     /// # Errors
     /// Returns an error when the source cannot be read or the staging file cannot be written.
     pub fn stage(&self, src: &Path) -> Result<Staged, StoreError> {
-        let mut input = File::open(src).map_err(|e| StoreError::io("open", src, e))?;
         let dir = self.root.join("staging").join(attempt_name());
         fs::create_dir(&dir).map_err(|e| StoreError::io("create", &dir, e))?;
         let file = dir.join("blob");
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o444)
-            .open(&file)
-            .map_err(|e| StoreError::io("create", &file, e))?;
-        let mut hasher = Sha256::new();
-        let mut buf = vec![0; 1 << 16];
-        loop {
-            let n = input
-                .read(&mut buf)
-                .map_err(|e| StoreError::io("read", src, e))?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-            output
-                .write_all(&buf[..n])
-                .map_err(|e| StoreError::io("write", &file, e))?;
+        if clone_file(src, &file).is_err() {
+            copy_new(src, &file)?;
         }
-        output
-            .sync_all()
-            .map_err(|e| StoreError::io("fsync", &file, e))?;
-        Ok(Staged {
-            key: ContentKey::from_sha256(hasher),
-            dir,
-            file,
-        })
+        fs::set_permissions(&file, Permissions::from_mode(0o444))
+            .map_err(|e| StoreError::io("chmod", &file, e))?;
+        let key = hash_file(&file)?;
+        sync_path(&file)?;
+        Ok(Staged { key, dir, file })
     }
 
     /// The key of every object in the store. A file whose name is not a digest is skipped.
@@ -274,10 +257,28 @@ fn attempt_name() -> String {
     )
 }
 
+fn copy_new(src: &Path, dest: &Path) -> Result<(), StoreError> {
+    let mut input = File::open(src).map_err(|e| StoreError::io("open", src, e))?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)
+        .map_err(|e| StoreError::io("create", dest, e))?;
+    io::copy(&mut input, &mut output).map_err(|e| StoreError::io("copy", dest, e))?;
+    Ok(())
+}
+
 fn sync_dir(dir: &Path) -> Result<(), StoreError> {
-    File::open(dir)
-        .and_then(|d| d.sync_all())
-        .map_err(|e| StoreError::io("fsync", dir, e))
+    sync_path(dir)
+}
+
+/// A plain `fsync`, not `F_FULLFSYNC`: the fault model is a kill of a process, which the
+/// page cache survives. After a power loss, verify-on-read turns a torn blob into a miss.
+/// `F_FULLFSYNC` costs about 5 ms on APFS, and a miss stages several blobs.
+fn sync_path(path: &Path) -> Result<(), StoreError> {
+    File::open(path)
+        .and_then(|f| rustix::fs::fsync(&f).map_err(io::Error::from))
+        .map_err(|e| StoreError::io("fsync", path, e))
 }
 
 fn hash_file(path: &Path) -> Result<ContentKey, StoreError> {

@@ -140,6 +140,7 @@ name = "kiln-store"
 version = "0.1.0"
 dependencies = [
  "reflink-copy",
+ "rustix",
  "sha2",
 ]
 
