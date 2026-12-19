@@ -190,7 +190,7 @@ impl Allowlist {
 }
 
 fn holds(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+    !needle.is_empty() && memchr::memmem::find(haystack, needle).is_some()
 }
 
 fn normalize(name: &str) -> String {
