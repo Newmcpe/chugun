@@ -302,7 +302,8 @@ sidecar = "lint.json"
 - When Cargo cannot answer, kiln runs the driver and does not cache the call (`policy:membership-unknown`).
 - `cargo clippy` sets its own workspace wrapper. The mode does not apply to it.
 - `kiln mcrs-lint install [--dir <directory>]` writes the stable-path script for the mcrs ECS lint driver, by default to `~/.local/mcrs/rustc-wrapper`. The script finds `lints/` above its working directory or `CARGO_MANIFEST_DIR`. It builds the driver once for each content hash of `lints/` and the toolchain into `$MCRS_LINT_CACHE` (default `~/.cache/mcrs-lints`). A lock directory and a rename make a concurrent first build safe. It then runs the driver as `scripts/rustc-wrapper` does.
-- A stable-path setup uses `script = "~/.local/mcrs/rustc-wrapper"` and `binary-from-script = true`. The script runs for each call that kiln declares, so it hashes `lints/` each time.
+- A stable-path setup uses `script = "~/.local/mcrs/rustc-wrapper"` and `binary-from-script = true`. The script runs for each call that kiln declares. It keeps the content hash in a memo and hashes `lints/` again only when a file or a directory under `lints/` is newer than the memo. The memo does not see a new build of the same toolchain channel, so a pinned dated channel is required.
+- `cargo xtask lint` of mcrs sets `RUSTC_WORKSPACE_WRAPPER` to the driver in the `lints/` directory of the worktree. Cargo hashes that path into the metadata of each workspace member, so the records of one worktree never answer another worktree. Set `RUSTC_WORKSPACE_WRAPPER` to the stable-path script for a lint run that shares records between worktrees.
 
 ## Speculation
 

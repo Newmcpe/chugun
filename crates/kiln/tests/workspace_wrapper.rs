@@ -472,6 +472,10 @@ fn the_stable_path_wrapper_gives_a_hit_in_another_worktree_with_or_without_kiln(
     let events = events(&store);
     assert!(events.contains(&"hit a".to_owned()), "{events:?}");
     assert!(events.contains(&"hit b".to_owned()), "{events:?}");
-    let built = fs::read_dir(&lint_cache).unwrap().flatten().count();
+    let built = fs::read_dir(&lint_cache)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().join("mcrs-lint-driver").is_file())
+        .count();
     assert_eq!(built, 1, "the driver is built once for all worktrees");
 }

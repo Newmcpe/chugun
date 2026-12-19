@@ -3,6 +3,8 @@
 #   rustc-wrapper <rustc> <rustc args>...   run the driver in place of rustc
 #   rustc-wrapper --print-driver            print the path of the driver
 # The driver is built once for each content hash of lints/ and the toolchain, then shared.
+# A memo keeps the hash until a file or directory under lints/ is newer than the memo. The
+# memo has the time at which the hashing started, so a write during the hashing is newer.
 set -u
 
 cache="${MCRS_LINT_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/mcrs-lints}"
@@ -26,18 +28,32 @@ find_root() {
     return 1
 }
 
+sources() {
+    find Cargo.toml Cargo.lock rust-toolchain.toml build.rs src "$@" 2>/dev/null
+}
+
 content_hash() {
+    memo="$cache/memo/$(printf '%s' "$1" | cksum | cut -d' ' -f1)"
+    if [ -f "$memo" ] && [ -z "$(cd "$1/lints" && sources -newer "$memo" | head -n 1)" ]; then
+        cat "$memo"
+        return 0
+    fi
+    mkdir -p "$cache/memo" || return 1
+    start="$memo.start.$$"
+    : >"$start" || return 1
     channel=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$1/lints/rust-toolchain.toml" | head -n 1)
-    {
+    hash=$({
         echo "channel=$channel"
         env -u RUSTUP_TOOLCHAIN rustup run "$channel" rustc -vV 2>/dev/null
         cd "$1/lints" || exit 1
-        find Cargo.toml Cargo.lock rust-toolchain.toml build.rs src -type f 2>/dev/null |
-            LC_ALL=C sort | while read -r file; do
-                echo "$file"
-                shasum -a 256 <"$file"
-            done
-    } | shasum -a 256 | cut -c1-24
+        sources -type f | LC_ALL=C sort | while read -r file; do
+            echo "$file"
+            shasum -a 256 <"$file"
+        done
+    } | shasum -a 256 | cut -c1-24)
+    printf '%s\n' "$hash" >"$memo.$$" && touch -r "$start" "$memo.$$" && mv "$memo.$$" "$memo"
+    rm -f "$start" "$memo.$$"
+    echo "$hash"
 }
 
 build() {
