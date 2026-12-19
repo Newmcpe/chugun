@@ -500,7 +500,7 @@ mod env_paths {
     proptest! {
         /// A value under a named root hashes the same in every directory of that root, and
         /// a value outside the named roots keeps its real text, so it still tells two builds
-        /// apart. The working directory is a root, but not one for environment values here.
+        /// apart. The working directory is a root, but not one for environment values.
         #[test]
         fn only_a_path_under_the_target_root_loses_its_location(
             a in "/[a-v]{1,8}/t[a-z]{0,4}",
