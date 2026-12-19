@@ -46,3 +46,36 @@ The runner starts the test through `/bin/sh`. The shell sets umask 022, 256 open
 `kiln_fence::exec::clone_binary` copies the binary to `<store>/exec/<digest>/<file name>` and hashes the copy. The directory holds the file only. The caller leases the directory path with `Lease::hold_path`, and the collector removes unleased directories.
 
 `current_exe` of a fenced test is the exec path. A test that checks its own path fails fenced. The runner confirms each fenced failure with a plain run before it keeps a record.
+
+## Linux design
+
+This section is a design note. No Linux fence exists yet, and `kiln test` on Linux runs each test plain.
+
+### Requirement
+
+A Linux fence must give the same guarantee as Seatbelt. Each access outside the grants kills the test before the test sees an answer. An access is an open, an exec, a metadata read or an existence check of a path. An error such as `ENOENT` or `EACCES` is not enough. A test can read an error and still pass, and a plain run of the same test can read the file. The record would then hold a verdict that a plain run does not give.
+
+### Options
+
+- **bwrap**. Mount namespaces show only the granted paths. An access to another path gets `ENOENT`, and nothing kills the test. bwrap alone does not meet the requirement. It can give the namespace layer under another mechanism.
+- **Landlock**. The kernel denies an open or an exec outside the rule set with `EACCES`. It does not cover a metadata read or an existence check, and it does not kill. Landlock alone does not meet the requirement.
+- **fanotify permission events**. `FAN_OPEN_PERM` and `FAN_OPEN_EXEC_PERM` stop an open or an exec until a listener answers. A listener needs `CAP_SYS_ADMIN`, which a CI container does not have. There is no event for `stat`, `access` or `readlink`, so an existence check is not seen. fanotify does not meet the requirement.
+- **seccomp user notification** (`SECCOMP_RET_USER_NOTIF`, Linux 5.0, `SECCOMP_USER_NOTIF_FLAG_CONTINUE` from 5.5). A filter sends each path syscall to a supervisor: `open`, `openat`, `openat2`, `execve`, `execveat`, `stat` and its variants, `statx`, `access`, `faccessat`, `faccessat2`, `readlink`, `readlinkat`, `chdir`, `mkdir`, `unlink` and `rename` and their `at` forms. The supervisor reads the path from the memory of the test, resolves it against the working directory or the directory descriptor, and compares it with the grants. A granted path continues. Any other path makes the supervisor kill the process group of the test with `SIGKILL` before it answers. Descriptor syscalls such as `read`, `write` and `fstat` stay in the kernel. The mechanism needs no privilege after `PR_SET_NO_NEW_PRIVS`. This option meets the requirement.
+
+### Choice
+
+The fence uses seccomp user notification, with bwrap as an optional namespace layer.
+
+- The kill path is the same as on macOS. The runner sees `SIGKILL`, keeps no record, and runs the test plain.
+- `SECCOMP_USER_NOTIF_FLAG_CONTINUE` checks the path before the kernel reads it again. A second thread of the test can change the path memory between the two reads. The fence guards against a test that reads an input by accident, not against a hostile test, so this gap is accepted. `SECCOMP_IOCTL_NOTIF_ADDFD` (Linux 5.9) closes the gap for `open`: the supervisor opens the file and gives the descriptor to the test.
+- The grants, the key and the givens stay as they are. The host values of the key come from `/proc/sys/kernel` and the CPU count.
+
+### Cost
+
+Each path syscall of the test makes two context switches and one read of the test memory. That is about 5 to 20 µs. A libtest binary makes some hundred path syscalls at start, and a test that reads assets makes some thousand. The fence then adds 1 to 50 ms for each test process. A test with more path syscalls is slower fenced than plain, and the runner can mark it to run plain.
+
+### Open points
+
+- The workspace forbids `unsafe` code. The filter, the notification `ioctl` calls and the read of the test memory need raw system calls. A small crate with `unsafe` behind `// SAFETY:` comments, or a dependency that holds the `unsafe` code, needs the approval of the owner.
+- The default seccomp profile of Docker must allow `seccomp(SECCOMP_SET_MODE_FILTER)` with `SECCOMP_FILTER_FLAG_NEW_LISTENER`. When the call fails, the fence is unavailable and the runner runs each test plain.
+- A switch `KILN_TEST_FENCE=seccomp` turns the prototype on. The default stays plain until the fence passes the macOS fence tests on Linux: a granted read runs, and each other access kills.
