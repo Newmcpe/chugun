@@ -7,7 +7,7 @@ use proptest::collection::vec;
 use proptest::prelude::*;
 
 use crate::args;
-use crate::depinfo::{DepInfo, escape_env, expand_template, unescape_env};
+use crate::depinfo::{DepInfo, escape_env, expand_template, unescape_env, without_files};
 use crate::link_report::{INPUT, LinkReport, NOT_FOUND, OUTPUT, VERSION};
 
 /// The escaping of `escape_dep_filename` in `rustc_interface/src/passes.rs`.
@@ -146,6 +146,53 @@ proptest! {
         let names: Vec<&str> = info.env_names().collect();
         let want: Vec<&str> = env.iter().map(|(n, _)| n.as_str()).collect();
         prop_assert_eq!(names, want);
+    }
+
+    /// Without the dropped files, the text is the text that rustc writes for the other files.
+    /// A predicate that drops nothing keeps every byte.
+    #[test]
+    fn dep_info_without_files_is_the_text_of_the_kept_files(
+        files in vec(("[a-z/. ]{1,6}", any::<bool>()), 0..6),
+        outputs in 1..3usize,
+        env in vec(("[A-Z_]{1,4}", "[a-z\\\\\n\r=:]{0,4}"), 0..3),
+        checksums in any::<bool>(),
+    ) {
+        let mut seen = std::collections::BTreeSet::new();
+        let files: Vec<_> = files.into_iter().filter(|(f, _)| seen.insert(f.clone())).collect();
+        let rustc_text = |listed: &[&str]| {
+            let escaped: Vec<String> = listed.iter().map(|f| rustc_escape_path(f)).collect();
+            let mut t = String::new();
+            for o in 0..outputs {
+                let _ = writeln!(t, "/o/x{o}.d: {}\n", escaped.join(" "));
+            }
+            for f in &escaped {
+                let _ = writeln!(t, "{f}:");
+            }
+            if !env.is_empty() {
+                t.push('\n');
+            }
+            for (name, value) in &env {
+                let _ = writeln!(t, "# env-dep:{name}={}", rustc_escape_env(value));
+            }
+            if checksums {
+                for f in &escaped {
+                    let _ = writeln!(t, "# checksum:sha256=ab file_len:1 {f}");
+                }
+            }
+            t
+        };
+        let all: Vec<&str> = files.iter().map(|(f, _)| f.as_str()).collect();
+        let kept: Vec<&str> = files.iter().filter(|(_, d)| !d).map(|(f, _)| f.as_str()).collect();
+        let dropped: Vec<PathBuf> = files.iter().filter(|(_, d)| *d).map(|(f, _)| PathBuf::from(f)).collect();
+        let text = rustc_text(&all);
+        let shown = without_files(text.as_bytes(), |p| dropped.iter().any(|d| d.as_os_str() == p.as_os_str()));
+        prop_assert_eq!(String::from_utf8_lossy(&shown), rustc_text(&kept));
+        prop_assert_eq!(without_files(text.as_bytes(), |_| false), text.as_bytes());
+    }
+
+    #[test]
+    fn dep_info_without_files_never_panics(text in vec(any::<u8>(), 0..64)) {
+        let _ = without_files(&text, |p| p.as_os_str().len() % 2 == 0);
     }
 
     #[test]

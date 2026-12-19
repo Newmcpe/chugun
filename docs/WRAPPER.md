@@ -148,6 +148,8 @@ Phase 2 is the read set of a record. A hit needs one record whose reads all hold
 
 On nightly, the wrapper always adds `-Zbinary-dep-depinfo`. Rustc then lists in dep-info each rmeta, rlib and dynamic library that it loaded. Each of them is a `file` read with a digest. K1 does not hold the content of the search directories, so a directory with extra files gives the same K1 and the same hit. One K1 can have several records, and a hit needs the record whose reads hold. A file that rustc did not load cannot change the result, with one exception: rustc fails when two files with the same name match in two search directories. The record holds one `unique` read. It states that no `-L dependency` or `-L crate` directory holds a file with the name of a loaded library, except at the loaded path. Kiln and plain Cargo builds are not interchangeable on nightly, because the flag is a tracked option.
 
+Cargo does not need the library entries that the flag adds. Cargo checks each listed path on every later call, so the entries make each call slower. For mcrs, a Cargo call with no work took 4.0 s with the entries and 1.2 s without them. After a successful run, kiln therefore replaces the dep-info file with the text that rustc writes without the flag. kiln removes only these entries: a library in the sysroot, an `--extern` file, and a library in a `-L dependency` directory. Cargo builds each of these files in an earlier unit, or takes it from the toolchain, so the unit graph of Cargo already orders the rebuild. The record keys on the full text. The record stores the replaced text, and a hit writes it. When the caller passes `-Zbinary-dep-depinfo`, the file stays as rustc wrote it.
+
 ## Publish gates
 
 The wrapper publishes a result only when all of these hold.

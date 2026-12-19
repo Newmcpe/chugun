@@ -167,7 +167,10 @@ fn place(l: &Lookup<'_>, output: &Output) -> Result<()> {
 
 /// A process killed during the write leaves a temp file, never a short file under the
 /// output name. The rename also breaks a hard link that Cargo made to the old file.
-fn replace_file(dest: &Path, bytes: &[u8]) -> Result<()> {
+///
+/// # Errors
+/// Returns an error when the temp file cannot be written or renamed.
+pub fn replace_file(dest: &Path, bytes: &[u8]) -> Result<()> {
     let mut name = OsString::from(".");
     name.push(dest.file_name().unwrap_or_default());
     name.push(format!(".kiln{}", std::process::id()));

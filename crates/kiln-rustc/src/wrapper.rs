@@ -579,9 +579,7 @@ fn run_and_publish(
         .transpose()?;
     run_args.extend(scratch.iter().map(Scratch::flag));
     run_args.extend_from_slice(rest);
-    if s.toolchain.channel == Channel::Unstable && !has_binary_dep_depinfo(s.unit) {
-        run_args.push("-Zbinary-dep-depinfo".into());
-    }
+    run_args.extend(added_binary_dep_flag(s));
     let run_start = Nanos::now();
     let program = p.driver.unwrap_or(rustc);
     let clippy = p.driver.filter(|_| !p.workspace_driver);
@@ -618,6 +616,10 @@ fn run_and_publish(
         return Ok(Outcome::Done(Status(1)));
     };
     let status = Status::from_code(code);
+    let rustc_dep_info = match rustc_dep_info(s, code) {
+        Ok(text) => text,
+        Err(e) => return Ok(Outcome::DoneWithError(status, e.at(Stage::Publish))),
+    };
     let log = s.services.log();
     let label = s.unit.crate_name.to_string();
     let outcome = if code == 0 {
@@ -646,9 +648,16 @@ fn run_and_publish(
         run_start,
         link_report: scratch.as_ref().map(Scratch::path),
         clippy_conf: p.clippy_conf,
+        rustc_dep_info: rustc_dep_info.as_deref(),
     };
-    let result = panic::catch_unwind(AssertUnwindSafe(|| publish::publish(s, &p.k1, &miss)));
-    Ok(match result {
+    Ok(publish_miss(s, p, &miss, status))
+}
+
+fn publish_miss(s: &Session<'_>, p: &Prepared<'_>, miss: &Miss<'_>, status: Status) -> Outcome {
+    let log = s.services.log();
+    let label = s.unit.crate_name.to_string();
+    let result = panic::catch_unwind(AssertUnwindSafe(|| publish::publish(s, &p.k1, miss)));
+    match result {
         Ok(Ok(Published::Yes)) => {
             coord::trace::event(format_args!("publish"));
             log.event(Event::MissPublished, &label, &"");
@@ -663,7 +672,7 @@ fn run_and_publish(
             status,
             Error::new("panic while publishing").at(Stage::Publish),
         ),
-    })
+    }
 }
 
 /// The fresh output stays in place and goes to the caller. The cached record only serves as
@@ -685,6 +694,18 @@ fn audit(s: &Session<'_>, record: &Record, code: i32, status: Status) -> Result<
         .log()
         .event(Event::AuditOk, &s.unit.crate_name.to_string(), &record.k1);
     Ok(Outcome::Done(status))
+}
+
+fn rustc_dep_info(s: &Session<'_>, code: i32) -> Result<Option<Vec<u8>>> {
+    if code != 0 || added_binary_dep_flag(s).is_none() {
+        return Ok(None);
+    }
+    publish::hide_added_libraries(s)
+}
+
+fn added_binary_dep_flag(s: &Session<'_>) -> Option<OsString> {
+    (s.toolchain.channel == Channel::Unstable && !has_binary_dep_depinfo(s.unit))
+        .then(|| "-Zbinary-dep-depinfo".into())
 }
 
 fn has_binary_dep_depinfo(unit: &args::Unit) -> bool {

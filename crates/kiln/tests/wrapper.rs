@@ -525,6 +525,31 @@ fn nightly_keys_on_loaded_files_not_on_the_search_directory() {
 }
 
 #[test]
+fn nightly_dep_info_lists_no_library_that_kiln_added_and_the_record_still_keys_on_it() {
+    let Some(nightly) = rustc(NIGHTLY) else {
+        return;
+    };
+    let lab = Lab::new(nightly);
+    lab.write("base/src/lib.rs", "pub fn b() -> u32 { 1 }\n");
+    lab.write("app/src/lib.rs", "pub fn f() -> u32 { base::b() }\n");
+    lab.unit("base").run();
+    let app = || lab.unit("app").externs("base", "base", "rmeta");
+    let dep_info = || fs::read_to_string(lab.out("app").join("app-app.d")).unwrap();
+    let plain = {
+        app().build_plain();
+        dep_info()
+    };
+    assert!(!plain.contains("libbase"), "{plain}");
+    for event in ["miss-published", "hit"] {
+        assert_eq!(app().run().event, event);
+        assert_eq!(dep_info(), plain, "after {event}");
+    }
+    lab.write("base/src/lib.rs", "pub fn b() -> u32 { 2 }\n");
+    lab.unit("base").run();
+    assert_eq!(app().run().event, "miss-published");
+}
+
+#[test]
 fn absolute_source_paths_stay_literal_when_the_working_directory_is_remapped() {
     let lab = stable_lab();
     let data = lab.work().join("w1/data.bin");

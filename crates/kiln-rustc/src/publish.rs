@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::allowlist::Allowlist;
 use crate::args::{Emit, UnitKind};
 use crate::clippy;
-use crate::depinfo::{ChecksumFault, DepInfo};
+use crate::depinfo::{self, ChecksumFault, DepInfo};
 use crate::key;
 use crate::link_report::LinkReport;
 use crate::manifest;
@@ -19,6 +19,7 @@ use crate::toolchain::Channel;
 use kiln_action::coord::Coord;
 use kiln_action::digest::{Digest, EnvName, K1, hash_file};
 use kiln_action::error::{Context, Error, Result};
+use kiln_action::hit;
 use kiln_action::record::{
     BlobKey, Exposure, FORMAT_VERSION, Form, Output, Read, Record, Role, SpecId,
 };
@@ -39,6 +40,8 @@ pub struct Miss<'a> {
     pub link_report: Option<&'a Path>,
     /// The answer of the clippy configuration lookup before the run. Set for clippy calls.
     pub clippy_conf: Option<Digest>,
+    /// The dep-info that rustc wrote, when `hide_added_libraries` replaced the file.
+    pub rustc_dep_info: Option<&'a [u8]>,
 }
 
 pub enum Published {
@@ -198,26 +201,29 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     };
     settle(m)?;
     let dep_path = s.out_dir.join(dep_info_name(s));
-    let dep_info = fs::read(&dep_path)
+    let shown = fs::read(&dep_path)
         .ok()
         .and_then(|t| DepInfo::parse(&t))
         .ok_or(Unpublished::DepInfoUnreadable)?;
-    let mut reads = file_reads(s, m, &dep_info)?;
+    let rustc_dep_info = match m.rustc_dep_info {
+        Some(text) => Some(DepInfo::parse(text).ok_or(Unpublished::DepInfoUnreadable)?),
+        None => None,
+    };
+    let dep_info = rustc_dep_info.as_ref().unwrap_or(&shown);
+    let mut reads = file_reads(s, m, dep_info)?;
     link_reads(s, m, &mut reads)?;
-    let readers = macro_readers(s, m, &dep_info)?;
-    reads.extend(twin_absence(s, &dep_info));
-    reads.extend(absence_facts(s, &dep_info));
-    reads.extend(env_facts(s, &dep_info));
-    reads.extend(clippy_reads(s, m, &dep_info)?);
-    reads.extend(sidecar_reads(s, &dep_info)?);
+    let readers = macro_readers(s, m, dep_info)?;
+    reads.extend(twin_absence(s, dep_info));
+    reads.extend(absence_facts(s, dep_info));
+    reads.extend(env_facts(s, dep_info));
+    reads.extend(clippy_reads(s, m, dep_info)?);
+    reads.extend(sidecar_reads(s, dep_info)?);
     recheck_absent(s, &reads)?;
     if !readers.is_empty() {
         reads.extend(manifest_facts(s, &readers)?);
     }
     let (mut outputs, paths) = store_outputs(s, m)?;
-    let template = dep_info
-        .template(s.roots)
-        .ok_or(Unpublished::TokenSeparator)?;
+    let template = shown.template(s.roots).ok_or(Unpublished::TokenSeparator)?;
     if stderr.windows(11).any(|w| w == b".long-type-") {
         return Err(Unpublished::DiagnosticFile.into());
     }
@@ -275,6 +281,73 @@ fn blob_of(s: &Session<'_>, text: &[u8]) -> Result<Option<BlobKey>> {
         return Ok(None);
     }
     Ok(Some(BlobKey(s.services.publish_bytes(text)?)))
+}
+
+/// Removes from the dep-info file the libraries that `-Zbinary-dep-depinfo` added, and returns
+/// the text that rustc wrote. Cargo checks each listed path on every later call, so the added
+/// entries make each call slower. A plain rustc call lists none of them. Each removed path is
+/// a library in the sysroot, an `--extern` file or a library in a `-L dependency` directory.
+/// Cargo rebuilds a unit after a change of one of these, without the entry.
+/// `None` when the text has no such entry.
+///
+/// # Errors
+/// Returns an error when the file cannot be read or replaced. The file then holds the text
+/// of rustc or the new text, never a part of one.
+pub fn hide_added_libraries(s: &Session<'_>) -> Result<Option<Vec<u8>>> {
+    let path = s.out_dir.join(dep_info_name(s));
+    let text = fs::read(&path).context(path.display())?;
+    let added = AddedLibraries::of(s);
+    let shown = depinfo::without_files(&text, |file| added.holds(file));
+    if shown == text {
+        return Ok(None);
+    }
+    hit::replace_file(&path, &shown)?;
+    Ok(Some(text))
+}
+
+struct AddedLibraries<'a> {
+    cwd: &'a Path,
+    sysroot: &'a Path,
+    externs: BTreeSet<PathBuf>,
+    dirs: BTreeSet<PathBuf>,
+}
+
+impl<'a> AddedLibraries<'a> {
+    fn of(s: &Session<'a>) -> Self {
+        Self {
+            cwd: s.cwd,
+            sysroot: &s.toolchain.sysroot,
+            externs: s
+                .unit
+                .externs
+                .iter()
+                .filter_map(|e| e.path.as_deref())
+                .map(|e| absolute(s.cwd, e))
+                .collect(),
+            dirs: s
+                .unit
+                .link_dirs
+                .iter()
+                .filter(|d| d.kind.as_deref() == Some("dependency"))
+                .map(|d| absolute(s.cwd, &d.path))
+                .collect(),
+        }
+    }
+
+    fn holds(&self, file: &Path) -> bool {
+        if !is_library(file) {
+            return false;
+        }
+        let path = absolute(self.cwd, file);
+        path.starts_with(self.sysroot)
+            || self.externs.contains(&path)
+            || path.parent().is_some_and(|dir| self.dirs.contains(dir))
+    }
+}
+
+fn is_library(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| matches!(e.to_str(), Some("rlib" | "rmeta" | "dylib" | "so")))
 }
 
 fn dep_info_name(s: &Session<'_>) -> String {
@@ -380,10 +453,7 @@ fn macro_readers(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<BTreeSet
         return Ok(readers);
     }
     let listed: BTreeSet<PathBuf> = info.files().iter().map(|f| absolute(s.cwd, f)).collect();
-    let lists_libraries = listed.iter().any(|p| {
-        p.extension()
-            .is_some_and(|e| matches!(e.to_str(), Some("rlib" | "rmeta" | "dylib" | "so")))
-    });
+    let lists_libraries = listed.iter().any(|p| is_library(p));
     if !lists_libraries && let Some(ext) = s.unit.externs.iter().find_map(|e| e.path.as_ref()) {
         return Err(Unpublished::ExternNotListed(absolute(s.cwd, ext)).into());
     }
@@ -414,10 +484,7 @@ fn twin_absence(s: &Session<'_>, info: &DepInfo) -> Option<Read> {
     let files: BTreeSet<_> = info
         .files()
         .iter()
-        .filter(|file| {
-            file.extension()
-                .is_some_and(|e| matches!(e.to_str(), Some("rlib" | "rmeta" | "dylib" | "so")))
-        })
+        .filter(|file| is_library(file))
         .map(|file| s.roots.tokenize_path(file))
         .collect();
     let dirs: BTreeSet<_> = s

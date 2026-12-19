@@ -1,4 +1,4 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
@@ -113,6 +113,92 @@ impl DepInfo {
     }
 }
 
+/// The text that rustc writes when it does not list the files that `drop` names. A line that
+/// this function cannot read stays as it is.
+#[must_use]
+pub fn without_files(text: &[u8], drop: impl Fn(&Path) -> bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut first = true;
+    for line in text.split(|b| *b == b'\n') {
+        let Some(kept) = kept_line(line, &drop) else {
+            continue;
+        };
+        if !first {
+            out.push(b'\n');
+        }
+        first = false;
+        out.extend_from_slice(&kept);
+    }
+    out
+}
+
+fn kept_line(line: &[u8], drop: &impl Fn(&Path) -> bool) -> Option<Vec<u8>> {
+    if let Some(rest) = line.strip_prefix(CHECKSUM_PREFIX) {
+        return match parse_checksum(rest) {
+            Some(sum) if drop(&sum.path) => None,
+            _ => Some(line.to_vec()),
+        };
+    }
+    if line.is_empty() || line.starts_with(b"#") {
+        return Some(line.to_vec());
+    }
+    let Some(at) = memchr::memmem::find(line, b": ") else {
+        return match line.strip_suffix(b":") {
+            Some(path) if drop(&unescape_bytes(path)) => None,
+            _ => Some(line.to_vec()),
+        };
+    };
+    let (target, deps) = line.split_at_checked(at + 2)?;
+    let tokens = rule_tokens(deps)?;
+    if !tokens.iter().any(|(_, path)| drop(path)) {
+        return Some(line.to_vec());
+    }
+    let kept: Vec<&[u8]> = tokens
+        .iter()
+        .filter(|(_, path)| !drop(path))
+        .map(|(raw, _)| *raw)
+        .collect();
+    let mut out = target.to_vec();
+    out.extend_from_slice(&kept.join(&b' '));
+    Some(out)
+}
+
+/// Each dependency of a rule line, as written and as a path. `None` when the line ends in a
+/// lone backslash or has an empty token.
+fn rule_tokens(deps: &[u8]) -> Option<Vec<(&[u8], PathBuf)>> {
+    if deps.is_empty() {
+        return Some(Vec::new());
+    }
+    if deps.iter().rev().take_while(|b| **b == b'\\').count() % 2 == 1 {
+        return None;
+    }
+    let mut escaped = false;
+    deps.split(|&b| {
+        let separates = !escaped && b == b' ';
+        escaped = !escaped && b == b'\\';
+        separates
+    })
+    .map(token)
+    .collect()
+}
+
+fn token(raw: &[u8]) -> Option<(&[u8], PathBuf)> {
+    (!raw.is_empty()).then(|| (raw, unescape_bytes(raw)))
+}
+
+fn unescape_bytes(raw: &[u8]) -> PathBuf {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut bytes = raw.iter().copied();
+    while let Some(b) = bytes.next() {
+        if b == b'\\' {
+            out.extend(bytes.next());
+        } else {
+            out.push(b);
+        }
+    }
+    PathBuf::from(OsString::from_vec(out))
+}
+
 /// Rebuilds dep-info text from a template for the current roots and environment.
 #[must_use]
 pub fn expand_template(
@@ -222,20 +308,12 @@ fn parse_rule(line: &[u8]) -> Option<Vec<PathBuf>> {
 }
 
 fn unescape_path(text: &str) -> OsString {
-    let mut out = Vec::new();
-    let mut bytes = text.bytes();
-    while let Some(b) = bytes.next() {
-        if b == b'\\' {
-            out.extend(bytes.next());
-        } else {
-            out.push(b);
-        }
-    }
-    OsStr::from_bytes(&out).to_owned()
+    unescape_bytes(text.as_bytes()).into_os_string()
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::path::Path;
 
     use super::*;
