@@ -103,16 +103,16 @@ fn answered(cfg: &Config, args: &[OsString]) -> Option<Vec<String>> {
     let list: List = serde_json::from_slice(&out.stdout).ok()?;
     let cache = Cache::open(&cfg.store).ok()?;
     let env: Vec<_> = std::env::vars_os().collect();
-    let mut skipped = Vec::new();
-    for (id, suite) in &list.suites {
+    let lookups = kiln_fence::ancestry::ancestor_scripts();
+    let answers = |id: &String, suite: &Suite| -> bool {
         let Some(binary) = fs::canonicalize(&suite.binary_path).ok() else {
-            continue;
+            return false;
         };
         let Some(digest) = hash_file(&binary).ok() else {
-            continue;
+            return false;
         };
         let Some(index) = cache.index(&digest) else {
-            continue;
+            return false;
         };
         let mut child_env: Vec<_> = env
             .iter()
@@ -135,10 +135,12 @@ fn answered(cfg: &Config, args: &[OsString]) -> Option<Vec<String>> {
         );
         child_env.push(("NEXTEST_BINARY_ID".into(), id.into()));
         let Some(setup) = Setup::derive(&binary, &child_env) else {
-            continue;
+            return false;
         };
         let exec_dir = cfg.store.join("exec").join(digest.to_hex());
-        let name = binary.file_name()?.to_string_lossy().into_owned();
+        let Some(name) = binary.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            return false;
+        };
         let temp = cfg.store.join("tmp").join("probe");
         let plan = plan::build(&Inputs {
             setup: &setup,
@@ -151,8 +153,9 @@ fn answered(cfg: &Config, args: &[OsString]) -> Option<Vec<String>> {
             test: "",
             store: &cfg.store,
             temp: &temp,
+            lookups: &lookups,
         });
-        let Some(plan) = plan else { continue };
+        let Some(plan) = plan else { return false };
         let names: Vec<String> = suite
             .testcases
             .iter()
@@ -164,9 +167,23 @@ fn answered(cfg: &Config, args: &[OsString]) -> Option<Vec<String>> {
                 }
             })
             .collect();
-        if cache.set_answers(&plan.binary_key, &names) {
-            skipped.push(id.clone());
-        }
+        cache.set_answers(&plan.binary_key, &names)
+    };
+    let suites: Vec<_> = list.suites.iter().collect();
+    let width = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let mut skipped = Vec::new();
+    for batch in suites.chunks(width) {
+        std::thread::scope(|scope| {
+            let runs: Vec<_> = batch
+                .iter()
+                .map(|&(id, suite)| (id, scope.spawn(|| answers(id, suite))))
+                .collect();
+            for (id, run) in runs {
+                if run.join().unwrap_or(false) {
+                    skipped.push(id.clone());
+                }
+            }
+        });
     }
     Some(skipped)
 }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -22,21 +23,26 @@ pub fn ancestor_scripts() -> Vec<PathBuf> {
             Some((child.parse().ok()?, parent.parse().ok()?, command))
         })
         .collect();
-    let mut found = Vec::new();
+    let mut chain = Vec::new();
     let mut current = std::process::id();
     for _ in 0..64 {
         let Some(&(_, parent, command)) = rows.iter().find(|r| r.0 == current) else {
             break;
         };
-        for path in scripts_in(command, cwd_of(current).as_deref()) {
-            if !found.contains(&path) {
-                found.push(path);
-            }
-        }
+        chain.push((current, command));
         if parent <= 1 {
             break;
         }
         current = parent;
+    }
+    let cwds = cwds_of(chain.iter().map(|(pid, _)| *pid));
+    let mut found = Vec::new();
+    for (pid, command) in chain {
+        for path in scripts_in(command, cwds.get(&pid).map(PathBuf::as_path)) {
+            if !found.contains(&path) {
+                found.push(path);
+            }
+        }
     }
     found
 }
@@ -61,17 +67,31 @@ fn scripts_in(command: &str, cwd: Option<&Path>) -> Vec<PathBuf> {
     out
 }
 
-/// The working directory of a process. A relative script path in its command line is
-/// relative to it.
-fn cwd_of(pid: u32) -> Option<PathBuf> {
-    let out = Command::new("/usr/sbin/lsof")
-        .args(["-a", "-d", "cwd", "-Fn", "-p", &pid.to_string()])
+/// The working directory of each process. A relative script path in a command line is
+/// relative to it. One `lsof` call answers for all processes, because each call costs tens of
+/// milliseconds.
+fn cwds_of(pids: impl Iterator<Item = u32>) -> HashMap<u32, PathBuf> {
+    let list: Vec<String> = pids.map(|p| p.to_string()).collect();
+    let mut cwds = HashMap::new();
+    if list.is_empty() {
+        return cwds;
+    }
+    let Ok(out) = Command::new("/usr/sbin/lsof")
+        .args(["-a", "-d", "cwd", "-Fn", "-p", &list.join(",")])
         .output()
-        .ok()?;
+    else {
+        return cwds;
+    };
     let text = String::from_utf8_lossy(&out.stdout);
-    text.lines()
-        .find_map(|l| l.strip_prefix('n'))
-        .map(PathBuf::from)
+    let mut pid = None;
+    for line in text.lines() {
+        if let Some(p) = line.strip_prefix('p') {
+            pid = p.parse().ok();
+        } else if let (Some(p), Some(path)) = (pid, line.strip_prefix('n')) {
+            cwds.entry(p).or_insert_with(|| PathBuf::from(path));
+        }
+    }
+    cwds
 }
 
 fn script(token: &str, cwd: Option<&Path>) -> Option<PathBuf> {

@@ -230,6 +230,7 @@ fn cached(cfg: &Config, inv: &Invocation) -> Option<i32> {
         test: &test,
         store: &cfg.store,
         temp: &temp.0,
+        lookups: &kiln_fence::ancestry::ancestor_scripts(),
     })?;
     let cx = Context {
         cfg,

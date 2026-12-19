@@ -48,6 +48,7 @@ pub struct Inputs<'a> {
     pub test: &'a str,
     pub store: &'a Path,
     pub temp: &'a Path,
+    pub lookups: &'a [PathBuf],
 }
 
 pub struct Plan {
@@ -91,7 +92,7 @@ pub fn build(i: &Inputs<'_>) -> Option<Plan> {
         images: i.setup.images.clone(),
         denied_trees: i.setup.denied_trees.clone(),
         denied_files: i.setup.denied_files.clone(),
-        lookups: kiln_fence::ancestry::ancestor_scripts(),
+        lookups: i.lookups.to_vec(),
     };
     let profile = grants.render(Options::default()).ok()?;
     let tokens = Tokens::new(vec![
