@@ -87,7 +87,8 @@ fn admit_with(
     let floor = memory::min_free_bytes();
     let memory_wait = Instant::now();
     let mut memory_waited = false;
-    while memory::available_bytes().is_some_and(|free| free < floor) && slots.busy()? > 0 {
+    let shared = coord.memory_answer();
+    while memory::available_bytes(&shared).is_some_and(|free| free < floor) && slots.busy()? > 0 {
         memory_waited = true;
         thread::sleep(MEMORY_POLL);
     }

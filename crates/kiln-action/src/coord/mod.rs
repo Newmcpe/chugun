@@ -36,6 +36,12 @@ impl Coord {
         Ok(Self { root })
     }
 
+    /// The last answer of the memory gate, which the processes of the store share.
+    #[must_use]
+    pub fn memory_answer(&self) -> PathBuf {
+        self.root.join("memory")
+    }
+
     #[must_use]
     pub fn slots(&self, count: usize) -> Slots {
         Slots::new(self.root.join("slots"), count)

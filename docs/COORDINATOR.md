@@ -41,7 +41,7 @@ The owner writes no failure record. A waiter that gets the flight lock after a f
 
 ## Memory admission
 
-Before a slot, the wrapper runs `vm_stat` and adds free, inactive, speculative and purgeable pages. If the sum is below `KILN_MIN_FREE_MB` (default 2048) and another compile holds a slot, the wrapper sleeps 500 ms and checks again. If no other compile runs, or `vm_stat` fails, the wrapper continues. The wait never lasts forever.
+Before a slot, the wrapper runs `vm_stat` and adds free, inactive, speculative and purgeable pages. The processes of one store share the answer in `coord/memory` for 250 ms, because a spawn of `vm_stat` takes 3 to 40 ms on a loaded machine. A stale answer only moves the gate in time, and the model lets the gate pass at any time. If the sum is below `KILN_MIN_FREE_MB` (default 2048) and another compile holds a slot, the wrapper sleeps 500 ms and checks again. If no other compile runs, or `vm_stat` fails, the wrapper continues. The wait never lasts forever.
 
 The check uses system-wide free memory. Per-process footprint accounting (`ri_phys_footprint`) needs unsafe code and is not built.
 
