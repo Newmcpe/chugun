@@ -14,6 +14,7 @@ use crate::link_report::LinkReport;
 use crate::manifest;
 use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
+use crate::reach;
 use crate::session::{self, Session};
 use crate::toolchain::Channel;
 use kiln_action::coord::Coord;
@@ -72,6 +73,9 @@ pub enum Unpublished {
     ManifestDirMissing,
     /// A macro reads files of its package, and the package files cannot be bounded.
     PackageFilesUnbounded,
+    /// A macro of class `package` that the unit loaded through a dependency may run in the
+    /// unit, because the file names its crate in a form other than an invocation.
+    PackageMacroNamed(PathBuf),
     /// The linker wrote no usable report of the files that it read.
     LinkReportUnreadable,
     /// A source file names a lint of the clippy `cargo` group.
@@ -113,6 +117,11 @@ impl fmt::Display for Unpublished {
             Self::ManifestDirMissing => f.write_str("CARGO_MANIFEST_DIR is not set"),
             Self::PackageFilesUnbounded => f.write_str(
                 "a macro reads package files, and the package is not a registry package or a source names a path outside it",
+            ),
+            Self::PackageMacroNamed(p) => write!(
+                f,
+                "{} names a macro crate of class package, or its check cannot be made",
+                p.display()
             ),
             Self::LinkReportUnreadable => {
                 f.write_str("the linker wrote no usable report of its input files")
@@ -468,6 +477,19 @@ fn macro_readers(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<BTreeSet
         .filter(|p| crate::gather::is_dylib(p) && !p.starts_with(&s.toolchain.sysroot))
     {
         match m.allowlist.attest(dylib, s.cwd) {
+            Ok(attested) if attested.reader.as_deref() == Some(manifest::PACKAGE) => {
+                let direct = s.unit.externs.iter().any(|e| {
+                    e.path
+                        .as_ref()
+                        .is_some_and(|p| absolute(s.cwd, p) == *dylib)
+                });
+                if direct {
+                    readers.insert(manifest::PACKAGE.to_owned());
+                } else {
+                    reach::unreachable(s.cwd, &s.toolchain.sysroot, &listed, dylib, s.services)
+                        .map_err(Unpublished::PackageMacroNamed)?;
+                }
+            }
             Ok(attested) => readers.extend(attested.reader),
             Err(why) => {
                 return Err(Unpublished::MacroNotAllowlisted {

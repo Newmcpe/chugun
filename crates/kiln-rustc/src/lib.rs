@@ -17,7 +17,7 @@ mod publish;
 mod wrapper;
 
 use call::{clippy, members, sandbox, session, spool, toolchain, workspace};
-use macros::{allowlist, manifest};
+use macros::{allowlist, manifest, reach};
 
 pub use spool::main as spool_main;
 pub use wrapper::{is_wrapper_invocation, main as wrapper_main};
