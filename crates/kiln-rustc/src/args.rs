@@ -119,6 +119,7 @@ const SAFE_Z: &[&str] = &[
     "embed-metadata",
     "share-generics",
     "cache-proc-macros",
+    "terminal-urls",
 ];
 
 /// A compile whose only crate type is `proc-macro`. Kiln never caches it, but it adds path flags.
@@ -496,6 +497,7 @@ mod tests {
             "-Zshare-generics=y",
             "-Zcache-proc-macros",
             "-Zthreads=4",
+            "-Zterminal-urls=yes",
             "src/lib.rs",
         ]);
         assert!(classify(&args).is_ok());
