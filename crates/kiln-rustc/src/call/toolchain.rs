@@ -88,17 +88,7 @@ impl Toolchain {
         memo_dir: &Path,
     ) -> Result<Digest> {
         let files = self.identity_files(target)?;
-        let now = Nanos::now();
-        let mut key = KeyHasher::new("toolchain-memo/v1");
-        key.str("version", &self.version_text);
-        let mut settled = true;
-        for file in &files {
-            let fp = Fingerprint::of(file).context(file.display())?;
-            settled &= fp.settled_before(now);
-            key.os("file", file.as_os_str());
-            key.str("fingerprint", &fp.to_text());
-        }
-        let entry = memo_dir.join(key.finish().to_hex());
+        let (entry, settled) = self.memo_entry(&files, memo_dir)?;
         if let Some(digest) = fs::read_to_string(&entry)
             .ok()
             .and_then(|t| Digest::from_hex(t.trim()))
@@ -127,6 +117,22 @@ impl Toolchain {
             }
         }
         Ok(identity)
+    }
+
+    /// The memo file for the stat fingerprints of `files`, and whether each file was older
+    /// than the racy margin. Only a memo of settled files is written.
+    fn memo_entry(&self, files: &BTreeSet<PathBuf>, memo_dir: &Path) -> Result<(PathBuf, bool)> {
+        let now = Nanos::now();
+        let mut key = KeyHasher::new("toolchain-memo/v2");
+        key.str("version", &self.version_text);
+        let mut settled = true;
+        for file in files {
+            let fp = Fingerprint::of(file).context(file.display())?;
+            settled &= fp.settled_before(now);
+            key.os("file", file.as_os_str());
+            key.bytes("fingerprint", &fp.to_bytes());
+        }
+        Ok((memo_dir.join(key.finish().to_hex()), settled))
     }
 
     fn identity_files(&self, target: Option<&str>) -> Result<BTreeSet<PathBuf>> {
@@ -189,4 +195,57 @@ fn run_text(rustc: &OsStr, args: &[&str]) -> Result<String> {
         return Err(Error::new(format!("rustc {args:?} failed")));
     }
     String::from_utf8(out.stdout).context("rustc probe output")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File};
+
+    use kiln_action::digest::Digest;
+    use kiln_action::snapshot::DigestCache;
+
+    use super::{Channel, Toolchain};
+
+    /// The memo of the toolchain identity answers only while the fingerprint of every file
+    /// holds. The memo is forged with a wrong digest, so the real identity after a write
+    /// shows that the write moved the key, even with the old mtime put back.
+    #[test]
+    fn a_toolchain_memo_never_hides_a_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let sysroot = dir.path().join("sysroot");
+        let std_lib = sysroot.join("lib/rustlib/host/lib/libstd.rlib");
+        fs::create_dir_all(std_lib.parent().unwrap()).unwrap();
+        fs::create_dir_all(sysroot.join("bin")).unwrap();
+        fs::write(sysroot.join("bin/rustc"), b"rustc").unwrap();
+        fs::write(sysroot.join("lib/librustc_driver-1.so"), b"driver").unwrap();
+        fs::write(&std_lib, b"std one").unwrap();
+        let toolchain = Toolchain {
+            version_text: "rustc 1.0.0".to_owned(),
+            sysroot,
+            host: "host".to_owned(),
+            channel: Channel::Stable,
+        };
+        let cache = DigestCache::new(dir.path().join("statcache"));
+        let memo = dir.path().join("memo");
+        let real = toolchain.identity(None, &cache, &memo).unwrap();
+
+        let files = toolchain.identity_files(None).unwrap();
+        let (entry, _) = toolchain.memo_entry(&files, &memo).unwrap();
+        fs::create_dir_all(&memo).unwrap();
+        let wrong = Digest::of(b"forged");
+        fs::write(&entry, wrong.to_hex()).unwrap();
+        assert_eq!(toolchain.identity(None, &cache, &memo).unwrap(), wrong);
+
+        let mtime = fs::metadata(&std_lib).unwrap().modified().unwrap();
+        fs::write(&std_lib, b"std two").unwrap();
+        File::options()
+            .write(true)
+            .open(&std_lib)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        let after = toolchain.identity(None, &cache, &memo).unwrap();
+        assert_ne!(after, wrong);
+        assert_ne!(after, real);
+    }
 }

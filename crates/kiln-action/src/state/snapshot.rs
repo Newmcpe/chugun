@@ -135,6 +135,32 @@ impl Fingerprint {
         at.0 - self.newest_ns() >= RACY_MARGIN_NS
     }
 
+    /// The fields as fixed-width bytes, for a key that holds the fingerprint.
+    #[must_use]
+    pub fn to_bytes(self) -> [u8; 56] {
+        let mut out = [0u8; 56];
+        out[..8].copy_from_slice(&self.dev.to_le_bytes());
+        out[8..16].copy_from_slice(&self.ino.to_le_bytes());
+        out[16..24].copy_from_slice(&self.size.to_le_bytes());
+        out[24..40].copy_from_slice(&self.mtime_ns.to_le_bytes());
+        out[40..].copy_from_slice(&self.ctime_ns.to_le_bytes());
+        out
+    }
+
+    /// Reads the text of [`Fingerprint::to_text`].
+    #[must_use]
+    pub fn from_text(text: &str) -> Option<Self> {
+        let mut parts = text.split(' ');
+        let fp = Self {
+            dev: parts.next()?.parse().ok()?,
+            ino: parts.next()?.parse().ok()?,
+            size: parts.next()?.parse().ok()?,
+            mtime_ns: parts.next()?.parse().ok()?,
+            ctime_ns: parts.next()?.parse().ok()?,
+        };
+        parts.next().is_none().then_some(fp)
+    }
+
     #[must_use]
     pub fn to_text(self) -> String {
         format!(
@@ -317,8 +343,8 @@ impl DigestCache {
 pub struct Batch<'a> {
     cache: &'a DigestCache,
     file: PathBuf,
-    old: HashMap<String, (String, i128, Digest)>,
-    new: Vec<(String, String, i128, Digest)>,
+    old: HashMap<String, (Fingerprint, i128, Digest)>,
+    new: Vec<(String, Fingerprint, i128, Digest)>,
 }
 
 impl DigestCache {
@@ -337,10 +363,14 @@ impl DigestCache {
             else {
                 continue;
             };
-            let (Ok(recorded), Some(digest)) = (recorded.parse(), Digest::from_hex(digest)) else {
+            let (Some(fp), Ok(recorded), Some(digest)) = (
+                Fingerprint::from_text(fp),
+                recorded.parse(),
+                Digest::from_hex(digest),
+            ) else {
                 continue;
             };
-            old.insert(path.to_owned(), (fp.to_owned(), recorded, digest));
+            old.insert(path.to_owned(), (fp, recorded, digest));
         }
         Batch {
             cache: self,
@@ -367,12 +397,11 @@ impl Batch<'_> {
         let Some(text) = path.to_str().filter(|t| !t.contains(['\t', '\n'])) else {
             return (self.cache.answer(path), Some(before));
         };
-        let fp = before.to_text();
         if let Some((stored, recorded, digest)) = self.old.get(text)
-            && *stored == fp
+            && *stored == before
             && recorded - before.newest_ns() >= RACY_MARGIN_NS
         {
-            self.new.push((text.to_owned(), fp, *recorded, *digest));
+            self.new.push((text.to_owned(), before, *recorded, *digest));
             return (Answer::Have(*digest), Some(before));
         }
         let recorded = Nanos::now().0;
@@ -381,7 +410,7 @@ impl Batch<'_> {
             && Fingerprint::of(path).is_ok_and(|after| after == before)
             && recorded - before.newest_ns() >= RACY_MARGIN_NS
         {
-            self.new.push((text.to_owned(), fp, recorded, digest));
+            self.new.push((text.to_owned(), before, recorded, digest));
         }
         (answer, Some(before))
     }
@@ -390,6 +419,7 @@ impl Batch<'_> {
     pub fn save(self) {
         let mut body = String::new();
         for (path, fp, recorded, digest) in &self.new {
+            let fp = fp.to_text();
             let _ = writeln!(body, "{fp}\t{recorded}\t{digest}\t{path}");
         }
         let tmp = self.file.with_extension(format!("t{}", std::process::id()));
