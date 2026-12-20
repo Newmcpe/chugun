@@ -230,6 +230,8 @@ name = "my_macros"
 
 A project `kiln.toml` cannot allow a registry macro.
 
+A macro that neither list names passes when a source check accepts it. The check reads every crate of the `Cargo.lock` closure of the macro, except the base libraries of the global list, and refuses a crate whose sources name a construct that reads the world. `docs/ZERO_CONFIG.md` describes the check and its limit.
+
 A hit does not look at the allowlist again. K1 therefore holds the digest of the allowlist texts. A change of a list, such as the removal of a macro, gives new keys, and old records cannot hit.
 
 A macro of class `manifest` reads `Cargo.toml`. The record then holds a `derived` read. The wrapper uses the projection spec of the allowlist entry, or the digest of `Cargo.toml` and `Cargo.toml.orig` when the spec does not apply. A unit with such a macro needs `CARGO_MANIFEST_DIR`; without it the result is not published.

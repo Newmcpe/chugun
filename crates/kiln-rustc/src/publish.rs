@@ -580,32 +580,47 @@ fn attest(
         .map_or_else(|| s.services.digests.answer(dylib), |d| Answer::Have(*d));
     let entry = match answer {
         Answer::Have(digest) => {
-            let mut h = KeyHasher::new("attest/v1");
+            let mut h = KeyHasher::new("attest/v2");
             h.digest("allowlist", &m.allowlist.identity());
             h.digest("dylib", &digest);
             h.str("cwd", &s.cwd.to_string_lossy());
+            match m
+                .allowlist
+                .lock_file(s.cwd)
+                .map(|l| s.services.digests.answer(&l))
+            {
+                Some(Answer::Have(lock)) => h.digest("lock", &lock),
+                Some(Answer::Absent) | None => h.str("lock", "none"),
+                Some(Answer::Refused(_)) => h.str("lock", "refused"),
+            }
             Some(s.services.root.join("attest").join(h.finish().to_hex()))
         }
         Answer::Absent | Answer::Refused(_) => None,
     };
     if let Some(text) = entry.as_ref().and_then(|e| fs::read_to_string(e).ok()) {
+        if let Some(why) = text.strip_prefix("reject=") {
+            return Err(why.to_owned());
+        }
         return Ok(crate::allowlist::Attested {
             reader: text.strip_prefix("reader=").map(str::to_owned),
         });
     }
-    let attested = m.allowlist.attest(dylib, s.cwd)?;
+    let attested = m.allowlist.attest(dylib, s.cwd);
     if let Some(entry) = entry {
-        let text = attested
-            .reader
-            .as_ref()
-            .map_or_else(|| "none".to_owned(), |r| format!("reader={r}"));
+        let text = match &attested {
+            Ok(a) => a
+                .reader
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), |r| format!("reader={r}")),
+            Err(why) => format!("reject={why}"),
+        };
         let tmp = entry.with_extension(format!("tmp{}", std::process::id()));
         let _ = fs::create_dir_all(s.services.root.join("attest"));
         if fs::write(&tmp, text).is_ok() {
             let _ = fs::rename(&tmp, &entry);
         }
     }
-    Ok(attested)
+    attested
 }
 
 /// Rustc fails when two files of one crate match in two search directories. A copy of a

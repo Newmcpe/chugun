@@ -14,6 +14,15 @@ const GLOBAL: &str = include_str!("../../allowlist/registry.toml");
 struct GlobalFile {
     #[serde(default, rename = "macro")]
     entries: Vec<Entry>,
+    /// Reviewed library versions that the source check of a macro skips.
+    #[serde(default)]
+    base: Vec<BaseEntry>,
+}
+
+#[derive(Deserialize)]
+struct BaseEntry {
+    name: String,
+    version: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -52,6 +61,7 @@ struct ProjectEntry {
 
 pub struct Allowlist {
     registry: Vec<Entry>,
+    base: Vec<(String, String)>,
     workspace: Vec<String>,
     project_root: Option<PathBuf>,
     cargo_home: Option<PathBuf>,
@@ -75,9 +85,13 @@ impl Allowlist {
             Some(path) => fs::read_to_string(&path).context("read KILN_ALLOWLIST")?,
             None => GLOBAL.to_owned(),
         };
-        let registry = toml::from_str::<GlobalFile>(&global)
-            .context("parse global allowlist")?
-            .entries;
+        let parsed = toml::from_str::<GlobalFile>(&global).context("parse global allowlist")?;
+        let registry = parsed.entries;
+        let base = parsed
+            .base
+            .into_iter()
+            .map(|b| (b.name, b.version))
+            .collect();
         let project = cwd
             .ancestors()
             .map(|d| d.join("kiln.toml"))
@@ -100,6 +114,7 @@ impl Allowlist {
         };
         Ok(Self {
             registry,
+            base,
             workspace,
             project_root,
             cargo_home,
@@ -135,7 +150,7 @@ impl Allowlist {
             .ok_or_else(|| format!("unreadable dep-info for macro {name}"))?;
         let root = absolute(cwd, &root);
         if let Some(pkg) = self.registry_package(&root) {
-            return self.attest_registry(&pkg, name, dylib);
+            return self.attest_registry(&pkg, name, dylib, &root, cwd);
         }
         let in_project = self
             .project_root
@@ -144,7 +159,32 @@ impl Allowlist {
         if in_project && self.workspace.contains(&normalize(name)) {
             return Ok(Attested { reader: None });
         }
-        Err(format!("macro {name} is not on the allowlist"))
+        self.scan(&root, None, cwd)
+            .map_err(|why| format!("macro {name} is not on the allowlist, and {why}"))
+    }
+
+    /// The source check: a macro whose closure names no construct that reads the world needs
+    /// no list entry.
+    fn scan(
+        &self,
+        root: &Path,
+        version: Option<&str>,
+        cwd: &Path,
+    ) -> std::result::Result<Attested, String> {
+        super::scan::pure(&super::scan::Inputs {
+            root,
+            version,
+            cwd,
+            cargo_home: self.cargo_home.as_deref(),
+            base: &self.base,
+        })
+        .map(|()| Attested { reader: None })
+    }
+
+    /// The `Cargo.lock` that the source check reads for a call in `cwd`.
+    #[must_use]
+    pub fn lock_file(&self, cwd: &Path) -> Option<PathBuf> {
+        super::scan::workspace_lock(cwd, self.cargo_home.as_deref())
     }
 
     fn registry_package(&self, source: &Path) -> Option<String> {
@@ -160,16 +200,22 @@ impl Allowlist {
         pkg: &str,
         name: &str,
         dylib: &Path,
+        root: &Path,
+        cwd: &Path,
     ) -> std::result::Result<Attested, String> {
         let (pkg_name, version) = split_package_dir(pkg).ok_or("registry package dir name")?;
         if normalize(pkg_name) != normalize(name) {
             return Err(format!("macro {name} sources belong to {pkg_name}"));
         }
-        let entry = self
+        let Some(entry) = self
             .registry
             .iter()
             .find(|e| normalize(&e.name) == normalize(pkg_name) && e.version == version)
-            .ok_or_else(|| format!("macro {pkg} is not on the allowlist"))?;
+        else {
+            return self
+                .scan(root, Some(version), cwd)
+                .map_err(|why| format!("macro {pkg} is not on the allowlist, and {why}"));
+        };
         if !entry.forbid_literals.is_empty() {
             let bytes = fs::read(dylib).map_err(|e| format!("read macro dylib {name}: {e}"))?;
             if let Some(found) = entry

@@ -262,6 +262,9 @@ fn parse(args: &[OsString]) -> Result<Parsed, Unsupported> {
         let (flag, inline) = split_flag(text);
         let takes_value = VALUE_LONG.contains(&flag) || VALUE_SHORT.contains(&flag);
         if !takes_value && !BARE.contains(&flag) {
+            if matches!(flag, "-vV" | "-V" | "--version" | "--print") {
+                return Err(Unsupported::Probe(flag.to_owned()));
+            }
             return Err(Unsupported::Flag(flag.to_owned()));
         }
         let value = if !takes_value {

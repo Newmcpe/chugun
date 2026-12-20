@@ -45,3 +45,4 @@ crates/kiln-facts/src/session.rs crates/kiln/tests/oindex.rs
 crates/kiln-rustc/src/call/workspace.rs crates/kiln/tests/workspace_wrapper.rs
 crates/kiln-rustc/src/call/members.rs crates/kiln/tests/workspace_wrapper.rs
 crates/kiln-seccomp/src/ crates/kiln-fence/tests/seccomp.rs docs/FENCE.md
+crates/kiln-rustc/src/macros/scan.rs crates/kiln/tests/wrapper.rs docs/ZERO_CONFIG.md

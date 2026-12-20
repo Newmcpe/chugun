@@ -87,6 +87,11 @@ version = "1.0.228"
 class = "safe"
 
 [[macro]]
+name = "serde_derive"
+version = "1.0.229"
+class = "safe"
+
+[[macro]]
 name = "thiserror-impl"
 version = "1.0.69"
 class = "safe"
@@ -94,6 +99,11 @@ class = "safe"
 [[macro]]
 name = "thiserror-impl"
 version = "2.0.18"
+class = "safe"
+
+[[macro]]
+name = "thiserror-impl"
+version = "2.0.21"
 class = "safe"
 
 [[macro]]
@@ -227,3 +237,111 @@ forbid_literals = ["bevy_reflect_type_registrations", "_bevy_reflect_register_"]
 name = "wayland-scanner"
 version = "0.31.11"
 class = "package"
+
+# Base libraries. The source check of a macro skips these reviewed versions. Their only
+# APIs that name a file (`Span::file`, `Span::local_file`, `Span::source_file`) need a call
+# by name, and the check of the caller rejects that name.
+
+[[base]]
+name = "proc-macro2"
+version = "1.0.26"
+
+[[base]]
+name = "proc-macro2"
+version = "1.0.95"
+
+[[base]]
+name = "proc-macro2"
+version = "1.0.106"
+
+[[base]]
+name = "proc-macro2"
+version = "1.0.107"
+
+[[base]]
+name = "quote"
+version = "1.0.9"
+
+[[base]]
+name = "quote"
+version = "1.0.40"
+
+[[base]]
+name = "quote"
+version = "1.0.44"
+
+[[base]]
+name = "quote"
+version = "1.0.45"
+
+[[base]]
+name = "quote"
+version = "1.0.47"
+
+[[base]]
+name = "syn"
+version = "2.0.101"
+
+[[base]]
+name = "syn"
+version = "2.0.115"
+
+[[base]]
+name = "syn"
+version = "2.0.117"
+
+[[base]]
+name = "syn"
+version = "2.0.118"
+
+[[base]]
+name = "syn"
+version = "2.0.119"
+
+[[base]]
+name = "syn"
+version = "3.0.3"
+
+[[base]]
+name = "syn"
+version = "3.0.4"
+
+[[base]]
+name = "syn"
+version = "3.0.5"
+
+[[base]]
+name = "syn"
+version = "3.0.6"
+
+[[base]]
+name = "syn"
+version = "3.0.9"
+
+[[base]]
+name = "syn"
+version = "3.0.10"
+
+[[base]]
+name = "unicode-ident"
+version = "1.0.12"
+
+[[base]]
+name = "unicode-ident"
+version = "1.0.13"
+
+[[base]]
+name = "unicode-ident"
+version = "1.0.22"
+
+[[base]]
+name = "unicode-ident"
+version = "1.0.24"
+
+[[base]]
+name = "unicode-ident"
+version = "1.0.26"
+
+[[base]]
+name = "unicode-ident"
+version = "1.0.27"

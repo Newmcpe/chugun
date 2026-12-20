@@ -260,7 +260,7 @@ fn unsupported_invocations_run_plain_rustc() {
     lab.write("bin/src/lib.rs", "fn main() {}\n");
     let cases: [(&[&str], &str); 3] = [
         (&["-C", "incremental=incr"], "-C incremental"),
-        (&["--print", "cfg"], "unsupported flag --print"),
+        (&["--print", "cfg"], "reason=policy:probe probe --print"),
         (&["-C", "lto=fat"], "-C lto"),
     ];
     for (flags, reason) in cases {
@@ -379,6 +379,34 @@ fn proc_macro_closure_needs_an_allowlist_entry_on_nightly() {
     lab.write("pm/src/lib.rs", &macro_source(43));
     lab.unit("pm").proc_macro().build_plain();
     assert_ne!(app_unit(&lab).run().event, "hit", "macro change must miss");
+}
+
+#[test]
+fn a_macro_that_names_no_world_api_needs_no_entry() {
+    let Some(nightly) = rustc(NIGHTLY) else {
+        return;
+    };
+    let lab = Lab::new(nightly);
+    lab.write(
+        "pm/Cargo.toml",
+        "[package]\nname = \"pm\"\nversion = \"0.1.0\"\n\n[lib]\nproc-macro = true\n",
+    );
+    macro_chain(&lab);
+    let first = app_unit(&lab).run();
+    assert_eq!(first.event, "miss-published", "{}", first.detail);
+    assert_eq!(app_unit(&lab).run().event, "hit");
+
+    lab.write(
+        "pm/src/lib.rs",
+        "extern crate proc_macro;\nuse proc_macro::TokenStream;\n#[proc_macro]\n\
+         pub fn forty_two(_: TokenStream) -> TokenStream { \
+         std::env::var(\"ANSWER\").map_or(42, |_| 43).to_string().parse().unwrap() }\n",
+    );
+    lab.unit("pm").proc_macro().build_plain();
+    lab.unit("re").externs("pm", "pm", "dylib").run();
+    let denied = app_unit(&lab).run();
+    assert_eq!(denied.event, "miss-unpublished");
+    assert!(denied.detail.contains("names `env`"), "{}", denied.detail);
 }
 
 fn registry_chain(lab: &Lab) {

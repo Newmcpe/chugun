@@ -25,6 +25,8 @@ pub enum RustcPolicy {
 #[derive(Debug)]
 pub enum Unsupported {
     Flag(String),
+    /// A call that asks rustc about itself or the target and compiles nothing.
+    Probe(String),
     ZFlag(String),
     CodegenOption(String),
     StdinInput,
@@ -44,6 +46,7 @@ pub enum Unsupported {
 impl RustcPolicy {
     fn key(&self) -> String {
         match self {
+            Self::Unsupported(Unsupported::Probe(_)) => "probe".into(),
             Self::Unsupported(u) => format!("unsupported-{}", u.key()),
             Self::NestedWrapper => "nested-wrapper".into(),
             Self::LoaderEnvironment(_) => "loader-environment".into(),
@@ -66,6 +69,7 @@ impl Unsupported {
     fn key(&self) -> &'static str {
         match self {
             Self::Flag(_) => "flag",
+            Self::Probe(_) => "probe",
             Self::ZFlag(_) => "z-flag",
             Self::CodegenOption(_) => "codegen-option",
             Self::StdinInput => "stdin",
@@ -147,6 +151,7 @@ impl fmt::Display for Unsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Flag(flag) => write!(f, "unsupported flag {flag}"),
+            Self::Probe(flag) => write!(f, "probe {flag}"),
             Self::ZFlag(name) => write!(f, "unsupported -Z {name}"),
             Self::CodegenOption(name) => write!(f, "unsupported -C {name}"),
             Self::StdinInput => f.write_str("stdin input"),

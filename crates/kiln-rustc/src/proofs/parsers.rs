@@ -265,3 +265,17 @@ proptest! {
         prop_assert_eq!(moved.as_deref(), Some(second.as_bytes()));
     }
 }
+
+#[test]
+fn a_probe_of_cargo_is_a_probe_and_never_a_unit() {
+    for flag in ["-vV", "-V", "--version", "--print"] {
+        let argv: Vec<OsString> = [flag, "--crate-name=a", "--out-dir=o", "m.rs"]
+            .iter()
+            .map(OsString::from)
+            .collect();
+        assert!(
+            matches!(args::classify(&argv), Err(crate::policy::Unsupported::Probe(f)) if f == flag),
+            "{flag}"
+        );
+    }
+}
