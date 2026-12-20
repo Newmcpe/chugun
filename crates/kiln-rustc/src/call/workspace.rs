@@ -115,6 +115,9 @@ pub fn find(script: &Path, cwd: &Path, cache: &DigestCache) -> Result<Found> {
 }
 
 /// The script that kiln runs in place of a workspace wrapper, when the project asks for it.
+/// Cargo runs rustc for a workspace member in the workspace root, so only a call in the
+/// directory of `kiln.toml` belongs to the declared workspace. A nested workspace, such as
+/// the workspace of the driver itself, gets no driver.
 ///
 /// # Errors
 /// Returns an error when the file cannot be read or parsed.
@@ -122,6 +125,13 @@ pub fn kiln_runs(cwd: &Path) -> Result<Option<PathBuf>> {
     let Some(project) = load(cwd)? else {
         return Ok(None);
     };
+    let same = |a: &Path, b: &Path| match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if !same(&project.base, cwd) {
+        return Ok(None);
+    }
     Ok(project
         .entries
         .iter()

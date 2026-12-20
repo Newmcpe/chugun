@@ -389,6 +389,26 @@ fn kiln_runs_the_driver_for_exactly_the_members_that_cargo_counts() {
     assert!(!ours.iter().any(|w| w.contains("ran on x")), "{ours:?}");
 }
 
+#[test]
+fn a_nested_workspace_below_the_declaration_gets_no_driver() {
+    let (_dir, base, store) = fixture();
+    let tree = base.join("tree");
+    mode_b_workspace(&tree);
+    let inner = tree.join("inner");
+    write(
+        &inner,
+        "Cargo.toml",
+        "[workspace]\n[package]\nname = \"inner\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        false,
+    );
+    write(&inner, "src/lib.rs", "pub fn inner() -> u32 { 1 }\n", false);
+    let run = check_env(&inner, Some(&store), &[NO_WRAPPER]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(warnings(&run).is_empty(), "{}", run.stderr);
+    let outer = check_env(&tree, Some(&store), &[NO_WRAPPER]);
+    assert_eq!(warnings(&outer).len(), 2, "{}", outer.stderr);
+}
+
 const FAKE_LINTS_MAIN: &str = r####"fn main() {
     let status = std::process::Command::new("sh")
         .arg("-c")

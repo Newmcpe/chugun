@@ -306,6 +306,7 @@ sidecar = "lint.json"
 | neither | the tracked wrapper of the worktree | the script of the worktree | no |
 
 - In `kiln-runs-driver` mode kiln runs `<script> <rustc> <args>` for a unit when its package is a workspace member. A call that has no `--crate-name`, such as `rustc -vV`, never runs the script.
+- Only the workspace in the directory of `kiln.toml` gets the driver. Cargo runs rustc for a member in the workspace root, so kiln compares that directory with the directory of `kiln.toml`. A nested workspace below it, such as the workspace that builds the driver, compiles without the driver.
 - kiln asks `cargo metadata --no-deps --offline` for the member list. Members are not only the `members` entries: a path dependency inside the workspace directory is a member unless `exclude` names it. Packages of a registry or a git checkout are never members and need no question.
 - When Cargo cannot answer, kiln runs the driver and does not cache the call (`policy:membership-unknown`).
 - `cargo clippy` sets its own workspace wrapper. The mode does not apply to it.
