@@ -146,7 +146,7 @@ impl Allowlist {
         let dep_file = dylib.with_file_name(format!("{stem}.d"));
         let text = fs::read(&dep_file).map_err(|_| format!("no dep-info for macro {name}"))?;
         let root = DepInfo::parse(&text)
-            .and_then(|d| d.files().first().cloned())
+            .and_then(|d| root_source(d.files()).cloned())
             .ok_or_else(|| format!("unreadable dep-info for macro {name}"))?;
         let root = absolute(cwd, &root);
         if let Some(pkg) = self.registry_package(&root) {
@@ -159,7 +159,7 @@ impl Allowlist {
         if in_project && self.workspace.contains(&normalize(name)) {
             return Ok(Attested { reader: None });
         }
-        self.scan(&root, None, cwd)
+        self.scan(&root, name, None, cwd)
             .map_err(|why| format!("macro {name} is not on the allowlist, and {why}"))
     }
 
@@ -168,11 +168,13 @@ impl Allowlist {
     fn scan(
         &self,
         root: &Path,
+        crate_name: &str,
         version: Option<&str>,
         cwd: &Path,
     ) -> std::result::Result<Attested, String> {
         super::scan::pure(&super::scan::Inputs {
             root,
+            crate_name,
             version,
             cwd,
             cargo_home: self.cargo_home.as_deref(),
@@ -213,7 +215,7 @@ impl Allowlist {
             .find(|e| normalize(&e.name) == normalize(pkg_name) && e.version == version)
         else {
             return self
-                .scan(root, Some(version), cwd)
+                .scan(root, name, Some(version), cwd)
                 .map_err(|why| format!("macro {pkg} is not on the allowlist, and {why}"));
         };
         if !entry.forbid_literals.is_empty() {
@@ -262,4 +264,13 @@ fn split_package_dir(dir: &str) -> Option<(&str, &str)> {
                 .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
         numeric.then(|| (&dir[..at], version))
     })
+}
+
+/// The crate root among the dep-info files. rustc lists the source files from the crate root
+/// on. A driver puts its own inputs first: clippy names `clippy.toml`, and a lint driver names
+/// its binary. None of them is Rust source.
+fn root_source(files: &[PathBuf]) -> Option<&PathBuf> {
+    files
+        .iter()
+        .find(|f| f.extension().is_some_and(|e| e == "rs"))
 }

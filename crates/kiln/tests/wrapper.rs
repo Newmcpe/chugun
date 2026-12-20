@@ -410,6 +410,53 @@ fn a_macro_that_names_no_world_api_needs_no_entry() {
 }
 
 #[test]
+fn the_source_check_finds_the_crate_root_after_the_inputs_of_a_driver() {
+    let Some(nightly) = rustc(NIGHTLY) else {
+        return;
+    };
+    let lab = Lab::new(nightly);
+    lab.write(
+        "pm/Cargo.toml",
+        "[package]\nname = \"pm\"\nversion = \"0.1.0\"\n\n[lib]\nproc-macro = true\n",
+    );
+    lab.write("clippy.toml", "");
+    lab.write("pm/src/lib.rs", &macro_source(42));
+    lab.write("re/src/lib.rs", "pub use pm::forty_two;\n");
+    lab.write("app/src/lib.rs", "pub fn f() -> u32 { re::forty_two!() }\n");
+    lab.unit("pm").proc_macro().build_plain();
+    let dep_info = lab.out("pm").join("pm-pm.d");
+    let text = fs::read_to_string(&dep_info).unwrap();
+    let config = lab.work().join("clippy.toml");
+    let driven = text
+        .replacen(": ", &format!(": {} ", config.display()), 2)
+        .replacen(
+            "\npm/src/lib.rs:",
+            &format!("\n{}:\n\npm/src/lib.rs:", config.display()),
+            1,
+        );
+    fs::write(&dep_info, driven).unwrap();
+    let re = lab.unit("re").externs("pm", "pm", "dylib").run();
+    assert_eq!(re.event, "miss-published", "{}", re.detail);
+    let first = app_unit(&lab).run();
+    assert_eq!(first.event, "miss-published", "{}", first.detail);
+
+    lab.write(
+        "pm/Cargo.toml",
+        "[package]\nname = \"other\"\nversion = \"0.1.0\"\n\n[lib]\nproc-macro = true\n",
+    );
+    lab.write("pm/src/lib.rs", &macro_source(43));
+    lab.unit("pm").proc_macro().build_plain();
+    lab.unit("re").externs("pm", "pm", "dylib").run();
+    let foreign = app_unit(&lab).run();
+    assert_eq!(foreign.event, "miss-unpublished", "{}", foreign.detail);
+    assert!(
+        foreign.detail.contains("builds other, not pm"),
+        "{}",
+        foreign.detail
+    );
+}
+
+#[test]
 fn a_loader_path_that_no_macro_dependency_reaches_stays_out_of_the_key() {
     let Some(nightly) = rustc(NIGHTLY) else {
         return;

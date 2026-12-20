@@ -265,6 +265,7 @@ struct PackageTable {
 
 #[derive(Deserialize)]
 struct LibTable {
+    name: Option<String>,
     path: Option<String>,
     #[serde(default, rename = "proc-macro")]
     proc_macro: bool,
@@ -288,6 +289,8 @@ struct LockPackage {
 pub struct Inputs<'a> {
     /// The root source file of the macro crate, from its dep-info.
     pub root: &'a Path,
+    /// The crate name of the macro dylib. The manifest above the root must build this crate.
+    pub crate_name: &'a str,
     /// The version of a registry macro, from the name of its package directory. `None` for
     /// a path package, whose manifest can inherit its version from the workspace.
     pub version: Option<&'a str>,
@@ -327,6 +330,17 @@ pub fn pure(inputs: &Inputs<'_>) -> Result<(), String> {
         .ok_or("the macro manifest has no package")?;
     if !manifest.lib.as_ref().is_some_and(|l| l.proc_macro) {
         return Err("the macro manifest is not a proc-macro library".into());
+    }
+    let lib_name = manifest
+        .lib
+        .as_ref()
+        .and_then(|l| l.name.clone())
+        .unwrap_or_else(|| package.name.replace('-', "_"));
+    if lib_name != inputs.crate_name {
+        return Err(format!(
+            "the macro manifest builds {lib_name}, not {}",
+            inputs.crate_name
+        ));
     }
     check_package(root_dir, &manifest)?;
     if !has_dependencies(&manifest) {
