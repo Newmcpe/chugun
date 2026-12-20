@@ -43,7 +43,7 @@ The wrapper caches a rustc call only when all of these hold.
 - The environment holds no `DYLD_*` variable except `DYLD_FALLBACK_LIBRARY_PATH`, and no `LD_PRELOAD`.
 - The target is a built-in triple, or a JSON file that kiln can read.
 
-Proc-macro crates, dynamic libraries, static libraries and all probe calls (`-vV`, `--print`) pass through. A proc-macro compile runs without `-Z threads` and `--jobs-frontend`. A front end with more than one thread can give other dylib bytes for the same source, and each library that loads the macro keys on the dylib digest. A check of a binary or a test harness (`--emit=dep-info,metadata`) is cached like a library check.
+Proc-macro crates, dynamic libraries, static libraries and all probe calls (`-vV`, `--print`) pass through. Each compile that passes through runs without `-Z threads` and `--jobs-frontend`. A front end with more than one thread can give other bytes for the same source. kiln does not cache such a compile, so each run makes new bytes, and each unit that loads them keys on their digest. A proc-macro dylib and a library with a static native library are such outputs. A check of a binary or a test harness (`--emit=dep-info,metadata`) is cached like a library check.
 
 ## Executables
 

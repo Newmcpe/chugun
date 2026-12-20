@@ -58,7 +58,8 @@ pub fn main(args: &[OsString]) -> ExitCode {
         call.driver = Some(script);
         call.unsure = *unsure;
     }
-    let plain = proc_macro_args(call.rustc, call.rest).unwrap_or_else(|| call.rest.to_vec());
+    let plain =
+        proc_macro_args(call.rustc, call.rest).unwrap_or_else(|| args::serial_frontend(call.rest));
     let mut exec_args: Vec<OsString> = call
         .driver
         .map(|_| call.rustc.clone())

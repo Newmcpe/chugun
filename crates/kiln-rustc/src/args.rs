@@ -151,9 +151,9 @@ pub fn proc_macro_call(args: &[OsString]) -> Option<ProcMacroCall> {
     })
 }
 
-/// The arguments without a front-end thread count. A front end with more than one thread can
-/// give a proc-macro dylib with other bytes for the same source, and every library that loads
-/// the macro keys on those bytes.
+/// The arguments without a front-end thread count, for a compile that passes through. A front
+/// end with more than one thread can give other bytes for the same source. kiln does not cache
+/// such a compile, so each run makes new bytes, and every unit that loads them keys on them.
 #[must_use]
 pub fn serial_frontend(args: &[OsString]) -> Vec<OsString> {
     let mut out = Vec::with_capacity(args.len());
@@ -460,7 +460,7 @@ mod tests {
     }
 
     #[test]
-    fn a_proc_macro_compile_loses_every_spelling_of_the_thread_count() {
+    fn a_passthrough_compile_loses_every_spelling_of_the_thread_count() {
         let args = argv(&[
             "--crate-type=proc-macro",
             "-Zthreads=4",
