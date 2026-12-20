@@ -2,10 +2,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use kiln_action::digest::KeyHasher;
+use kiln_action::digest::{Digest, KeyHasher};
 use kiln_action::roots::absolute;
 use kiln_action::services::Services;
-use kiln_action::snapshot::Answer;
 
 use crate::depinfo::DepInfo;
 
@@ -23,8 +22,11 @@ use crate::depinfo::DepInfo;
 /// crate.
 ///
 /// A library whose sources passed keeps a marker under the store, keyed by the digest of
-/// the library. The metadata of a library holds a hash of each source, and no source is
-/// newer than the dep-info, so the same digest means the same sources.
+/// the library and the name of the macro crate. A marker skips every read of that library.
+/// The metadata of a library holds a hash of each source, and no source was newer than the
+/// dep-info at the check, so the same digest means the same sources. A rename or a
+/// re-export of the macro crate makes it a dependency in that metadata, so it changes the
+/// digest too.
 ///
 /// # Errors
 /// Returns the file that names the macro crate in another form, or whose check cannot be
@@ -36,16 +38,26 @@ pub fn unreachable(
     listed: &BTreeSet<PathBuf>,
     dylib: &Path,
     services: &Services,
+    digest: impl Fn(&Path) -> Option<Digest>,
 ) -> Result<(), PathBuf> {
     let lib = library_name(dylib).ok_or_else(|| dylib.to_path_buf())?;
     let own = BTreeSet::from([lib.clone()]);
     for file in listed.iter().filter(|p| !is_library(p)) {
         scan(file, &own)?;
     }
-    for library in listed
+    let libraries: Vec<&PathBuf> = listed
         .iter()
         .filter(|p| is_library(p) && *p != dylib && !p.starts_with(sysroot))
-    {
+        .collect();
+    let closure = closure_marker(services, &libraries, &digest, &lib);
+    if closure.as_ref().is_some_and(|m| m.exists()) {
+        return Ok(());
+    }
+    for library in libraries {
+        let marker = digest(library).map(|d| marker(services, d, &lib));
+        if marker.as_ref().is_some_and(|m| m.exists()) {
+            continue;
+        }
         let (sources, dep_file) = library_sources(cwd, library).ok_or_else(|| library.clone())?;
         let stamp = modified(&dep_file).ok_or_else(|| dep_file.clone())?;
         let mut aliases = own.clone();
@@ -58,10 +70,6 @@ pub fn unreachable(
         {
             return Err(source.clone());
         }
-        let marker = marker(services, library, &aliases);
-        if marker.as_ref().is_some_and(|m| m.exists()) {
-            continue;
-        }
         for source in &sources {
             scan(source, &aliases)?;
         }
@@ -70,19 +78,38 @@ pub fn unreachable(
             let _ = fs::File::create(marker);
         }
     }
+    if let Some(closure) = closure {
+        let _ = fs::File::create(closure);
+    }
     Ok(())
 }
 
-fn marker(services: &Services, library: &Path, aliases: &BTreeSet<String>) -> Option<PathBuf> {
-    let Answer::Have(digest) = services.digests.answer(library) else {
-        return None;
-    };
-    let mut h = KeyHasher::new("reach/v1");
-    for alias in aliases {
-        h.str("alias", alias);
+/// One marker for the whole set of loaded libraries, so a unit whose libraries all passed
+/// before reads no file of them.
+fn closure_marker(
+    services: &Services,
+    libraries: &[&PathBuf],
+    digest: impl Fn(&Path) -> Option<Digest>,
+    lib: &str,
+) -> Option<PathBuf> {
+    let mut digests = libraries
+        .iter()
+        .map(|l| digest(l))
+        .collect::<Option<Vec<Digest>>>()?;
+    digests.sort();
+    let mut h = KeyHasher::new("reach-closure/v1");
+    h.str("lib", lib);
+    for d in &digests {
+        h.digest("library", d);
     }
-    h.digest("library", &digest);
     Some(services.root.join("reach").join(h.finish().to_hex()))
+}
+
+fn marker(services: &Services, digest: Digest, lib: &str) -> PathBuf {
+    let mut h = KeyHasher::new("reach/v2");
+    h.str("lib", lib);
+    h.digest("library", &digest);
+    services.root.join("reach").join(h.finish().to_hex())
 }
 
 fn library_name(dylib: &Path) -> Option<String> {
@@ -200,4 +227,39 @@ fn names_only_an_invocation(bytes: &[u8], at: usize, len: usize) -> bool {
     };
     let name = path.iter().take_while(|b| ident(**b)).count();
     name > 0 && path.first().is_some_and(|b| !b.is_ascii_digit()) && path.get(name) == Some(&b'!')
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::scan;
+
+    /// The macro crate may appear only as an invocation, inside a longer identifier, or in a
+    /// line comment. Each form that can name the crate for a re-export stops the scan.
+    #[test]
+    fn only_an_invocation_of_the_macro_crate_passes() {
+        let cases: &[(&str, bool)] = &[
+            ("wayland_scanner::generate_client_code!(\"a.xml\");", true),
+            ("my_wayland_scanner::x(); wayland_scanner_extra::y();", true),
+            ("    // see wayland_scanner::common::gen", true),
+            ("pub use wayland_scanner::generate_client_code;", false),
+            ("pub use wayland_scanner::*;", false),
+            ("extern crate wayland_scanner;", false),
+            ("pub use wayland_scanner as w;", false),
+            ("use wayland_scanner::{generate_interfaces};", false),
+            ("/* wayland_scanner */", false),
+            (
+                "wayland_scanner::generate_client_code ! (\"a.xml\");",
+                false,
+            ),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let aliases = BTreeSet::from(["wayland_scanner".to_owned()]);
+        for (text, passes) in cases {
+            let file = dir.path().join("lib.rs");
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(scan(&file, &aliases).is_ok(), *passes, "{text}");
+        }
+    }
 }

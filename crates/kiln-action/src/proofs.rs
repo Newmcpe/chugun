@@ -429,7 +429,8 @@ mod stamps {
         use proptest::collection::vec;
         use proptest::prelude::*;
 
-        use crate::snapshot::{Nanos, Stamp};
+        use crate::digest::Digest;
+        use crate::snapshot::{Answer, DigestCache, Fingerprint, Nanos, Stamp};
 
         const MARGIN_NS: i128 = 3_000_000_000;
 
@@ -458,6 +459,49 @@ mod stamps {
                     File::options().write(true).open(&path).unwrap().set_modified(mtime).unwrap();
                 }
                 prop_assert!(!stamp.unchanged(&path));
+            }
+
+            /// A batch entry answers for a file only while its fingerprint holds. The entry is
+            /// trusted and names a wrong digest, so an answer of the real digest after a write
+            /// shows that the write moved the fingerprint, even with the old mtime put back.
+            #[test]
+            fn a_trusted_batch_entry_never_hides_a_write(
+                bytes in vec(any::<u8>(), 1..64),
+                flip in any::<prop::sample::Index>(),
+                restore_mtime in any::<bool>(),
+            ) {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("input");
+                fs::write(&path, &bytes).unwrap();
+                let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+                let cache = DigestCache::new(dir.path().join("statcache"));
+                let batch_file = dir
+                    .path()
+                    .join("statcache")
+                    .join("batch")
+                    .join(Digest::of(b"unit").to_hex());
+                fs::create_dir_all(batch_file.parent().unwrap()).unwrap();
+                let wrong = Digest::of(b"not the content");
+                let fingerprint = Fingerprint::of(&path).unwrap().to_text();
+                let recorded = Nanos::now().0 + MARGIN_NS;
+                fs::write(
+                    &batch_file,
+                    format!("{fingerprint}\t{recorded}\t{wrong}\t{}\n", path.display()),
+                )
+                .unwrap();
+                prop_assert_eq!(cache.batch("unit").answer(&path), Answer::Have(wrong));
+
+                let mut changed = bytes.clone();
+                let i = flip.index(changed.len());
+                changed[i] ^= 0xff;
+                fs::write(&path, &changed).unwrap();
+                if restore_mtime {
+                    File::options().write(true).open(&path).unwrap().set_modified(mtime).unwrap();
+                }
+                prop_assert_eq!(
+                    cache.batch("unit").answer(&path),
+                    Answer::Have(Digest::of(&changed))
+                );
             }
         }
     }

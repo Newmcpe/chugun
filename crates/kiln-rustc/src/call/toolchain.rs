@@ -6,7 +6,7 @@ use std::process::Command;
 
 use kiln_action::digest::{Digest, KeyHasher};
 use kiln_action::error::{Context, Error, Result};
-use kiln_action::snapshot::{DigestCache, Fingerprint};
+use kiln_action::snapshot::{DigestCache, Fingerprint, Nanos};
 
 #[derive(Clone, Debug)]
 pub struct Toolchain {
@@ -75,13 +75,61 @@ impl Toolchain {
     }
 
     /// Digest of the rustc driver, the standard library files and the code generation backends
-    /// for the host and the target.
+    /// for the host and the target. A memo under `memo_dir` keeps the digest for the stat
+    /// fingerprints of these files, when each file was older than the racy margin. An equal
+    /// set of fingerprints then means equal content, as in the stat cache.
     ///
     /// # Errors
     /// Returns an error when a toolchain file cannot be read.
-    pub fn identity(&self, target: Option<&str>, cache: &DigestCache) -> Result<Digest> {
+    pub fn identity(
+        &self,
+        target: Option<&str>,
+        cache: &DigestCache,
+        memo_dir: &Path,
+    ) -> Result<Digest> {
+        let files = self.identity_files(target)?;
+        let now = Nanos::now();
+        let mut key = KeyHasher::new("toolchain-memo/v1");
+        key.str("version", &self.version_text);
+        let mut settled = true;
+        for file in &files {
+            let fp = Fingerprint::of(file).context(file.display())?;
+            settled &= fp.settled_before(now);
+            key.os("file", file.as_os_str());
+            key.str("fingerprint", &fp.to_text());
+        }
+        let entry = memo_dir.join(key.finish().to_hex());
+        if let Some(digest) = fs::read_to_string(&entry)
+            .ok()
+            .and_then(|t| Digest::from_hex(t.trim()))
+        {
+            return Ok(digest);
+        }
         let mut h = KeyHasher::new("toolchain/v1");
         h.str("version", &self.version_text);
+        for file in files {
+            h.os(
+                "file",
+                file.strip_prefix(&self.sysroot)
+                    .unwrap_or(&file)
+                    .as_os_str(),
+            );
+            h.digest("digest", &cache.answer(&file).have(&file)?);
+        }
+        let identity = h.finish();
+        if settled {
+            let tmp = entry.with_extension(format!("tmp{}", std::process::id()));
+            let written = fs::create_dir_all(memo_dir)
+                .and_then(|()| fs::write(&tmp, identity.to_hex()))
+                .and_then(|()| fs::rename(&tmp, &entry));
+            if written.is_err() {
+                let _ = fs::remove_file(&tmp);
+            }
+        }
+        Ok(identity)
+    }
+
+    fn identity_files(&self, target: Option<&str>) -> Result<BTreeSet<PathBuf>> {
         let mut files = BTreeSet::new();
         files.insert(self.sysroot.join("bin").join("rustc"));
         let lib = self.sysroot.join("lib");
@@ -105,19 +153,19 @@ impl Toolchain {
                 let Ok(listing) = fs::read_dir(&dir) else {
                     continue;
                 };
-                files.extend(listing.flatten().map(|e| e.path()).filter(|p| p.is_file()));
+                files.extend(
+                    listing
+                        .flatten()
+                        .filter(|e| {
+                            e.file_type().is_ok_and(|t| {
+                                t.is_file() || (t.is_symlink() && e.path().is_file())
+                            })
+                        })
+                        .map(|e| e.path()),
+                );
             }
         }
-        for file in files {
-            h.os(
-                "file",
-                file.strip_prefix(&self.sysroot)
-                    .unwrap_or(&file)
-                    .as_os_str(),
-            );
-            h.digest("digest", &cache.answer(&file).have(&file)?);
-        }
-        Ok(h.finish())
+        Ok(files)
     }
 }
 

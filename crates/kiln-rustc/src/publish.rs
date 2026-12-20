@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -18,7 +18,7 @@ use crate::reach;
 use crate::session::{self, Session};
 use crate::toolchain::Channel;
 use kiln_action::coord::Coord;
-use kiln_action::digest::{Digest, EnvName, K1, hash_file};
+use kiln_action::digest::{Digest, EnvName, K1, KeyHasher};
 use kiln_action::error::{Context, Error, Result};
 use kiln_action::hit;
 use kiln_action::record::{
@@ -27,7 +27,7 @@ use kiln_action::record::{
 use kiln_action::roots::{RootName, TokenPath, absolute};
 use kiln_action::run::Run;
 use kiln_action::settle::{self, Unsettled};
-use kiln_action::snapshot::{Answer, Fingerprint, Nanos, Refusal, Snapshot, Stamps, reread};
+use kiln_action::snapshot::{Answer, Batch, Fingerprint, Nanos, Refusal, Snapshot, Stamps, reread};
 use kiln_action::swap;
 
 pub struct Miss<'a> {
@@ -225,9 +225,9 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
         None => None,
     };
     let dep_info = rustc_dep_info.as_ref().unwrap_or(&shown);
-    let mut reads = file_reads(s, m, dep_info)?;
+    let (mut reads, read_digests) = file_reads(s, m, dep_info)?;
     link_reads(s, m, &mut reads)?;
-    let readers = macro_readers(s, m, dep_info)?;
+    let readers = macro_readers(s, m, dep_info, &read_digests)?;
     reads.extend(twin_absence(s, dep_info));
     reads.extend(absence_facts(s, dep_info));
     reads.extend(env_facts(s, dep_info));
@@ -370,20 +370,68 @@ fn dep_info_name(s: &Session<'_>) -> String {
 }
 
 /// Gates P1 to P3 and N7, then one file fact per dep-info path.
-fn file_reads(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<Vec<Read>> {
-    info.check_sha256(|p| hash_file(&absolute(s.cwd, p)).ok().map(Digest::to_hex))
-        .map_err(|fault| match fault {
-            ChecksumFault::Algorithm(a) => Unpublished::ChecksumAlgorithm(a),
-            ChecksumFault::Unreadable(p) => Unpublished::FileUnreadable(p),
-            ChecksumFault::Mismatch(p) => Unpublished::ChecksumMismatch(p),
-        })?;
-    let mut reads = Vec::new();
+/// The digest of an input after the run. An input that the key covers keeps the digest
+/// that the key used, because `settle` has already checked it after the run.
+fn digest_after_run(
+    batch: &mut Batch<'_>,
+    declared: &HashMap<&Path, Digest>,
+    path: &Path,
+) -> (Answer, Option<Fingerprint>) {
+    match declared.get(path) {
+        Some(d) => (Answer::Have(*d), None),
+        None => batch.answer_with_fingerprint(path),
+    }
+}
+
+/// The `file` reads of the dep-info, and the digest of each read by absolute path.
+fn file_reads(
+    s: &Session<'_>,
+    m: &Miss<'_>,
+    info: &DepInfo,
+) -> Gate<(Vec<Read>, HashMap<PathBuf, Digest>)> {
+    let declared: HashMap<&Path, Digest> =
+        m.declared.iter().map(|(p, d)| (p.as_path(), *d)).collect();
+    let mut batch = s
+        .services
+        .digests
+        .batch(&s.out_dir.join(dep_info_name(s)).to_string_lossy());
+    let mut answers = HashMap::new();
     for file in info.files() {
         let path = absolute(s.cwd, file);
-        if !m.snapshot.unchanged(&path, m.run_start) {
+        let answer = digest_after_run(&mut batch, &declared, &path);
+        answers.insert(path, answer);
+    }
+    info.check_sha256(|p| {
+        let path = absolute(s.cwd, p);
+        let answer = answers
+            .get(&path)
+            .map_or_else(|| s.services.digests.answer(&path), |(a, _)| *a);
+        match answer {
+            Answer::Have(d) => Some(d.to_hex()),
+            Answer::Absent | Answer::Refused(_) => None,
+        }
+    })
+    .map_err(|fault| match fault {
+        ChecksumFault::Algorithm(a) => Unpublished::ChecksumAlgorithm(a),
+        ChecksumFault::Unreadable(p) => Unpublished::FileUnreadable(p),
+        ChecksumFault::Mismatch(p) => Unpublished::ChecksumMismatch(p),
+    })?;
+    let mut reads = Vec::new();
+    let mut digests = HashMap::new();
+    for file in info.files() {
+        let path = absolute(s.cwd, file);
+        let (answer, after) = answers
+            .get(&path)
+            .copied()
+            .unwrap_or_else(|| digest_after_run(&mut batch, &declared, &path));
+        let unchanged = match after {
+            Some(after) => m.snapshot.unchanged_at(&path, after, m.run_start),
+            None => m.snapshot.unchanged(&path, m.run_start),
+        };
+        if !unchanged {
             return Err(Unpublished::Raced(path).into());
         }
-        let digest = match s.services.digests.answer(&path) {
+        let digest = match answer {
             Answer::Have(d) => d,
             Answer::Absent => return Err(Unpublished::Raced(path).into()),
             Answer::Refused(why) => return Err(Unpublished::FileRefused(path, why).into()),
@@ -392,8 +440,10 @@ fn file_reads(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<Vec<Read>> 
             path: s.roots.tokenize_path(file),
             digest,
         });
+        digests.insert(path, digest);
     }
-    Ok(reads)
+    batch.save();
+    Ok((reads, digests))
 }
 
 /// Every file that the linker opened is a `file` read, and every path that it probed without
@@ -462,7 +512,12 @@ fn link_reads(s: &Session<'_>, m: &Miss<'_>, reads: &mut Vec<Read>) -> Gate<()> 
 /// Each must pass the allowlist, or the result stays out of the store.
 /// A dep-info with no library file at all shows that `-Zbinary-dep-depinfo` had no effect.
 /// An `--extern` file that rustc never loaded is not listed. It stays a key input.
-fn macro_readers(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<BTreeSet<String>> {
+fn macro_readers(
+    s: &Session<'_>,
+    m: &Miss<'_>,
+    info: &DepInfo,
+    read_digests: &HashMap<PathBuf, Digest>,
+) -> Gate<BTreeSet<String>> {
     let mut readers = BTreeSet::new();
     if s.toolchain.channel == Channel::Stable {
         return Ok(readers);
@@ -476,7 +531,7 @@ fn macro_readers(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<BTreeSet
         .iter()
         .filter(|p| crate::gather::is_dylib(p) && !p.starts_with(&s.toolchain.sysroot))
     {
-        match m.allowlist.attest(dylib, s.cwd) {
+        match attest(s, m, dylib, read_digests) {
             Ok(attested) if attested.reader.as_deref() == Some(manifest::PACKAGE) => {
                 let direct = s.unit.externs.iter().any(|e| {
                     e.path
@@ -486,8 +541,16 @@ fn macro_readers(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<BTreeSet
                 if direct {
                     readers.insert(manifest::PACKAGE.to_owned());
                 } else {
-                    reach::unreachable(s.cwd, &s.toolchain.sysroot, &listed, dylib, s.services)
-                        .map_err(Unpublished::PackageMacroNamed)?;
+                    let digest = |p: &Path| read_digests.get(p).copied();
+                    reach::unreachable(
+                        s.cwd,
+                        &s.toolchain.sysroot,
+                        &listed,
+                        dylib,
+                        s.services,
+                        digest,
+                    )
+                    .map_err(Unpublished::PackageMacroNamed)?;
                 }
             }
             Ok(attested) => readers.extend(attested.reader),
@@ -501,6 +564,48 @@ fn macro_readers(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<BTreeSet
         }
     }
     Ok(readers)
+}
+
+/// The allowlist answer for a macro, kept under the store when it attests the macro. The
+/// answer depends only on the allowlist, the working directory and the dylib, whose bytes
+/// name its sources.
+fn attest(
+    s: &Session<'_>,
+    m: &Miss<'_>,
+    dylib: &Path,
+    read_digests: &HashMap<PathBuf, Digest>,
+) -> std::result::Result<crate::allowlist::Attested, String> {
+    let answer = read_digests
+        .get(dylib)
+        .map_or_else(|| s.services.digests.answer(dylib), |d| Answer::Have(*d));
+    let entry = match answer {
+        Answer::Have(digest) => {
+            let mut h = KeyHasher::new("attest/v1");
+            h.digest("allowlist", &m.allowlist.identity());
+            h.digest("dylib", &digest);
+            h.str("cwd", &s.cwd.to_string_lossy());
+            Some(s.services.root.join("attest").join(h.finish().to_hex()))
+        }
+        Answer::Absent | Answer::Refused(_) => None,
+    };
+    if let Some(text) = entry.as_ref().and_then(|e| fs::read_to_string(e).ok()) {
+        return Ok(crate::allowlist::Attested {
+            reader: text.strip_prefix("reader=").map(str::to_owned),
+        });
+    }
+    let attested = m.allowlist.attest(dylib, s.cwd)?;
+    if let Some(entry) = entry {
+        let text = attested
+            .reader
+            .as_ref()
+            .map_or_else(|| "none".to_owned(), |r| format!("reader={r}"));
+        let tmp = entry.with_extension(format!("tmp{}", std::process::id()));
+        let _ = fs::create_dir_all(s.services.root.join("attest"));
+        if fs::write(&tmp, text).is_ok() {
+            let _ = fs::rename(&tmp, &entry);
+        }
+    }
+    Ok(attested)
 }
 
 /// Rustc fails when two files of one crate match in two search directories. A copy of a

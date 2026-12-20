@@ -102,7 +102,11 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
     let input = KeyInput {
         toolchain: g
             .toolchain
-            .identity(g.unit.target.as_deref(), &g.services.digests)
+            .identity(
+                g.unit.target.as_deref(),
+                &g.services.digests,
+                &g.services.root.join("toolchain-identity"),
+            )
             .context("toolchain identity")?,
         channel: g.toolchain.channel,
         sysroot: g.toolchain.sysroot.clone(),

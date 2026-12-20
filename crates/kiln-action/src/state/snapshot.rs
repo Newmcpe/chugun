@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -106,14 +106,17 @@ impl Fingerprint {
     /// # Errors
     /// Returns an error when the file cannot be inspected.
     pub fn of(path: &Path) -> io::Result<Self> {
-        let m = fs::metadata(path)?;
-        Ok(Self {
+        Ok(Self::from_metadata(&fs::metadata(path)?))
+    }
+
+    fn from_metadata(m: &fs::Metadata) -> Self {
+        Self {
             dev: m.dev(),
             ino: m.ino(),
             size: m.size(),
             mtime_ns: i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec()),
             ctime_ns: i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec()),
-        })
+        }
     }
 
     #[must_use]
@@ -125,7 +128,15 @@ impl Fingerprint {
         self.mtime_ns.max(self.ctime_ns)
     }
 
-    fn to_text(self) -> String {
+    /// Whether the file was older than `at` by the racy margin. A later write then changes
+    /// the fingerprint, so an equal fingerprint means equal content.
+    #[must_use]
+    pub fn settled_before(&self, at: Nanos) -> bool {
+        at.0 - self.newest_ns() >= RACY_MARGIN_NS
+    }
+
+    #[must_use]
+    pub fn to_text(self) -> String {
         format!(
             "{} {} {} {} {}",
             self.dev, self.ino, self.size, self.mtime_ns, self.ctime_ns
@@ -165,9 +176,12 @@ impl Snapshot {
     /// A file first seen after the run must have a `ctime` older than the run start.
     #[must_use]
     pub fn unchanged(&self, path: &Path, run_start: Nanos) -> bool {
-        let Ok(after) = Fingerprint::of(path) else {
-            return false;
-        };
+        Fingerprint::of(path).is_ok_and(|after| self.unchanged_at(path, after, run_start))
+    }
+
+    /// [`Snapshot::unchanged`] with a fingerprint that the caller took after the run.
+    #[must_use]
+    pub fn unchanged_at(&self, path: &Path, after: Fingerprint, run_start: Nanos) -> bool {
         match self.before.get(path) {
             Some(before) => *before == after,
             None => after.ctime_ns() < run_start.0,
@@ -290,6 +304,101 @@ impl DigestCache {
         let written = fs::create_dir_all(&self.dir)
             .and_then(|()| fs::write(&tmp, body))
             .and_then(|()| fs::rename(&tmp, entry));
+        if written.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+}
+
+/// The stat cache entries of one caller in one file, so that a caller that asks for many
+/// files reads one entry file instead of one per path. An entry follows the trust rule of
+/// [`DigestCache`]: an equal fingerprint, taken when the file was older than the racy margin.
+/// A path with no trusted entry goes to the [`DigestCache`].
+pub struct Batch<'a> {
+    cache: &'a DigestCache,
+    file: PathBuf,
+    old: HashMap<String, (String, i128, Digest)>,
+    new: Vec<(String, String, i128, Digest)>,
+}
+
+impl DigestCache {
+    /// The batch of the caller `name`. A missing or unreadable batch file starts empty.
+    #[must_use]
+    pub fn batch(&self, name: &str) -> Batch<'_> {
+        let file = self
+            .dir
+            .join("batch")
+            .join(Digest::of(name.as_bytes()).to_hex());
+        let mut old = HashMap::new();
+        for line in fs::read_to_string(&file).unwrap_or_default().lines() {
+            let mut parts = line.splitn(4, '\t');
+            let (Some(fp), Some(recorded), Some(digest), Some(path)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let (Ok(recorded), Some(digest)) = (recorded.parse(), Digest::from_hex(digest)) else {
+                continue;
+            };
+            old.insert(path.to_owned(), (fp.to_owned(), recorded, digest));
+        }
+        Batch {
+            cache: self,
+            file,
+            old,
+            new: Vec::new(),
+        }
+    }
+}
+
+impl Batch<'_> {
+    #[must_use]
+    pub fn answer(&mut self, path: &Path) -> Answer {
+        self.answer_with_fingerprint(path).0
+    }
+
+    /// The answer, and the fingerprint of the file taken before the answer.
+    pub fn answer_with_fingerprint(&mut self, path: &Path) -> (Answer, Option<Fingerprint>) {
+        let before = match fs::metadata(path) {
+            Err(e) => return (Answer::of_error(&e, path), None),
+            Ok(m) if !m.is_file() => return (Answer::Refused(Refusal::NotAFile), None),
+            Ok(m) => Fingerprint::from_metadata(&m),
+        };
+        let Some(text) = path.to_str().filter(|t| !t.contains(['\t', '\n'])) else {
+            return (self.cache.answer(path), Some(before));
+        };
+        let fp = before.to_text();
+        if let Some((stored, recorded, digest)) = self.old.get(text)
+            && *stored == fp
+            && recorded - before.newest_ns() >= RACY_MARGIN_NS
+        {
+            self.new.push((text.to_owned(), fp, *recorded, *digest));
+            return (Answer::Have(*digest), Some(before));
+        }
+        let recorded = Nanos::now().0;
+        let answer = self.cache.answer(path);
+        if let Answer::Have(digest) = answer
+            && Fingerprint::of(path).is_ok_and(|after| after == before)
+            && recorded - before.newest_ns() >= RACY_MARGIN_NS
+        {
+            self.new.push((text.to_owned(), fp, recorded, digest));
+        }
+        (answer, Some(before))
+    }
+
+    /// Writes the entries of this run. A failure keeps the old file, which stays correct.
+    pub fn save(self) {
+        let mut body = String::new();
+        for (path, fp, recorded, digest) in &self.new {
+            let _ = writeln!(body, "{fp}\t{recorded}\t{digest}\t{path}");
+        }
+        let tmp = self.file.with_extension(format!("t{}", std::process::id()));
+        let written = self
+            .file
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&tmp, body))
+            .and_then(|()| fs::rename(&tmp, &self.file));
         if written.is_err() {
             let _ = fs::remove_file(&tmp);
         }
