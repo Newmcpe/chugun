@@ -5,14 +5,97 @@ use kiln_action::digest::{K1, K2};
 use kiln_action::record::Record;
 use kiln_action::retention::superseded;
 use kiln_action::worktree::Manifest;
+use kiln_store::ContentKey;
 
 /// A worktree with no kiln build for this long stops holding records.
 pub const ROOT_TTL: Duration = Duration::from_hours(14 * 24);
+
+/// A record file whose stamp is this much later than its creation was hit at least once. A
+/// publish writes the file within this time of the creation of the record.
+pub const HIT_MARGIN: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Reason {
     Superseded,
     Expired,
+    Evicted,
+}
+
+/// The size limit of the store and the free space that the disk keeps. Above either limit a
+/// collection evicts records, least recently used first, until both hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cap {
+    /// Physical bytes of the store.
+    pub store: u64,
+    /// Free bytes of the volume that holds the store.
+    pub floor: u64,
+}
+
+/// The last use of a record. Every record that was never hit comes before every record that
+/// was, so a record without a hit goes first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum LastUse {
+    Created(SystemTime),
+    Hit(SystemTime),
+}
+
+impl LastUse {
+    #[must_use]
+    pub fn of(record: &Record, stamp: SystemTime) -> Self {
+        let created = UNIX_EPOCH + Duration::from_nanos(record.created_ns);
+        if stamp.duration_since(created).is_ok_and(|d| d >= HIT_MARGIN) {
+            Self::Hit(stamp)
+        } else {
+            Self::Created(created)
+        }
+    }
+}
+
+/// One file that holds blobs: a record, or a file that is not a record of this format.
+pub struct Holder<T> {
+    pub id: T,
+    /// `None` when the key is not known. Such a holder is never evicted.
+    pub k1: Option<K1>,
+    pub blobs: Vec<ContentKey>,
+    pub last_use: LastUse,
+}
+
+/// The holders to evict, least recently used first, until the blobs that no remaining holder
+/// names add up to `need` bytes. A holder whose key a lease holds stays. A root does not keep
+/// a holder.
+#[must_use]
+pub fn evict<T: Copy>(
+    holders: &[Holder<T>],
+    sizes: &BTreeMap<ContentKey, u64>,
+    leased: &BTreeSet<K1>,
+    need: u64,
+) -> Vec<T> {
+    let mut refs: BTreeMap<ContentKey, usize> = BTreeMap::new();
+    for blob in holders.iter().flat_map(|h| &h.blobs) {
+        *refs.entry(*blob).or_default() += 1;
+    }
+    let mut order: Vec<&Holder<T>> = holders
+        .iter()
+        .filter(|h| h.k1.is_some_and(|k| !leased.contains(&k)))
+        .collect();
+    order.sort_by_key(|h| h.last_use);
+    let mut freed = 0u64;
+    let mut out = Vec::new();
+    for holder in order {
+        if freed >= need {
+            break;
+        }
+        for blob in &holder.blobs {
+            if let Some(count) = refs.get_mut(blob) {
+                *count -= 1;
+                if *count == 0 {
+                    freed = freed.saturating_add(sizes.get(blob).copied().unwrap_or(0));
+                }
+            }
+        }
+        out.push(holder.id);
+    }
+    out
 }
 
 pub struct Inputs<'a> {

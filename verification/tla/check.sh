@@ -107,6 +107,7 @@ else
 fi
 gc_mutant m-gc-leased-record  NoLeasedDelete GuardLease=FALSE
 gc_mutant m-gc-rooted-record  NoRootedDelete GuardRoot=FALSE
+gc_mutant m-gc-evict-leased   NoLeasedDelete GuardEvictLease=FALSE
 gc_mutant m-gc-referenced-blob RecordHasBlobs GuardRef=FALSE
 gc_mutant m-gc-no-publish-lock RecordHasBlobs PubLock=FALSE
 gc_mutant m-gc-no-lease-lock  NoLeasedDelete LeaseLock=FALSE

@@ -10,6 +10,10 @@
 (* its whole run. Each wrapper takes the shared store lock for the step    *)
 (* that writes its lease and for a whole publish.                          *)
 (*                                                                         *)
+(* Above the size cap of the store, the collector evicts records that no   *)
+(* lease holds, also when a root holds them. A load needs the record, so a *)
+(* session that comes after an eviction misses and does not load.          *)
+(*                                                                         *)
 (* Each Boolean switch turns one guard of the code on. A mutant cfg turns  *)
 (* one switch off, and TLC must find a violation.                          *)
 (*                                                                         *)
@@ -29,6 +33,7 @@ CONSTANTS
   Trace,        \* sequence of collector events
   GuardLease,   \* a record is deleted only when no lease scanned at the start holds its key
   GuardRoot,    \* a record is deleted only when no unexpired root holds its key
+  GuardEvictLease, \* a record is evicted only when no lease scanned at the start holds its key
   GuardExec,    \* an exec clone is deleted only when no lease holds it
   GuardExecRoot, \* an exec clone is deleted only when no held record names its blob
   GuardRef,     \* a blob is deleted only when no record names it
@@ -168,6 +173,14 @@ GcDelRec(r) ==
   /\ Ev(<<"delrec", r>>)
   /\ UNCHANGED <<blobs, roots, lease, held, pst, pw, gc, runs, snap1, snapR, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
 
+GcEvict(r) ==
+  /\ gc = "recs" /\ r \in recs
+  /\ (GuardEvictLease => r \notin snap1)
+  /\ recs' = recs \ {r}
+  /\ deletedLeased' = (deletedLeased \/ r \in Leased)
+  /\ Ev(<<"evict", r>>)
+  /\ UNCHANGED <<blobs, roots, lease, held, pst, pw, gc, runs, snap1, snapR, deletedRooted, ex, xl, snapX, deletedExecLeased, deletedExecRooted>>
+
 GcSweep ==
   /\ gc = "recs"
   /\ gc' = "blobs"
@@ -211,7 +224,7 @@ Next ==
   \/ \E p \in Pubs, r \in Recs : PubBegin(p, r)
   \/ \E p \in Pubs : PubBlobs(p) \/ PubRecord(p) \/ PubKill(p)
   \/ GcLock \/ GcRead \/ GcScan1 \/ GcSweep \/ GcUnlock
-  \/ \E r \in Recs : GcDelRec(r)
+  \/ \E r \in Recs : GcDelRec(r) \/ GcEvict(r)
   \/ \E b \in Blobs : GcDelBlob(b) \/ GcDelExec(b)
   \/ \E s \in Sess, b \in Blobs : RunHold(s, b)
 
@@ -228,13 +241,15 @@ TypeOK ==
 \* A record under its final name has all its blobs in the store.
 RecordHasBlobs == \A r \in recs : BlobsOf[r] \subseteq blobs
 
-\* A session that loaded a record finds all its blobs while the session lives.
+\* A session that loaded a record finds all its blobs while the session lives. With
+\* eviction this is the "never served wrong" half: an evicted record is a miss, never a
+\* record without its blobs.
 HeldHasBlobs == \A s \in Sess : held[s] # None => BlobsOf[held[s]] \subseteq blobs
 
-\* The collector never deletes a record whose key a session leases.
+\* The collector never deletes or evicts a record whose key a session leases.
 NoLeasedDelete == ~deletedLeased
 
-\* The collector never deletes a record whose key an unexpired root holds.
+\* The collector never deletes a record whose key an unexpired root holds, except by eviction.
 NoRootedDelete == ~deletedRooted
 
 \* The collector never deletes an exec clone that a live session leases.

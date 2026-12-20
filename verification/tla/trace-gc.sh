@@ -36,6 +36,7 @@ trace_data() {
         if (cx > sess) sess = cx
         ev[++n] = "<<" q("scan1") ", " set(l) ", " set(r) ", " set(xs) ">>"
       } else if ($2 == "delrec") ev[++n] = "<<" q("delrec") ", " q(key($3)) ">>"
+      else if ($2 == "evict") ev[++n] = "<<" q("evict") ", " q(key($3)) ">>"
       else if ($2 == "sweep") ev[++n] = "<<" q("sweep") ">>"
       else if ($2 == "delblob") { b = blob($3); blobs[b] = 1; ev[++n] = "<<" q("delblob") ", " q(b) ">>" }
       else if ($2 == "unlock") ev[++n] = "<<" q("unlock") ">>"
@@ -45,10 +46,10 @@ trace_data() {
       for (b in named) init[b] = 1
       ss = ""; sep = ""; lf = ""; lsep = ""; i = 0
       for (x in leasedkeys) { i++; lk[i] = x }
-      for (x in xleased) { k++; xk[k] = x }
+      nx = 0; for (x in xleased) { nx++; xk[nx] = x }
       for (j = 1; j <= (sess ? sess : 1); j++) { ss = ss sep q("s" j); sep = ", "
         lf = lf lsep "(" q("s" j) " :> " q(j <= i ? lk[j] : "none") ")"
-        xf = xf lsep "(" q("s" j) " :> " q(j <= k ? xk[j] : "none") ")"; lsep = " @@ " }
+        xf = xf lsep "(" q("s" j) " :> " q(j <= nx ? xk[j] : "none") ")"; lsep = " @@ " }
       fn = ""; sep = ""
       for (rr in recs) {
         bs = "{"; bsep = ""
@@ -89,7 +90,7 @@ verdict() {
     echo "  MaxRuns = 1"
     echo "  Tracing = TRUE"
     echo "  Trace <- TraceEvents"
-    for s in GuardLease GuardRoot GuardExec GuardExecRoot GuardRef PubLock LeaseLock; do echo "  $s = TRUE"; done
+    for s in GuardLease GuardRoot GuardEvictLease GuardExec GuardExecRoot GuardRef PubLock LeaseLock; do echo "  $s = TRUE"; done
     echo "INVARIANT NotAccepted"
   } > "$dir/trace.cfg"
   mkdir -p "$dir/tmp"

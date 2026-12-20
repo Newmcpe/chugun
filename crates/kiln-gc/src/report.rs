@@ -3,7 +3,7 @@ use std::fmt::Write;
 
 use serde_json::{Value, json};
 
-use crate::plan::Reason;
+use crate::plan::{Cap, Reason};
 use crate::size::Size;
 
 const GIB: u64 = 1 << 30;
@@ -58,6 +58,18 @@ pub struct Report {
     pub manifests_live: usize,
     pub manifests_expired: usize,
     pub unreadable_records: usize,
+    pub opaque_records: usize,
+    pub cap: Option<CapReport>,
+}
+
+/// The inputs of the eviction: the limits, the physical bytes that the remaining records
+/// hold, the free bytes of the volume after the sweep, and the bytes to free.
+#[derive(Clone, Copy, Debug)]
+pub struct CapReport {
+    pub cap: Cap,
+    pub usage: u64,
+    pub free: u64,
+    pub need: u64,
 }
 
 impl Report {
@@ -76,6 +88,8 @@ impl Report {
             manifests_live: 0,
             manifests_expired: 0,
             unreadable_records: 0,
+            opaque_records: 0,
+            cap: None,
         }
     }
 
@@ -116,7 +130,15 @@ impl Report {
             "rooted_keys": self.rooted,
             "manifests": {"live": self.manifests_live, "expired": self.manifests_expired},
             "unreadable_records": self.unreadable_records,
+            "opaque_records": self.opaque_records,
             "blob_sweep_skipped": self.unreadable_records > 0,
+            "cap": self.cap.map(|c| json!({
+                "store_bytes": c.cap.store,
+                "floor_bytes": c.cap.floor,
+                "usage_bytes": c.usage,
+                "free_bytes": c.free,
+                "need_bytes": c.need,
+            })),
         })
     }
 
@@ -166,10 +188,28 @@ impl Report {
             "held by {} leased and {} rooted keys; {} live and {} expired worktree manifests",
             self.leased, self.rooted, self.manifests_live, self.manifests_expired
         );
+        if let Some(c) = self.cap {
+            let _ = writeln!(
+                out,
+                "cap {} GiB, floor {} GiB: records hold {} GiB, {} GiB free after the sweep, {} GiB to evict",
+                gib(c.cap.store),
+                gib(c.cap.floor),
+                gib(c.usage),
+                gib(c.free),
+                gib(c.need)
+            );
+        }
+        if self.opaque_records > 0 {
+            let _ = writeln!(
+                out,
+                "{} files are not records of this format: their blobs are held",
+                self.opaque_records
+            );
+        }
         if self.unreadable_records > 0 {
             let _ = writeln!(
                 out,
-                "{} record files could not be read: the blob sweep was skipped",
+                "{} record files could not be read: the blob sweep and the eviction were skipped",
                 self.unreadable_records
             );
         }
@@ -189,6 +229,7 @@ fn reason_name(reason: Reason) -> &'static str {
     match reason {
         Reason::Superseded => "superseded",
         Reason::Expired => "expired",
+        Reason::Evicted => "evicted",
     }
 }
 

@@ -644,3 +644,84 @@ mod archive_dates {
         }
     }
 }
+
+#[cfg(test)]
+mod opaque {
+    use std::fs;
+    use std::time::{Duration, SystemTime};
+
+    use kiln_store::ContentKey;
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+
+    use crate::digest::{ActionKind, Digest, K1, K2};
+    use crate::record::{ActionCache, FORMAT_VERSION, Record};
+
+    proptest! {
+        /// A file in the record directory that is not a record holds every content key that
+        /// its text names, whatever bytes surround the key.
+        #[test]
+        fn a_file_that_is_not_a_record_names_every_key_in_its_text(
+            parts in vec((vec(any::<u8>(), 0..12), any::<[u8; 32]>()), 1..5),
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let cache = ActionCache::new(dir.path().to_path_buf());
+            let hex = K1(Digest::of(b"opaque")).0.to_hex();
+            let k1_dir = dir.path().join(&hex[..2]).join(&hex[2..]);
+            fs::create_dir_all(&k1_dir).unwrap();
+            let mut text = Vec::new();
+            let mut keys = Vec::new();
+            for (junk, digest) in &parts {
+                let hex = Digest::of(digest).to_hex();
+                let key: ContentKey = format!("sha256:{hex}").parse().unwrap();
+                text.extend_from_slice(junk);
+                text.push(b'"');
+                text.extend_from_slice(key.to_string().as_bytes());
+                keys.push(key);
+            }
+            fs::write(k1_dir.join("x.json"), &text).unwrap();
+            let scan = cache.scan();
+            prop_assert_eq!(scan.opaque.len(), 1);
+            prop_assert_eq!(scan.opaque[0].k1, Some(K1(Digest::of(b"opaque"))));
+            for key in &keys {
+                prop_assert!(scan.opaque[0].blobs.contains(key));
+            }
+        }
+    }
+
+    #[test]
+    fn a_touch_moves_the_stamp_of_a_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = ActionCache::new(dir.path().to_path_buf());
+        let record = Record {
+            v: FORMAT_VERSION,
+            k1: K1(Digest::of(b"k1")),
+            k2: K2(Digest::of(b"k2")),
+            tool: String::new(),
+            kind: ActionKind("test".into()),
+            label: String::new(),
+            reads: Vec::new(),
+            outputs: Vec::new(),
+            stdout_blob: None,
+            stderr_blob: None,
+            created_ns: 0,
+            group: None,
+        };
+        cache.publish(&record).unwrap();
+        let hex = record.k1.0.to_hex();
+        let file = dir
+            .path()
+            .join(&hex[..2])
+            .join(&hex[2..])
+            .join(format!("{}.json", record.k2));
+        let old = SystemTime::now() - Duration::from_hours(1);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        cache.touch(&record);
+        assert!(cache.scan().stamps[&record.k2] > old + Duration::from_mins(30));
+    }
+}

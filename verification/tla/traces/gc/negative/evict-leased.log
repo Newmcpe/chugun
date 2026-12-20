@@ -1,0 +1,6 @@
+1 lock
+1 rec k1 b1
+1 scan1 k1 | k1
+1 evict k1
+1 sweep
+1 unlock

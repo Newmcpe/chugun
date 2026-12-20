@@ -183,7 +183,7 @@ fn hit_replays_diagnostics_and_rewrites_the_output_directory() {
     assert!(record.contains("\"exposure\":\"interface\",\"form\":\"file\""));
     let hit = lab.unit("w").out(&second_out).run();
     assert_eq!(hit.event, "hit");
-    assert_eq!(hit.stderr, miss.stderr.replace("o1", "o2"));
+    assert_eq!(hit.stderr, miss.stderr.replace("/o1/", "/o2/"));
     for name in ["libw-w.rlib", "libw-w.rmeta", "w-w.d"] {
         assert!(second_out.join(name).is_file(), "{name} was not delivered");
     }

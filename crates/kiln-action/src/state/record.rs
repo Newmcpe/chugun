@@ -1,10 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, DirEntry};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::SystemTime;
 
 use kiln_store::ContentKey;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -167,7 +168,24 @@ pub struct ActionCache {
 #[derive(Debug, Default)]
 pub struct Scan {
     pub records: Vec<Record>,
+    /// The modification time of each record file. A hit sets it to the time of the hit.
+    pub stamps: BTreeMap<K2, SystemTime>,
+    /// Files that this build cannot read as a record.
+    pub opaque: Vec<Opaque>,
+    /// Files whose bytes cannot be read.
     pub unreadable: usize,
+}
+
+/// A file in the record directory that is not a record of this format: an older shape, a
+/// newer version, or a torn write. No lookup of this build serves it.
+#[derive(Debug)]
+pub struct Opaque {
+    pub path: PathBuf,
+    /// The key of the directory that holds the file, when the directory name is a key.
+    pub k1: Option<K1>,
+    /// Every content key that the text of the file names.
+    pub blobs: BTreeSet<ContentKey>,
+    pub modified: SystemTime,
 }
 
 impl ActionCache {
@@ -212,7 +230,8 @@ impl ActionCache {
             .collect()
     }
 
-    /// Every record file, and the number of files that are not a record of this format.
+    /// Every record file with its stamp, the files that are not a record of this format, and
+    /// the number of files whose bytes cannot be read.
     #[must_use]
     pub fn scan(&self) -> Scan {
         let dirs = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().flatten();
@@ -222,16 +241,58 @@ impl ActionCache {
             .flat_map(|k1| dirs(k1.path()))
             .filter(|e| e.path().extension() == Some(OsStr::new("json")));
         for file in files {
-            let record = fs::read(file.path())
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
-                .filter(|r| r.v == FORMAT_VERSION);
+            let path = file.path();
+            let (Ok(bytes), Ok(meta)) = (fs::read(&path), file.metadata()) else {
+                scan.unreadable += 1;
+                continue;
+            };
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            let record = serde_json::from_slice::<Record>(&bytes).ok().filter(|r| {
+                r.v == FORMAT_VERSION && self.k1_dir(&r.k1).join(format!("{}.json", r.k2)) == path
+            });
             match record {
-                Some(record) => scan.records.push(record),
-                None => scan.unreadable += 1,
+                Some(record) => {
+                    scan.stamps.insert(record.k2, modified);
+                    scan.records.push(record);
+                }
+                None => scan.opaque.push(Opaque {
+                    k1: key_of_dir(&path),
+                    blobs: named_blobs(&bytes),
+                    path,
+                    modified,
+                }),
             }
         }
         scan
+    }
+
+    /// Marks a record as used now. A failure leaves the old stamp, which only makes the record
+    /// an earlier candidate for eviction.
+    pub fn touch(&self, record: &Record) {
+        let target = self.k1_dir(&record.k1).join(format!("{}.json", record.k2));
+        let now = rustix::fs::Timestamps {
+            last_access: rustix::fs::Timespec {
+                tv_sec: 0,
+                tv_nsec: rustix::fs::UTIME_OMIT,
+            },
+            last_modification: rustix::fs::Timespec {
+                tv_sec: 0,
+                tv_nsec: rustix::fs::UTIME_NOW,
+            },
+        };
+        let _ = rustix::fs::utimensat(rustix::fs::CWD, &target, &now, rustix::fs::AtFlags::empty());
+    }
+
+    /// Removes a file that `scan` found opaque.
+    ///
+    /// # Errors
+    /// Returns an error when the file exists and cannot be removed.
+    pub fn remove_opaque(&self, opaque: &Opaque) -> Result<()> {
+        match fs::remove_file(&opaque.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).context(opaque.path.display()),
+        }
     }
 
     /// Removes one record. Its blobs stay until a sweep finds them unreferenced.
@@ -269,6 +330,37 @@ impl ActionCache {
             Err(e) => Err(e).context(target.display()),
         }
     }
+}
+
+fn key_of_dir(file: &Path) -> Option<K1> {
+    let dir = file.parent()?;
+    let shard = dir.parent()?.file_name()?.to_str()?;
+    let rest = dir.file_name()?.to_str()?;
+    Digest::from_hex(&format!("{shard}{rest}")).map(K1)
+}
+
+/// The content keys in `bytes`: each `<algorithm>:<64 hex digits>` that parses. A shape that
+/// writes a key in another form holds nothing, and a sweep can delete its blob; a later
+/// lookup of that shape then misses.
+fn named_blobs(bytes: &[u8]) -> BTreeSet<ContentKey> {
+    const HEX: usize = 64;
+    let mut found = BTreeSet::new();
+    for at in memchr::memchr_iter(b':', bytes) {
+        let start = bytes[..at]
+            .iter()
+            .rposition(|b| !b.is_ascii_alphanumeric())
+            .map_or(0, |i| i + 1);
+        let Some(end) = at.checked_add(1 + HEX).filter(|&e| e <= bytes.len()) else {
+            continue;
+        };
+        if let Some(key) = std::str::from_utf8(&bytes[start..end])
+            .ok()
+            .and_then(|text| ContentKey::from_str(text).ok())
+        {
+            found.insert(key);
+        }
+    }
+    found
 }
 
 pub struct Verifier<'a> {

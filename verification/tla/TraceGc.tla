@@ -29,7 +29,7 @@ TInit ==
 
 TNext ==
   \/ GcLock \/ GcRead \/ GcScan1 \/ GcSweep \/ GcUnlock
-  \/ \E r \in Recs : GcDelRec(r)
+  \/ \E r \in Recs : GcDelRec(r) \/ GcEvict(r)
   \/ \E b \in Blobs : GcDelBlob(b) \/ GcDelExec(b)
 
 TSpec == TInit /\ [][TNext]_vars

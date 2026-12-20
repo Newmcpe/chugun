@@ -75,8 +75,16 @@ impl Fixture {
     }
 
     fn gc(&self, args: &[&str], log: Option<&Path>) -> String {
+        self.gc_with(args, &[], log)
+    }
+
+    fn gc_with(&self, args: &[&str], env: &[(&str, &str)], log: Option<&Path>) -> String {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_kiln"));
-        cmd.arg("gc").args(args).env("KILN_STORE", self.root());
+        cmd.arg("gc")
+            .args(args)
+            .env("KILN_STORE", self.root())
+            .env("KILN_STORE_FLOOR_GB", "0")
+            .envs(env.iter().copied());
         if let Some(log) = log {
             cmd.env("KILN_TRACE", log);
         }
@@ -190,4 +198,61 @@ fn eviction_needs_the_flag_and_age() {
     f.gc(&["--delete", "--yes", "--evict-expired"], None);
     assert!(!f.has_record("old") && f.has_record("young"));
     assert!(!f.store.contains(&old) && f.store.contains(&young));
+}
+
+#[test]
+fn the_floor_evicts_rooted_records_but_never_a_leased_one() {
+    let f = Fixture::new();
+    let cold = f.blob("cold");
+    let leased_blob = f.blob("leased");
+    let rooted = f.record("cold", None, 1, &[cold]);
+    let leased = f.record("leased", None, 1, &[leased_blob]);
+    let manifests = Manifests::new(&f.root());
+    manifests.record(Path::new("/worktree"), &rooted).unwrap();
+    manifests.record(Path::new("/worktree"), &leased).unwrap();
+    let coord = Coord::open(&f.root()).unwrap();
+    let mut lease = coord.lease().unwrap();
+    lease.hold(&leased).unwrap();
+
+    let no_room = [("KILN_STORE_FLOOR_GB", "1000000000")];
+    f.gc_with(&["--delete", "--yes"], &[], None);
+    assert!(f.has_record("cold"));
+    f.gc_with(
+        &["--delete", "--yes"],
+        &no_room,
+        trace_log("the_floor_evicts_rooted_records_but_never_a_leased_one").as_deref(),
+    );
+    assert!(!f.has_record("cold") && !f.store.contains(&cold));
+    assert!(f.has_record("leased") && f.store.contains(&leased_blob));
+    drop(lease);
+}
+
+#[test]
+fn a_file_that_is_not_a_record_holds_the_blobs_it_names() {
+    let f = Fixture::new();
+    let named = f.blob("named");
+    let orphan = f.blob("orphan");
+    let key = k1("foreign").0.to_hex();
+    let dir = f.root().join("actions").join(&key[..2]).join(&key[2..]);
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("old-shape.json");
+    fs::write(
+        &file,
+        format!("{{\"v\":1,\"kind\":\"older\",\"outputs\":[{{\"blob\":\"{named}\"}}]}}"),
+    )
+    .unwrap();
+
+    let report = f.gc(&["--delete", "--yes", "--evict-expired"], None);
+    assert!(report.contains("1 files are not records"), "{report}");
+    assert!(file.exists() && f.store.contains(&named) && !f.store.contains(&orphan));
+
+    let old = std::time::SystemTime::now() - std::time::Duration::from_hours(15 * 24);
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    f.gc(&["--delete", "--yes", "--evict-expired"], None);
+    assert!(!file.exists() && !f.store.contains(&named));
 }

@@ -41,6 +41,7 @@ pub fn try_hit(l: &Lookup<'_>, k1: &K1) -> Result<Probe> {
     match find(l, k1) {
         Some(record) => {
             deliver(l, &record).at(Stage::Deliver)?;
+            l.services.actions.touch(&record);
             Ok(Probe::Hit)
         }
         None => Ok(Probe::Miss),
