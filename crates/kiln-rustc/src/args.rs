@@ -1,5 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 use crate::policy::Unsupported;
@@ -148,6 +149,30 @@ pub fn proc_macro_call(args: &[OsString]) -> Option<ProcMacroCall> {
         input: PathBuf::from(input),
         out_dir,
     })
+}
+
+/// The arguments without a front-end thread count. A front end with more than one thread can
+/// give a proc-macro dylib with other bytes for the same source, and every library that loads
+/// the macro keys on those bytes.
+#[must_use]
+pub fn serial_frontend(args: &[OsString]) -> Vec<OsString> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut it = args.iter().peekable();
+    while let Some(arg) = it.next() {
+        let bytes = arg.as_bytes();
+        if bytes.starts_with(b"-Zthreads=") || bytes.starts_with(b"--jobs-frontend=") {
+            continue;
+        }
+        let joined = |next: Option<&&OsString>, prefix: &[u8]| {
+            next.is_some_and(|n| n.as_bytes().starts_with(prefix))
+        };
+        if (bytes == b"-Z" && joined(it.peek(), b"threads=")) || bytes == b"--jobs-frontend" {
+            it.next();
+            continue;
+        }
+        out.push(arg.clone());
+    }
+    out
 }
 
 /// Classifies one rustc command line. `Err` holds the passthrough reason.
@@ -432,6 +457,33 @@ mod tests {
 
     fn argv(parts: &[&str]) -> Vec<OsString> {
         parts.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn a_proc_macro_compile_loses_every_spelling_of_the_thread_count() {
+        let args = argv(&[
+            "--crate-type=proc-macro",
+            "-Zthreads=4",
+            "-Z",
+            "threads=8",
+            "-Zunstable-options",
+            "--jobs-frontend=4",
+            "--jobs-frontend",
+            "8",
+            "-Z",
+            "share-generics=y",
+            "src/lib.rs",
+        ]);
+        assert_eq!(
+            serial_frontend(&args),
+            argv(&[
+                "--crate-type=proc-macro",
+                "-Zunstable-options",
+                "-Z",
+                "share-generics=y",
+                "src/lib.rs",
+            ])
+        );
     }
 
     #[test]

@@ -8,6 +8,7 @@ mod gather;
 mod key;
 mod link;
 mod link_report;
+mod loader;
 mod macros;
 mod path_mode;
 mod policy;

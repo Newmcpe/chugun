@@ -135,7 +135,8 @@ fn file_name_starts_with(path: &OsString, prefix: &str) -> bool {
 /// A proc-macro dylib is not cached, but libraries that load it key on its digest. The
 /// dylib holds the working directory through debuginfo and source locations, the target
 /// directory and, on macOS, the output path as its install name. The wrapper removes these
-/// paths from the build, so the same macro source gives the same dylib in every worktree.
+/// paths from the build, and runs the front end on one thread, so the same macro source gives
+/// the same dylib in every worktree.
 fn proc_macro_args(rustc: &OsString, rest: &[OsString]) -> Option<Vec<OsString>> {
     let call = args::proc_macro_call(rest)?;
     let services = Services::open().ok()?;
@@ -153,7 +154,7 @@ fn proc_macro_args(rustc: &OsString, rest: &[OsString]) -> Option<Vec<OsString>>
             flags.push("-Zosx-rpath-install-name".into());
         }
     }
-    flags.extend_from_slice(rest);
+    flags.extend(args::serial_frontend(rest));
     Some(flags)
 }
 

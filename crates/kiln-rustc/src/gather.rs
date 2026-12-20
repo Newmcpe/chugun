@@ -14,6 +14,7 @@ use crate::key::{
     SearchFile, TargetSpec,
 };
 use crate::link::LinkInput;
+use crate::loader;
 use crate::path_mode::PathMode;
 use crate::session;
 use crate::toolchain::{Channel, Toolchain};
@@ -33,8 +34,9 @@ const KEY_ENV: &[&str] = &[
     "RUST_TARGET_PATH",
     "RUSTC_FORCE_RUSTC_VERSION",
     "RUSTC_OVERRIDE_VERSION_STRING",
-    "DYLD_FALLBACK_LIBRARY_PATH",
 ];
+
+const LOADER_FALLBACK: &str = "DYLD_FALLBACK_LIBRARY_PATH";
 
 const CARGO_SKIP_EXACT: &[&str] = &[
     "CARGO_MAKEFLAGS",
@@ -119,7 +121,7 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
         externs,
         link_dirs: link_dirs(g),
         search_files,
-        env: environment(g),
+        env: environment(g, dylibs.iter().any(|d| loader::reaches_fallback_path(d))),
         root_source,
         loader_override: loader_override(),
         driver: g.driver,
@@ -281,8 +283,15 @@ pub fn is_dylib(path: &Path) -> bool {
 /// A `CARGO_*` value with a path in it may only differ by the working directory. The key
 /// then holds the tokenized value. A unit that reads the variable with `env!` gets an `env`
 /// read of the real value, because the crate hash holds the value of each `env!` literal.
-fn environment(g: &Gather<'_>) -> Vec<EnvInput> {
+///
+/// rustc finds its own libraries through the run paths of the toolchain, so
+/// `DYLD_FALLBACK_LIBRARY_PATH` can only change a dylib that the unit loads. The key holds it
+/// when such a dylib names a dependency that dyld can look up on that path.
+fn environment(g: &Gather<'_>, loader_fallback: bool) -> Vec<EnvInput> {
     let mut names: BTreeSet<EnvName> = KEY_ENV.iter().map(|n| EnvName((*n).to_owned())).collect();
+    if loader_fallback {
+        names.insert(EnvName(LOADER_FALLBACK.to_owned()));
+    }
     if g.driver.is_some_and(|d| d.kind == DriverKind::Clippy) {
         names.extend(clippy::ENV.iter().map(|n| EnvName((*n).to_owned())));
         names.extend(

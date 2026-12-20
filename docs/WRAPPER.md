@@ -43,7 +43,7 @@ The wrapper caches a rustc call only when all of these hold.
 - The environment holds no `DYLD_*` variable except `DYLD_FALLBACK_LIBRARY_PATH`, and no `LD_PRELOAD`.
 - The target is a built-in triple, or a JSON file that kiln can read.
 
-Proc-macro crates, dynamic libraries, static libraries and all probe calls (`-vV`, `--print`) pass through. A check of a binary or a test harness (`--emit=dep-info,metadata`) is cached like a library check.
+Proc-macro crates, dynamic libraries, static libraries and all probe calls (`-vV`, `--print`) pass through. A proc-macro compile runs without `-Z threads` and `--jobs-frontend`. A front end with more than one thread can give other dylib bytes for the same source, and each library that loads the macro keys on the dylib digest. A check of a binary or a test harness (`--emit=dep-info,metadata`) is cached like a library check.
 
 ## Executables
 
@@ -186,6 +186,8 @@ After the run, the wrapper looks for the working directory path in the outputs (
 ### Environment values that hold a path
 
 `CARGO_*` variables such as `CARGO_MANIFEST_DIR` and `CARGO_MANIFEST_PATH` hold the worktree path. In `remapped` mode, K1 holds the digest of the value with the working directory replaced by a token. This is safe only because of this rule: a variable that dep-info lists in a `# env-dep:` line (read through `env!` or `option_env!`) gets an `env` read with the digest of the real value. A unit that embeds `env!("CARGO_MANIFEST_DIR")` therefore hits only in the same directory. Other variables, such as the ones in `KEY_ENV`, keep their real value in K1.
+
+`DYLD_FALLBACK_LIBRARY_PATH` is a key variable only when a dylib that the unit loads can reach it. `cargo run` sets it with a path into the worktree, so a tool that `cargo run` starts gives each worktree a different value. rustc finds its own libraries through the run paths of the toolchain, and the toolchain identity covers them. A proc-macro dylib reaches the fallback path when one of its dependencies has a name outside `/usr/lib/` and `/System/Library/`, the paths of the dyld shared cache. A file that kiln cannot read as a 64-bit Mach-O also reaches it. A Rust proc macro depends only on `libSystem`, so its unit keys no loader path.
 
 An `env` read of a value that is an absolute path under the target directory, such as `OUT_DIR`, hashes the `$TARGET` token path in place of the real path. Two worktrees then share the record of a crate that includes a generated file. The files under the path stay `file` reads by content digest. A path that reaches an output as text makes the leak check pin `$TARGET`. Any other value keeps its real text. The crate hash in the rmeta holds the value of each `env!` literal that stays in the code, so a value under the working directory, such as `MCRS_WORKSPACE_ROOT`, gives another rmeta in another worktree even when no output holds the path as text. The value of `CARGO_TARGET_TMPDIR` is the root `$TEST_TMP`. The key holds the variable as a token path, so an integration test harness that does not read it hits in another target directory, and an `env` read of it keeps the real value.
 

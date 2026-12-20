@@ -409,6 +409,29 @@ fn a_macro_that_names_no_world_api_needs_no_entry() {
     assert!(denied.detail.contains("names `env`"), "{}", denied.detail);
 }
 
+#[test]
+fn a_loader_path_that_no_macro_dependency_reaches_stays_out_of_the_key() {
+    let Some(nightly) = rustc(NIGHTLY) else {
+        return;
+    };
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let lab = Lab::new(nightly);
+    lab.write(
+        "pm/Cargo.toml",
+        "[package]\nname = \"pm\"\nversion = \"0.1.0\"\n\n[lib]\nproc-macro = true\n",
+    );
+    macro_chain(&lab);
+    let first = app_unit(&lab).run();
+    assert_eq!(first.event, "miss-published", "{}", first.detail);
+    let elsewhere = lab.home().join("worktree-b/target/debug");
+    let moved = app_unit(&lab)
+        .env("DYLD_FALLBACK_LIBRARY_PATH", elsewhere.to_str().unwrap())
+        .run();
+    assert_eq!(moved.event, "hit", "{}", moved.detail);
+}
+
 fn registry_chain(lab: &Lab) {
     let pm = lab.registry_package("pm", "1.0.0");
     fs::create_dir_all(pm.join("src")).unwrap();
