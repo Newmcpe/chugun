@@ -103,6 +103,7 @@ const VALUE_LONG: &[&str] = &[
     "--color",
     "--remap-path-prefix",
     "--remap-path-scope",
+    "--jobs-frontend",
 ];
 
 const VALUE_SHORT: &[&str] = &["-C", "-L", "-l", "-A", "-W", "-D", "-F", "-Z"];
@@ -440,6 +441,16 @@ mod tests {
             "-Zshare-generics=y",
             "-Zcache-proc-macros",
             "-Zthreads=4",
+            "src/lib.rs",
+        ]);
+        assert!(classify(&args).is_ok());
+        let args = argv(&[
+            "--crate-name=a",
+            "--crate-type=lib",
+            "--emit=dep-info,metadata,link",
+            "--out-dir=out",
+            "-Zunstable-options",
+            "--jobs-frontend=8",
             "src/lib.rs",
         ]);
         assert!(classify(&args).is_ok());
