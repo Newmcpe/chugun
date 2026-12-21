@@ -7,7 +7,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use crate::allowlist::Allowlist;
-use crate::args::Unit;
+use crate::args::{self, Unit};
 use crate::clippy;
 use crate::key::{
     ClosureProof, DriverKey, DriverKind, EnvInput, ExternInput, KeyInput, LinkDirInput, LinkKey,
@@ -116,7 +116,7 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
         roots: g.roots.digest_of(roots_pinned),
         path_mode: g.path_mode,
         proof,
-        opts: g.unit.opts.clone(),
+        opts: args::split_rendering(&g.unit.opts).0,
         input_path: g.unit.input.clone().into_os_string(),
         externs,
         link_dirs: link_dirs(g),

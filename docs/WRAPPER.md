@@ -43,7 +43,7 @@ The wrapper caches a rustc call only when all of these hold.
 - The environment holds no `DYLD_*` variable except `DYLD_FALLBACK_LIBRARY_PATH`, and no `LD_PRELOAD`.
 - The target is a built-in triple, or a JSON file that kiln can read.
 
-Proc-macro crates, dynamic libraries, static libraries and all probe calls (`-vV`, `--print`) pass through. Each compile that passes through runs without `-Z threads` and `--jobs-frontend`. A front end with more than one thread can give other bytes for the same source. kiln does not cache such a compile, so each run makes new bytes, and each unit that loads them keys on their digest. A proc-macro dylib and a library with a static native library are such outputs. A check of a binary or a test harness (`--emit=dep-info,metadata`) is cached like a library check.
+Proc-macro crates, dynamic libraries, static libraries and all probe calls (`-vV`, `--print`) pass through. Each compile runs without `-Z threads` and `--jobs-frontend`, and the key does not hold them. A front end with more than one thread can give other bytes for the same source. A second run of one key then makes a new blob, and each unit that loads it keys on its digest, so the misses go up the graph. A serial front end gives one blob for one key, also for a compile that passes through, such as a proc-macro dylib. A check of a binary or a test harness (`--emit=dep-info,metadata`) is cached like a library check.
 
 ## Executables
 
@@ -142,7 +142,7 @@ Phase 1 is `K1`, a digest of the declared inputs:
 - the digest of the crate root file, and the path of the sysroot;
 - the path mode, which names the token that stands for the working directory (see "Paths"), or `pinned` and the Cargo home and working directory paths.
 
-The flags that the wrapper adds (`-Zbinary-dep-depinfo` on nightly, and the remap flags) are not part of the argument list. The channel, the allowlist digest and the path mode stand for them in K1.
+The flags that the wrapper adds (`-Zbinary-dep-depinfo` on nightly, and the remap flags) are not part of the argument list. The options that shape only rendered diagnostics are not part of it either: `--color`, `--diagnostic-width`, `-Z terminal-urls` and the parts `diagnostic-rendered-ansi`, `diagnostic-unicode` and `diagnostic-short` of `--json`. A record whose stderr holds a diagnostic has a derived read `rustc-rendering/v1` of these options. A record with only artifact notices serves every terminal. The channel, the allowlist digest and the path mode stand for them in K1.
 
 Phase 2 is the read set of a record. A hit needs one record whose reads all hold. See `ACTION_RECORD.md`.
 

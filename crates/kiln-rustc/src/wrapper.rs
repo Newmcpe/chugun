@@ -52,14 +52,14 @@ pub fn is_wrapper_invocation(args: &[OsString]) -> bool {
 
 /// Entry point as `RUSTC_WRAPPER`. `args[0]` is the rustc path.
 pub fn main(args: &[OsString]) -> ExitCode {
-    let mut call = Call::split(args);
+    let args = args::serial_frontend(args);
+    let mut call = Call::split(&args);
     let engaged = engage_driver(&call);
     if let Some((script, unsure)) = &engaged {
         call.driver = Some(script);
         call.unsure = *unsure;
     }
-    let plain =
-        proc_macro_args(call.rustc, call.rest).unwrap_or_else(|| args::serial_frontend(call.rest));
+    let plain = proc_macro_args(call.rustc, call.rest).unwrap_or_else(|| call.rest.to_vec());
     let mut exec_args: Vec<OsString> = call
         .driver
         .map(|_| call.rustc.clone())
@@ -155,7 +155,7 @@ fn proc_macro_args(rustc: &OsString, rest: &[OsString]) -> Option<Vec<OsString>>
             flags.push("-Zosx-rpath-install-name".into());
         }
     }
-    flags.extend(args::serial_frontend(rest));
+    flags.extend(rest.iter().cloned());
     Some(flags)
 }
 
@@ -448,6 +448,9 @@ fn with_lookup<T>(s: &Session<'_>, f: impl FnOnce(&Lookup<'_>) -> T) -> T {
     let derived = |spec: &SpecId| {
         if spec.0 == clippy::CONF_SPEC {
             return clippy::conf_digest(&clippy::start_dir(s.cwd), &s.services.digests);
+        }
+        if spec.0 == publish::RENDERING_SPEC {
+            return Some(publish::rendering_digest(&s.unit.opts));
         }
         let dir = std::env::var_os("CARGO_MANIFEST_DIR")?;
         manifest::input_digest(&spec.0, Path::new(&dir), s.cargo_home)

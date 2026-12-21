@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::allowlist::Allowlist;
-use crate::args::{Emit, UnitKind};
+use crate::args::{self, Emit, Opt, UnitKind};
 use crate::clippy;
 use crate::depinfo::{self, ChecksumFault, DepInfo};
 use crate::key;
@@ -233,6 +233,7 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     reads.extend(env_facts(s, dep_info));
     reads.extend(clippy_reads(s, m, dep_info)?);
     reads.extend(sidecar_reads(s, dep_info)?);
+    reads.extend(rendering_read(s, stderr));
     recheck_absent(s, &reads)?;
     if !readers.is_empty() {
         reads.extend(manifest_facts(s, &readers)?);
@@ -886,6 +887,33 @@ fn clippy_reads(s: &Session<'_>, m: &Miss<'_>, info: &DepInfo) -> Gate<Vec<Read>
         spec: SpecId(clippy::CONF_SPEC.to_owned()),
         digest: after,
     }])
+}
+
+pub const RENDERING_SPEC: &str = "rustc-rendering/v1";
+
+/// The key leaves out the options that shape only rendered diagnostics. A record whose stderr
+/// holds a diagnostic replays the text of those options, so it reads them. A record with only
+/// artifact notices serves every rendering.
+fn rendering_read(s: &Session<'_>, stderr: &[u8]) -> Option<Read> {
+    let notice =
+        |line: &[u8]| line.is_empty() || line.starts_with(b"{\"$message_type\":\"artifact\"");
+    if stderr.split(|&b| b == b'\n').all(notice) {
+        return None;
+    }
+    Some(Read::Derived {
+        spec: SpecId(RENDERING_SPEC.to_owned()),
+        digest: rendering_digest(&s.unit.opts),
+    })
+}
+
+#[must_use]
+pub fn rendering_digest(opts: &[Opt]) -> Digest {
+    let mut h = KeyHasher::new("rustc-rendering/v1");
+    for opt in args::split_rendering(opts).1 {
+        h.str("flag", &opt.flag);
+        h.os("value", opt.value.as_deref().unwrap_or_default());
+    }
+    h.finish()
 }
 
 /// The side file of a declared wrapper sits next to the metadata path of the unit. A file that

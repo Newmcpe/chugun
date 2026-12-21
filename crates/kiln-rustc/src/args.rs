@@ -176,6 +176,45 @@ pub fn serial_frontend(args: &[OsString]) -> Vec<OsString> {
     out
 }
 
+/// The parts of `--json` that shape only the rendered text of a diagnostic.
+const RENDERING_JSON: &[&str] = &[
+    "diagnostic-rendered-ansi",
+    "diagnostic-unicode",
+    "diagnostic-short",
+];
+
+/// Splits the options into the ones that can change an output and the ones that change only
+/// how rustc renders a diagnostic: `--color`, `--diagnostic-width`, `-Z terminal-urls` and the
+/// rendering parts of `--json`. A terminal of another width, or a call without colour, then
+/// gives the same key.
+#[must_use]
+pub fn split_rendering(opts: &[Opt]) -> (Vec<Opt>, Vec<Opt>) {
+    let mut keyed = Vec::with_capacity(opts.len());
+    let mut rendering = Vec::new();
+    for opt in opts {
+        let text = opt.value.as_deref().and_then(OsStr::to_str).unwrap_or("");
+        match opt.flag.as_str() {
+            "--color" | "--diagnostic-width" => rendering.push(opt.clone()),
+            "-Z" if text.split('=').next() == Some("terminal-urls") => rendering.push(opt.clone()),
+            "--json" => {
+                let (shown, kept): (Vec<&str>, Vec<&str>) = text
+                    .split(',')
+                    .partition(|part| RENDERING_JSON.contains(part));
+                keyed.push(Opt {
+                    flag: opt.flag.clone(),
+                    value: Some(kept.join(",").into()),
+                });
+                rendering.push(Opt {
+                    flag: opt.flag.clone(),
+                    value: Some(shown.join(",").into()),
+                });
+            }
+            _ => keyed.push(opt.clone()),
+        }
+    }
+    (keyed, rendering)
+}
+
 /// Classifies one rustc command line. `Err` holds the passthrough reason.
 ///
 /// # Errors

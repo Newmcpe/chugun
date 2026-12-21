@@ -928,3 +928,39 @@ fn macro_dylib_with_a_forbidden_literal_is_not_attested() {
     assert!(denied.detail.contains("forty_two"), "{}", denied.detail);
     assert_eq!(run_with("not_in_the_dylib").event, "miss-published");
 }
+
+#[test]
+fn the_front_end_thread_count_stays_out_of_the_key() {
+    let Some(nightly) = rustc(NIGHTLY) else {
+        return;
+    };
+    let lab = Lab::new(nightly);
+    lab.write("t/src/lib.rs", "pub fn f() -> u32 { 1 }\n");
+    assert_eq!(
+        lab.unit("t").arg("-Zthreads=4").run().event,
+        "miss-published"
+    );
+    assert_eq!(lab.unit("t").run().event, "hit");
+    assert_eq!(lab.unit("t").args(&["-Z", "threads=8"]).run().event, "hit");
+}
+
+#[test]
+fn rendering_options_split_only_a_record_with_diagnostics() {
+    let lab = stable_lab();
+    lab.write("c/src/lib.rs", "pub fn f() -> u32 { 1 }\n");
+    let clean = lab.unit("c").arg("--diagnostic-width=80").run();
+    assert_eq!(clean.event, "miss-published", "{}", clean.detail);
+    assert_eq!(
+        lab.unit("c").arg("--diagnostic-width=120").run().event,
+        "hit"
+    );
+
+    lab.write("w/src/lib.rs", "pub fn f() { let unused = 1; }\n");
+    let narrow = || lab.unit("w").arg("--diagnostic-width=80").run();
+    assert_eq!(narrow().event, "miss-published");
+    let wide = lab.unit("w").arg("--diagnostic-width=120").run();
+    assert_ne!(wide.event, "hit");
+    let again = narrow();
+    assert_eq!(again.event, "hit");
+    assert!(again.stderr.contains("unused variable"));
+}

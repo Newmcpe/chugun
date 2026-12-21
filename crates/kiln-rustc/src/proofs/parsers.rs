@@ -113,6 +113,34 @@ proptest! {
     }
 
     #[test]
+    fn only_the_rendering_options_leave_the_key(
+        width in proptest::option::of(1u32..400),
+        ansi in any::<bool>(),
+        short in any::<bool>(),
+        urls in any::<bool>(),
+        share in any::<bool>(),
+    ) {
+        let unit = |rendered: bool| {
+            let mut json = vec!["artifacts", "future-incompat"];
+            let mut argv: Vec<OsString> = ["--crate-name=a", "--crate-type=lib", "--out-dir=o", "--emit=dep-info,metadata", "a.rs"]
+                .iter().map(OsString::from).collect();
+            if rendered {
+                if ansi { json.insert(0, "diagnostic-rendered-ansi"); }
+                if short { json.push("diagnostic-short"); }
+                if let Some(width) = width { argv.push(format!("--diagnostic-width={width}").into()); }
+                if urls { argv.push("-Zterminal-urls=yes".into()); }
+            }
+            if share { argv.push("-Zshare-generics=y".into()); }
+            argv.push(format!("--json={}", json.join(",")).into());
+            args::split_rendering(&args::classify(&argv).unwrap().opts).0
+        };
+        let plain = unit(false);
+        let keyed = unit(true);
+        prop_assert_eq!(format!("{keyed:?}"), format!("{plain:?}"));
+        prop_assert_eq!(plain.iter().any(|o| o.flag == "-Z"), share);
+    }
+
+    #[test]
     fn classify_never_panics(argv in vec("(-{0,2}[a-zé=:,.\\- ]{0,6})", 0..8)) {
         let argv: Vec<OsString> = argv.into_iter().map(OsString::from).collect();
         let _ = args::classify(&argv);
