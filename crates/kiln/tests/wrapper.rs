@@ -2,6 +2,7 @@ mod lab;
 
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 
 use lab::{Lab, NIGHTLY, STABLE, rustc};
 
@@ -255,6 +256,41 @@ fn blob_ids(record: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_static_library_of_a_native_directory_is_part_of_the_key() {
+    let lab = stable_lab();
+    lab.write("p/src/lib.rs", "pub fn f() {}\n");
+    let native = lab.work().join("native");
+    let archive = |text: &str| {
+        lab.write("c.txt", text);
+        fs::create_dir_all(&native).unwrap();
+        let _ = fs::remove_file(native.join("libc1.a"));
+        let made = Command::new("ar")
+            .arg("rcS")
+            .arg(native.join("libc1.a"))
+            .arg(lab.work().join("c.txt"))
+            .status()
+            .unwrap();
+        assert!(made.success());
+    };
+    let build = |name: &str| {
+        let dir = format!("native={}", native.display());
+        lab.unit("p").args(&["-L", &dir, "-l", name]).run()
+    };
+    archive("one");
+    let first = build("static=c1");
+    assert_eq!(first.event, "miss-published", "{}", first.detail);
+    assert_eq!(build("static=c1").event, "hit");
+    archive("two");
+    assert_eq!(build("static=c1").event, "miss-published");
+    let elsewhere = build("static=nowhere");
+    assert!(
+        elsewhere.detail.contains("static-native-library"),
+        "{}",
+        elsewhere.detail
+    );
+}
+
+#[test]
 fn unsupported_invocations_run_plain_rustc() {
     let lab = stable_lab();
     lab.write("bin/src/lib.rs", "fn main() {}\n");
@@ -391,7 +427,7 @@ fn app_unit(lab: &Lab) -> lab::Unit<'_> {
 
 #[test]
 fn a_pure_macro_is_cached_on_stable_and_an_impure_one_is_not() {
-    let lab = stable_lab();
+    let lab = stable_lab().unwatched();
     macro_chain(&lab);
     let first = app_unit(&lab).run();
     assert_eq!(first.event, "miss-published", "{}", first.detail);
@@ -408,7 +444,7 @@ fn a_pure_macro_is_cached_on_stable_and_an_impure_one_is_not() {
 
 #[test]
 fn a_macro_that_plain_rustc_built_is_not_attested_by_the_source_check() {
-    let lab = stable_lab();
+    let lab = stable_lab().unwatched();
     lab.write("pm/src/lib.rs", &macro_source(42));
     lab.write("app/src/lib.rs", "pub fn f() -> u32 { pm::forty_two!() }\n");
     lab.unit("pm").proc_macro().build_plain();
@@ -419,6 +455,181 @@ fn a_macro_that_plain_rustc_built_is_not_attested_by_the_source_check() {
 
     lab.unit("pm").proc_macro().run();
     assert_eq!(unit.run().event, "miss-published");
+}
+
+/// A macro that evaluates `body`, an expression of a type that prints as a literal.
+fn reading_macro(body: &str) -> String {
+    format!(
+        "extern crate proc_macro;\nuse proc_macro::TokenStream;\n\
+         #[proc_macro]\npub fn read(_: TokenStream) -> TokenStream {{\n\
+         let value: usize = {{ {body} }};\n\
+         value.to_string().parse().unwrap()\n}}\n\
+         #[proc_macro]\npub fn idle(_: TokenStream) -> TokenStream {{ \"0\".parse().unwrap() }}\n"
+    )
+}
+
+fn watched_labs() -> Vec<Lab> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let nightly = rustc(NIGHTLY).map(Lab::new);
+    [Some(stable_lab()), nightly]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Builds a unit that calls `pm::read!()` and one that only loads the macro. Returns the events.
+fn run_reader(lab: &Lab, env: &[(&str, &str)]) -> (String, String) {
+    lab.write("app/src/lib.rs", "pub fn f() -> usize { pm::read!() }\n");
+    lab.write("idle/src/lib.rs", "pub fn f() -> usize { pm::idle!() }\n");
+    let run = |name: &str| {
+        let mut unit = lab.unit(name).externs("pm", "pm", "dylib");
+        for (k, v) in env {
+            unit = unit.env(k, v);
+        }
+        let ran = unit.run();
+        assert!(ran.ok, "{}", ran.stderr);
+        ran.event
+    };
+    (run("app"), run("idle"))
+}
+
+#[test]
+fn what_a_macro_reads_is_a_read_of_the_record() {
+    let env_body = "std::env::var(\"ANSWER\").map_or(0, |v| v.len())";
+    for lab in watched_labs() {
+        let file = lab.work().join("world/data.txt");
+        let dir = file.parent().unwrap().to_owned();
+        let read = format!("std::fs::read({file:?}).map_or(0, |b| b.len())");
+        let list = format!("std::fs::read_dir({dir:?}).unwrap().count()");
+        let probe = format!("usize::from(std::path::Path::new({file:?}).exists())");
+        let published = ("miss-published".to_owned(), "miss-published".to_owned());
+        let hit = ("hit".to_owned(), "hit".to_owned());
+        let moved = ("miss-published".to_owned(), "hit".to_owned());
+
+        lab.write("pm/src/lib.rs", &reading_macro(env_body));
+        lab.unit("pm").proc_macro().run();
+        assert_eq!(run_reader(&lab, &[("ANSWER", "a")]), published);
+        assert_eq!(run_reader(&lab, &[("ANSWER", "a")]), hit);
+        assert_eq!(run_reader(&lab, &[("ANSWER", "bb")]), moved, "a variable");
+        assert_eq!(run_reader(&lab, &[]), moved, "an unset variable");
+
+        for (body, what) in [(&read, "a file"), (&list, "a listing"), (&probe, "a probe")] {
+            lab.write("world/data.txt", "one");
+            lab.write("pm/src/lib.rs", &reading_macro(body));
+            lab.unit("pm").proc_macro().run();
+            assert_eq!(run_reader(&lab, &[]), published, "{what}");
+            assert_eq!(run_reader(&lab, &[]), hit, "{what}");
+            match what {
+                "a file" => lab.write("world/data.txt", "three"),
+                "a listing" => lab.write("world/more.txt", ""),
+                _ => lab.remove("world/data.txt"),
+            }
+            assert_eq!(run_reader(&lab, &[]), moved, "{what} changed");
+        }
+    }
+}
+
+#[test]
+fn a_macro_that_looks_at_the_clock_or_writes_is_cached_only_where_it_stays_idle() {
+    for lab in watched_labs() {
+        let out = lab.work().join("written");
+        for body in [
+            "std::time::SystemTime::now().elapsed().map_or(1, |_| 1)".to_owned(),
+            format!("std::fs::write({out:?}, \"x\").map_or(0, |()| 1)"),
+        ] {
+            lab.write("pm/src/lib.rs", &reading_macro(&body));
+            lab.unit("pm").proc_macro().run();
+            let (reader, idle) = run_reader(&lab, &[]);
+            assert_eq!(
+                (reader.as_str(), idle.as_str()),
+                ("miss-unpublished", "miss-published")
+            );
+            let (reader, idle) = run_reader(&lab, &[]);
+            assert_eq!(
+                (reader.as_str(), idle.as_str()),
+                ("miss-unpublished", "hit")
+            );
+        }
+    }
+}
+
+/// `sol!` of alloy works like this macro: it finds a file from `CARGO_MANIFEST_DIR` and names it
+/// to rustc by its full path. Two worktrees share the unit only when their own files are equal.
+#[test]
+fn a_file_below_the_manifest_directory_is_read_in_each_worktree() {
+    for lab in watched_labs() {
+        let pm = lab.registry_package("pm", "1.0.0");
+        fs::create_dir_all(pm.join("src")).unwrap();
+        fs::write(
+            pm.join("src/lib.rs"),
+            "extern crate proc_macro;\nuse proc_macro::TokenStream;\n#[proc_macro]\n\
+             pub fn size(_: TokenStream) -> TokenStream {\n\
+             let dir = std::path::PathBuf::from(std::env::var_os(\"CARGO_MANIFEST_DIR\").unwrap());\n\
+             let file = dir.join(\"abi.json\").canonicalize().unwrap();\n\
+             let size = std::fs::read(&file).unwrap().len();\n\
+             format!(\"{{ const _: &[u8] = include_bytes!({file:?}); {size} }}\").parse().unwrap() }\n",
+        )
+        .unwrap();
+        lab.unit("pm")
+            .proc_macro()
+            .source(&pm.join("src/lib.rs"))
+            .run();
+        let list = lab.home().join("allow.toml");
+        fs::write(
+            &list,
+            "[[macro]]\nname = \"pm\"\nversion = \"1.0.0\"\nclass = \"located\"\n",
+        )
+        .unwrap();
+        let build = |tree: &str| {
+            let root = lab.work().join(tree);
+            let out = root.join("target/debug/deps");
+            let ran = lab
+                .unit("app")
+                .externs("pm", "pm", "dylib")
+                .source(Path::new("src/lib.rs"))
+                .cwd(&root)
+                .out(&out)
+                .env("CARGO_MANIFEST_DIR", root.to_str().unwrap())
+                .env("KILN_ALLOWLIST", list.to_str().unwrap())
+                .run();
+            assert!(ran.ok, "{}", ran.stderr);
+            (
+                ran.event,
+                fs::read_to_string(out.join("app-app.d")).unwrap(),
+            )
+        };
+        for tree in ["one", "two", "three"] {
+            lab.write(
+                &format!("{tree}/src/lib.rs"),
+                "pub fn f() -> usize { pm::size!() }\n",
+            );
+            lab.write(
+                &format!("{tree}/abi.json"),
+                if tree == "three" { "{ }" } else { "{}" },
+            );
+        }
+        assert_eq!(build("one").0, "miss-published");
+        let (event, dep_info) = build("two");
+        assert_eq!(event, "hit", "an equal file");
+        let own = lab.work().join("two/abi.json");
+        assert!(dep_info.contains(own.to_str().unwrap()), "{dep_info}");
+        assert!(!dep_info.contains("/one/"), "{dep_info}");
+        assert_eq!(build("three").0, "miss-published", "another file");
+        lab.write("two/abi.json", "{  }");
+        assert_ne!(build("two").0, "hit", "an edited file");
+
+        lab.write("one/abi.json", "{}");
+        fs::write(&list, "").unwrap();
+        assert_eq!(build("one").0, "miss-published");
+        lab.write("two/abi.json", "{}");
+        assert_ne!(
+            build("two").0,
+            "hit",
+            "without a review the unit stays in its worktree"
+        );
+    }
 }
 
 #[test]
@@ -462,7 +673,7 @@ fn proc_macro_closure_needs_an_allowlist_entry_on_nightly() {
     let Some(nightly) = rustc(NIGHTLY) else {
         return;
     };
-    let lab = Lab::new(nightly);
+    let lab = Lab::new(nightly).unwatched();
     chain(&lab, &impure_macro_source(42));
     let denied = app_unit(&lab).run();
     assert_eq!(denied.event, "miss-unpublished");
@@ -495,7 +706,7 @@ fn a_macro_that_names_no_world_api_needs_no_entry() {
     let Some(nightly) = rustc(NIGHTLY) else {
         return;
     };
-    let lab = Lab::new(nightly);
+    let lab = Lab::new(nightly).unwatched();
     lab.write(
         "pm/Cargo.toml",
         "[package]\nname = \"pm\"\nversion = \"0.1.0\"\n\n[lib]\nproc-macro = true\n",
@@ -523,7 +734,7 @@ fn a_char_literal_does_not_hide_the_read_of_a_macro() {
     let Some(nightly) = rustc(NIGHTLY) else {
         return;
     };
-    let lab = Lab::new(nightly);
+    let lab = Lab::new(nightly).unwatched();
     lab.write(
         "pm/Cargo.toml",
         "[package]\nname = \"pm\"\nversion = \"0.1.0\"\n\n[lib]\nproc-macro = true\n",
@@ -557,7 +768,7 @@ fn the_source_check_finds_the_crate_root_after_the_inputs_of_a_driver() {
     let Some(nightly) = rustc(NIGHTLY) else {
         return;
     };
-    let lab = Lab::new(nightly);
+    let lab = Lab::new(nightly).unwatched();
     lab.write(
         "pm/Cargo.toml",
         "[package]\nname = \"pm\"\nversion = \"0.1.0\"\n\n[lib]\nproc-macro = true\n",
@@ -640,7 +851,7 @@ fn registry_macros_come_only_from_the_global_allowlist() {
     let Some(nightly) = rustc(NIGHTLY) else {
         return;
     };
-    let lab = Lab::new(nightly);
+    let lab = Lab::new(nightly).unwatched();
     registry_chain(&lab);
     lab.write("kiln.toml", "[[workspace-macro]]\nname = \"pm\"\n");
     let denied = app_unit(&lab).run();
@@ -663,7 +874,7 @@ fn manifest_reading_macro_keys_on_the_manifest() {
     let Some(nightly) = rustc(NIGHTLY) else {
         return;
     };
-    let lab = Lab::new(nightly);
+    let lab = Lab::new(nightly).unwatched();
     registry_chain(&lab);
     let listed = write_registry_allowlist(&lab, "manifest");
     let manifest_dir = lab.work().join("app");
@@ -1035,7 +1246,7 @@ fn macro_dylib_with_a_forbidden_literal_is_not_attested() {
     let Some(nightly) = rustc(NIGHTLY) else {
         return;
     };
-    let lab = Lab::new(nightly);
+    let lab = Lab::new(nightly).unwatched();
     registry_chain(&lab);
     let list = lab.home().join("forbid.toml");
     let run_with = |literal: &str| {

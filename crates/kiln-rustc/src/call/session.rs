@@ -32,6 +32,17 @@ pub struct Session<'a> {
 }
 
 impl Session<'_> {
+    /// The same call with other roots.
+    #[must_use]
+    pub fn with_roots<'b>(&'b self, roots: &'b Roots) -> Session<'b> {
+        Session {
+            roots,
+            out_dir: self.out_dir.clone(),
+            incremental: self.incremental.clone(),
+            ..*self
+        }
+    }
+
     /// The side file sits next to the metadata path of the unit, whatever the unit emits.
     #[must_use]
     pub fn sidecar_name(&self) -> Option<String> {

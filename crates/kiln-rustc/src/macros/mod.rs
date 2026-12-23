@@ -1,5 +1,6 @@
 pub mod allowlist;
 pub mod manifest;
+pub mod observe;
 pub mod reach;
 pub mod scan;
 

@@ -4,6 +4,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use kiln_watch::word;
+
 const MH_MAGIC_64: u32 = 0xfeed_facf;
 const HEADER: usize = 32;
 const LC_REQ_DYLD: u32 = 0x8000_0000;
@@ -72,11 +74,6 @@ fn in_shared_cache(command: &[u8]) -> bool {
     let name = name.split(|b| *b == 0).next().unwrap_or_default();
     std::str::from_utf8(name)
         .is_ok_and(|n| !n.contains("/../") && SHARED_CACHE.iter().any(|p| n.starts_with(p)))
-}
-
-fn word(bytes: &[u8], at: usize) -> Option<u32> {
-    let slice = bytes.get(at..at.checked_add(4)?)?;
-    Some(u32::from_le_bytes(slice.try_into().ok()?))
 }
 
 #[cfg(test)]

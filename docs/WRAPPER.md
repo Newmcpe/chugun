@@ -37,7 +37,7 @@ The wrapper caches a rustc call only when all of these hold.
 
 - The crate type is `lib` or `rlib`, or the unit is an executable: `--crate-type bin`, or a test harness (`--test`, which has no crate type). See "Executables". On macOS a `proc-macro` crate is cached too, under the rules of an executable. Its output is the dylib.
 - `--emit` lists only `link`, `metadata` and `dep-info`, and includes `dep-info`.
-- Every flag is known. `-C lto`, `-C target-cpu=native`, profile flags and `-l static` pass through.
+- Every flag is known. `-C lto`, `-C target-cpu=native` and profile flags pass through. A `-l static` library must be a `.a` file in a `-L native` directory. K1 holds each such file.
 - A `-L` kind other than `dependency`, `crate` and `native` (including a bare `-L dir`) runs plain rustc. So does `--sysroot`.
 - Only these `-Z` flags are known: `unstable-options`, `macro-backtrace`, `binary-dep-depinfo`, `threads`, `checksum-hash-algorithm`, `embed-metadata`, `share-generics`, `cache-proc-macros` and `terminal-urls`, and `codegen-backend` with a plain backend name. Cargo adds `-Z terminal-urls=yes` when its terminal shows links. The flag changes only the text of diagnostics, and the key holds it. A backend path runs plain rustc. The toolchain identity covers the backend libraries of the sysroot. `share-generics` changes only which generic instances a crate exports. A crate decides this from its own flag and from the metadata of the libraries that it loads, and the record reads those libraries. `cache-proc-macros` acts only when a compile reuses incremental state (`rustc_expand/src/proc_macro.rs`), and kiln does not publish such a compile. The lint level flags `--allow`, `--warn`, `--deny` and `--forbid` are known. `--jobs-frontend`, the new name of `-Z threads`, is known: it sets the number of threads of the rustc front end and is part of the key, as `-Z threads` is.
 - The environment holds no `DYLD_*` variable except `DYLD_FALLBACK_LIBRARY_PATH`, and no `LD_PRELOAD`.
@@ -70,8 +70,6 @@ These inputs make the call a pass-through, with the reason `policy:unbounded-lin
 - A `-C link-arg` or `-C link-args` value is not one of these forms: `-Wl,-dead_strip`, `-Wl,-export_dynamic`, `-Wl,-undefined,dynamic_lookup`, `-Wl,-headerpad,<number>`, `-Wl,-stack_size,<number>`, `-Wl,-rpath,<string>`. Other forms could read a file or change the search path.
 - A `-l` kind other than the default, `dylib` and `framework`, or a name that no native directory and no SDK file provides.
 - A linked dynamic library that is not an allowlisted proc macro (see "Publish gates").
-
-A `-l static` library passes through for every unit, as before.
 
 ### Linker inputs
 
@@ -241,7 +239,30 @@ The wrapper starts rustc with the environment that Cargo gave. It does not clear
 
 ## Proc macros
 
-A proc-macro dynamic library can reach a unit by `--extern` or by a `-L` directory.
+A proc-macro dynamic library can reach a unit by `--extern` or by a `-L` directory. kiln has two ways to bound what such a macro reads. On macOS it watches the macro. Elsewhere, and for a call under the clippy fence, it judges the code of the macro.
+
+### Watch
+
+On a miss, kiln puts a small library into the rustc process with `DYLD_INSERT_LIBRARIES` (`crates/kiln-watch/src/watch.c`). The library replaces the system functions that read or change the world. When the return address of a call lies in a proc-macro dylib, the library writes one line to a private log. A call of rustc itself gives no line. After the run, the lines become reads of the record.
+
+| Call of the macro | Read of the record |
+|---|---|
+| reads a variable | `env` |
+| opens a file, or asks whether it exists | `file` or `absent`, or the kind of a directory (`macro-stat/1`) |
+| lists a directory | names and kinds (`macro-list/1`) |
+| resolves links | the resulting path (`macro-real/1`) |
+| opens a file, in a macro whose sources name a detail such as `modified` | also size, mode and time (`macro-details/1`) |
+| writes, starts a process, reads the clock, lists all variables | none. The unit is not published, with the reason `the macro ... calls ...` |
+
+- A unit that loads a macro and never calls its reading part has no such read. It is cached, whatever the code of the macro could do.
+- The lines are complete, because a dylib reaches the world only through functions that it imports. kiln reads the symbol table of each loaded macro. Each import must be watched or be on the list of harmless functions (`crates/kiln-watch/src/imports.rs`). For another import, a stripped table or a direct system call, the macro must pass the allowlist.
+- The library removes its own variables at the start, so the linker does not load it. When the loader refuses the library, rustc runs again without it.
+- `KILN_WATCH=off` turns the watch off.
+- A watch adds about 10 ms to a rustc run on a miss. A hit needs no watch.
+
+A macro that reads `CARGO_MANIFEST_DIR` pins a workspace unit to its worktree, because the value could reach the output in a form that no check finds. A list entry of class `located` states that the macro uses the value only to find a file, and that it names the file to rustc by its full path, as `sol!` of alloy does. `with` lists the reviewed packages that the macro links. For such a unit, a full path below the working directory is a path of each worktree, so the record serves a worktree whose own file is equal. This does not apply when a source of the unit holds the path of the working directory as text.
+
+### Allowlist
 
 - Stable toolchain: each such library that rustc can load counts as a macro that ran. K1 holds the digest of each one. On a miss, rustc runs, and each macro must pass the allowlist, as on nightly.
 - Nightly toolchain: the wrapper does not decide before the run. A lookup runs first, and a hit needs the record reads to hold, among them the digest of each loaded macro library. On a miss, rustc runs, and the dynamic libraries in the binary dep-info (outside the sysroot) are the macros that ran. Each must pass the allowlist. If one does not, the wrapper publishes nothing, logs `miss-unpublished` with `reason=policy:proc-macro-not-allowlisted`, and counts the reason in `<store>/stats/fallbacks`.

@@ -248,6 +248,7 @@ dependencies = [
  "kiln-action",
  "kiln-fence",
  "kiln-store",
+ "kiln-watch",
  "memchr",
  "proptest",
  "ra-ap-rustc_lexer",
@@ -306,6 +307,14 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "kiln-watch"
+version = "0.1.0"
+dependencies = [
+ "kiln-action",
  "tempfile",
 ]
 

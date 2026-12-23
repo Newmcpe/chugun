@@ -22,6 +22,7 @@ kiln status
 | `kiln-rustc` | The rustc and Cargo adapter, with the `RUSTC_WRAPPER` entry point |
 | `kiln-action` | The compiler-agnostic action cache: two-phase keys, records, hit delivery, coordinator |
 | `kiln-store` | The content-addressed blob store |
+| `kiln-watch` | The library that observes the proc macros inside rustc on macOS |
 | `kiln-gc` | The collector of the store |
 | `kiln-sweep` | The collector of superseded Cargo build units |
 | `kiln-spec` | Speculative pre-runs of the next Cargo command |

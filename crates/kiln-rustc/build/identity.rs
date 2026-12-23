@@ -25,12 +25,16 @@ pub const SOURCES: &[&str] = &[
     "kiln-rustc/src/loader.rs",
     "kiln-rustc/src/macros/allowlist.rs",
     "kiln-rustc/src/macros/manifest.rs",
+    "kiln-rustc/src/macros/observe.rs",
     "kiln-rustc/src/macros/reach.rs",
     "kiln-rustc/src/macros/scan.rs",
     "kiln-rustc/src/path_mode.rs",
     "kiln-rustc/src/policy.rs",
     "kiln-rustc/src/publish.rs",
     "kiln-rustc/src/call/toolchain.rs",
+    "kiln-watch/src/imports.rs",
+    "kiln-watch/src/lib.rs",
+    "kiln-watch/src/watch.c",
 ];
 
 /// Hex SHA-256 over the name and the bytes of each file, length-prefixed.

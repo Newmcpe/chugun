@@ -18,6 +18,7 @@ use kiln_action::run;
 use kiln_action::services::Services;
 use kiln_action::snapshot::{Answer, Nanos, Snapshot};
 use kiln_action::worktree::Manifests;
+use kiln_watch::Watch;
 
 use crate::allowlist::Allowlist;
 use crate::args::{self, Emit, UnitKind};
@@ -29,6 +30,7 @@ use crate::key::{self, DriverKey, DriverKind};
 use crate::lineage::{Dependency, Lineage};
 use crate::link::{self, LinkInput};
 use crate::link_report::Scratch;
+use crate::macros::observe;
 use crate::manifest;
 use crate::members;
 use crate::path_mode::PathMode;
@@ -192,6 +194,7 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
         path_mode,
         (cargo_home.as_deref(), driver_binary),
     );
+    link::check_static_libraries(&unit, &cwd)?;
     let link = link_input(&unit, &toolchain, &cwd, &out_dir, &services)?;
     let allowlist = Allowlist::load(&cwd, cargo_home.clone()).map_err(internal(Stage::Setup))?;
     let gathered = gather::gather(&Gather {
@@ -465,6 +468,9 @@ fn with_lookup<T>(s: &Session<'_>, f: impl FnOnce(&Lookup<'_>) -> T) -> T {
         if spec.0 == publish::RENDERING_SPEC {
             return Some(publish::rendering_digest(&s.unit.opts));
         }
+        if spec.0.starts_with("macro-") {
+            return observe::digest_of(&spec.0, s.roots);
+        }
         let dir = std::env::var_os("CARGO_MANIFEST_DIR")?;
         manifest::input_digest(&spec.0, Path::new(&dir), s.cargo_home)
     };
@@ -616,6 +622,11 @@ fn run_and_publish(
     let mut unpublished =
         (clippy.is_some() && fence.is_none()).then_some(Unpublished::ClippyUnfenced);
     let before_line = |line: &[u8]| keep_dependencies(s, line, &p.gathered.dependencies);
+    let tool = |env: &[(OsString, OsString)]| -> Result<run::Run> {
+        let (stdin, slot) = (stdin_of(p)?, p.slot.handover()?);
+        run::tee(program, &run_args, env, stdin, slot, &before_line).context("start rustc")
+    };
+    let watch = watch(s, fence.is_none())?;
     let run = if let Some((program, args)) = &fence {
         let run = run::capture(program, args, stdin_of(p)?, p.slot.handover()?)
             .context("start clippy-driver")?;
@@ -624,18 +635,10 @@ fn run_and_publish(
             run
         } else {
             unpublished = Some(Unpublished::ClippyForked);
-            run::tee(
-                p.driver.unwrap_or(rustc),
-                &run_args,
-                stdin_of(p)?,
-                p.slot.handover()?,
-                &before_line,
-            )
-            .context("start rustc")?
+            tool(&[])?
         }
     } else {
-        let (stdin, slot) = (stdin_of(p)?, p.slot.handover()?);
-        run::tee(program, &run_args, stdin, slot, &before_line).context("start rustc")?
+        run_watched(watch.as_ref(), tool)?
     };
     let exit = if run.code == Some(0) { "ok" } else { "fail" };
     coord::trace::event(format_args!("exit {exit}"));
@@ -684,11 +687,39 @@ fn run_and_publish(
         run_start,
         dependencies: &p.gathered.dependencies,
         dylibs: &p.gathered.dylibs,
+        watched: watch.as_ref().and_then(Watch::events),
         link_report: scratch.as_ref().map(Scratch::path),
         clippy_conf: p.clippy_conf,
         rustc_dep_info: rustc_dep_info.as_deref(),
     };
     Ok(publish_miss(s, p, &miss, status))
+}
+
+/// The loader kills a process whose inserted library it refuses, before rustc starts. rustc then
+/// runs again without the library.
+fn run_watched(
+    watch: Option<&Watch>,
+    tool: impl Fn(&[(OsString, OsString)]) -> Result<run::Run>,
+) -> Result<run::Run> {
+    let Some(watch) = watch else {
+        return tool(&[]);
+    };
+    let run = tool(&watch.env())?;
+    if run.code != Some(0) && watch.events().is_none() {
+        return tool(&[]);
+    }
+    Ok(run)
+}
+
+/// Watches the macros of a unit that can load one. The fence of clippy starts the driver through
+/// a system program, which drops the variables that load the library.
+fn watch(s: &Session<'_>, unfenced: bool) -> Result<Option<Watch>> {
+    let off = std::env::var_os("KILN_WATCH").is_some_and(|v| v == "off");
+    if off || !unfenced || s.unit.externs.iter().all(|e| e.path.is_none()) {
+        return Ok(None);
+    }
+    let root = &s.services.root;
+    Watch::prepare(root, &s.toolchain.sysroot, &s.toolchain.host).context("watch the macros")
 }
 
 /// Cargo starts the dependents of a library when it reads the notice of its metadata, while the

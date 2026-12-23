@@ -14,6 +14,7 @@ use crate::args::Unit;
 const DELIVERED: &str = "delivered";
 
 /// The incremental state of one unit in one target directory.
+#[derive(Clone)]
 pub struct State {
     dir: PathBuf,
     /// The unit was never compiled or delivered here, so a compile reuses nothing. Its result

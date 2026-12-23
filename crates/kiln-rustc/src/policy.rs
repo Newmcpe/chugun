@@ -36,6 +36,7 @@ pub(crate) enum Unsupported {
     EmitKind(String),
     ExecutableEmit,
     NoDepInfo,
+    /// A static library that is not in a `-L native` directory.
     StaticNativeLibrary,
     LinkSearchKind(String),
     NoCrateName,

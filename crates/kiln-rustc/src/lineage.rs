@@ -40,6 +40,15 @@ impl Dependency {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sources(pub Vec<(PathBuf, Digest)>);
 
+impl Sources {
+    /// The crate root.
+    #[must_use]
+    pub fn root(&self) -> Option<&Path> {
+        let mut paths = self.0.iter().map(|(path, _)| path.as_path());
+        paths.find(|path| path.extension().is_some_and(|e| e == "rs"))
+    }
+}
+
 /// The answer of the source check for a macro.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Verdict {
@@ -97,6 +106,17 @@ impl Lineage {
         verdict: &Verdict,
     ) -> io::Result<()> {
         self.write(&self.file(dylib, &verdict_part(lists)), verdict)
+    }
+
+    /// A property of a library that depends only on its bytes and on this build of kiln.
+    pub fn remember(&self, library: &Digest, name: &str, find: impl FnOnce() -> bool) -> bool {
+        let file = self.file(library, &format!("{name}-{}", &PRODUCER[..16]));
+        read(&file).unwrap_or_else(|| {
+            let found = find();
+            // Best effort: without the entry the next unit asks again.
+            let _ = self.write(&file, &found);
+            found
+        })
     }
 
     fn file(&self, library: &Digest, part: &str) -> PathBuf {

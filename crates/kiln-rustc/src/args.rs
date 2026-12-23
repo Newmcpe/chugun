@@ -277,7 +277,6 @@ pub fn classify(args: &[OsString]) -> Result<Unit, Unsupported> {
         target: None,
     };
     let mut crate_types = Vec::new();
-    let mut has_static_lib = false;
     let mut out_dir = None;
     for opt in &unit.opts.clone() {
         let value = opt.value.as_deref().and_then(OsStr::to_str);
@@ -289,7 +288,6 @@ pub fn classify(args: &[OsString]) -> Result<Unit, Unsupported> {
             ("--emit", Some(v)) => unit.emit.extend(parse_emit(v)?),
             ("--extern", Some(v)) => unit.externs.push(Extern::parse(v)),
             ("-L", Some(v)) => unit.link_dirs.push(parse_link_dir(v)),
-            ("-l", Some(v)) => has_static_lib |= v.contains("static"),
             ("-C", Some(v)) => check_codegen(v, &mut unit)?,
             ("-Z", Some(v)) => check_z(v)?,
             (_, None) if opt.flag == "-L" || opt.flag == "--extern" => {
@@ -305,9 +303,6 @@ pub fn classify(args: &[OsString]) -> Result<Unit, Unsupported> {
     {
         let kind = dir.kind.clone().unwrap_or_default();
         return Err(Unsupported::LinkSearchKind(kind));
-    }
-    if has_static_lib {
-        return Err(Unsupported::StaticNativeLibrary);
     }
     if unit.crate_name.0.is_empty() {
         return Err(Unsupported::NoCrateName);

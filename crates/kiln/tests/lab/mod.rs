@@ -22,6 +22,7 @@ pub fn rustc(toolchain: &str) -> Option<PathBuf> {
 pub struct Lab {
     dir: TempDir,
     rustc: PathBuf,
+    watch: bool,
 }
 
 pub struct Ran {
@@ -36,7 +37,17 @@ impl Lab {
     pub fn new(rustc: PathBuf) -> Self {
         let dir = TempDir::new().unwrap();
         fs::create_dir(dir.path().join("work")).unwrap();
-        Self { dir, rustc }
+        Self {
+            dir,
+            rustc,
+            watch: true,
+        }
+    }
+
+    /// Runs without the observation of macros, as on Linux.
+    pub fn unwatched(mut self) -> Self {
+        self.watch = false;
+        self
     }
 
     pub fn work(&self) -> PathBuf {
@@ -183,6 +194,7 @@ impl Unit<'_> {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("KILN_STORE", &self.store)
             .env("KILN_STRICT", "1")
+            .env("KILN_WATCH", if self.lab.watch { "on" } else { "off" })
             .env("KILN_LOG_FILE", self.lab.log_path())
             .args(["--crate-name", name, "--edition=2021"])
             .arg(&self.source)

@@ -14,18 +14,26 @@ pub struct Run {
 /// Runs a tool and copies its output to ours while it runs, so the caller sees progress
 /// messages at the same time as with the plain tool. The tool reads `stdin` as its standard input.
 /// The tool inherits `handover` and keeps the slot behind it. The copy closes after the spawn.
-/// `before_line` sees each complete line of standard error before the caller does.
+/// The tool gets the variables of `env` in addition to ours. `before_line` sees each complete line of standard error before the caller does.
 ///
 /// # Errors
 /// Returns an error when the tool cannot be started.
 pub fn tee(
     program: &OsString,
     args: &[OsString],
+    env: &[(OsString, OsString)],
     stdin: Stdio,
     handover: SlotHandover,
     before_line: &(dyn Fn(&[u8]) + Sync),
 ) -> io::Result<Run> {
-    run(program, args, stdin, handover, Forward::Live(before_line))
+    run(
+        program,
+        args,
+        env,
+        stdin,
+        handover,
+        Forward::Live(before_line),
+    )
 }
 
 /// Runs a tool like `tee` but forwards nothing. The caller decides what reaches the output.
@@ -38,7 +46,7 @@ pub fn capture(
     stdin: Stdio,
     handover: SlotHandover,
 ) -> io::Result<Run> {
-    run(program, args, stdin, handover, Forward::Held)
+    run(program, args, &[], stdin, handover, Forward::Held)
 }
 
 /// Whether the output of the tool reaches the caller while the tool runs.
@@ -51,12 +59,14 @@ enum Forward<'a> {
 fn run(
     program: &OsString,
     args: &[OsString],
+    env: &[(OsString, OsString)],
     stdin: Stdio,
     handover: SlotHandover,
     forwarding: Forward<'_>,
 ) -> io::Result<Run> {
     let mut child = Command::new(program)
         .args(args)
+        .envs(env.iter().map(|(name, value)| (name, value)))
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

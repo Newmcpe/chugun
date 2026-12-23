@@ -276,6 +276,82 @@ pub struct Inputs<'a> {
     pub base: &'a BTreeSet<String>,
 }
 
+/// Names of the facts about a file beyond its content, its kind and its size.
+const DETAILS: &[&str] = &[
+    "accessed",
+    "atime",
+    "atime_nsec",
+    "created",
+    "ctime",
+    "ctime_nsec",
+    "mode",
+    "modified",
+    "mtime",
+    "mtime_nsec",
+    "permissions",
+    "readonly",
+];
+
+/// True unless the sources of the closure of `dylib` name no detail of a file.
+#[must_use]
+pub fn reads_details(dylib: &Digest, lineage: &Lineage) -> bool {
+    let Some(crates) = closure(dylib, lineage) else {
+        return true;
+    };
+    crates
+        .iter()
+        .flat_map(|sources| &sources.0)
+        .any(|(path, digest)| {
+            let rust = path.extension().is_some_and(|e| e == "rs");
+            rust && fs::read(path)
+                .ok()
+                .filter(|bytes| Digest::of(bytes) == *digest)
+                .and_then(|bytes| tokens(&String::from_utf8_lossy(&bytes)).ok())
+                .is_none_or(|toks| {
+                    toks.iter().enumerate().any(|(k, tok)| {
+                        matches!(tok, Token::Ident(word) if DETAILS.contains(&word.as_str()))
+                            && after_path_step(&toks, k)
+                    })
+                })
+        })
+}
+
+/// The registry packages that `dylib` links, as `name-version`.
+#[must_use]
+pub fn packages(
+    dylib: &Digest,
+    lineage: &Lineage,
+    cargo_home: Option<&Path>,
+) -> Option<BTreeSet<String>> {
+    let crates = closure(dylib, lineage)?;
+    let roots = crates.iter().filter_map(|sources| sources.root());
+    Some(
+        roots
+            .filter_map(|r| registry_package(r, cargo_home))
+            .collect(),
+    )
+}
+
+/// The sources of each crate that `dylib` links. `None` when kiln did not see each compile.
+fn closure(dylib: &Digest, lineage: &Lineage) -> Option<Vec<Sources>> {
+    let mut pending = vec![*dylib];
+    let mut seen = BTreeSet::new();
+    let mut found = Vec::new();
+    while let Some(library) = pending.pop() {
+        if seen.insert(library) {
+            found.push(lineage.sources(&library)?);
+            let dependencies = lineage.dependencies(&library)?;
+            pending.extend(
+                dependencies
+                    .iter()
+                    .filter(|d| !d.is_macro())
+                    .map(|d| d.digest),
+            );
+        }
+    }
+    Some(found)
+}
+
 /// Accepts a proc macro when no crate that its dylib links, except the reviewed base
 /// libraries, names a construct that reads the world. The lineage names these crates and the
 /// files that rustc read for each one, with their digests. The check reads the same bytes.
@@ -292,11 +368,7 @@ pub fn pure(dylib: &Digest, inputs: &Inputs<'_>) -> Result<(), Refused> {
         }
         let unknown = || Refused::unknown(format!("kiln did not see the compile of {name}"));
         let sources = inputs.lineage.sources(&library).ok_or_else(unknown)?;
-        let (root, _) = sources
-            .0
-            .iter()
-            .find(|(path, _)| path.extension().is_some_and(|e| e == "rs"))
-            .ok_or_else(unknown)?;
+        let root = sources.root().ok_or_else(unknown)?;
         let package = registry_package(root, inputs.cargo_home);
         if package.is_none_or(|p| !inputs.base.contains(&p)) {
             check_sources(&sources, &name, &mut findings)?;

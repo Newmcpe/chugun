@@ -48,3 +48,5 @@ crates/kiln-seccomp/src/ crates/kiln-fence/tests/seccomp.rs docs/FENCE.md
 crates/kiln-rustc/src/incremental.rs crates/kiln/tests/wrapper.rs docs/VERIFICATION.md
 crates/kiln-rustc/src/lineage.rs crates/kiln/tests/wrapper.rs docs/VERIFICATION.md
 crates/kiln-rustc/src/macros/scan.rs crates/kiln-rustc/src/loader.rs crates/kiln/tests/wrapper.rs docs/ZERO_CONFIG.md
+crates/kiln-watch/src/ crates/kiln/tests/wrapper.rs crates/kiln-watch/src/imports.rs
+crates/kiln-rustc/src/macros/observe.rs crates/kiln/tests/wrapper.rs docs/VERIFICATION.md

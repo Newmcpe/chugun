@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::args::{LinkDir, Opt, Unit};
-use crate::policy::RustcPolicy;
+use crate::policy::{RustcPolicy, Unsupported};
 use crate::toolchain::Toolchain;
 use kiln_action::digest::{Digest, KeyHasher};
 use kiln_action::roots::absolute;
@@ -52,6 +52,44 @@ pub fn identify(
     Ok(LinkInput {
         identity: h.finish(),
     })
+}
+
+/// rustc copies a static library into the rlib or links it. The key holds each `.a` file in the
+/// `-L native` directories, so the library must be one of them.
+///
+/// # Errors
+/// Returns the policy that makes the call a pass-through.
+pub fn check_static_libraries(unit: &Unit, cwd: &Path) -> Result<(), RustcPolicy> {
+    let named = unit.opts.iter().filter(|o| o.flag == "-l");
+    for name in named.filter_map(|o| static_library(o.value_str())) {
+        if static_file(&unit.link_dirs, cwd, &name).is_none() {
+            return Err(RustcPolicy::Unsupported(Unsupported::StaticNativeLibrary));
+        }
+    }
+    Ok(())
+}
+
+/// The file name of the library in `static[:modifiers]=name[:rename]`.
+fn static_library(spec: &str) -> Option<String> {
+    let (kind, name) = spec.split_once('=')?;
+    let (kind, modifiers) = kind.split_once(':').unwrap_or((kind, ""));
+    let name = name.split(':').next().unwrap_or(name);
+    if !kind.starts_with("static") {
+        return None;
+    }
+    let verbatim = modifiers.split(',').any(|m| m == "+verbatim");
+    Some(if verbatim {
+        name.to_owned()
+    } else {
+        format!("lib{name}.a")
+    })
+}
+
+fn static_file(dirs: &[LinkDir], cwd: &Path, file: &str) -> Option<PathBuf> {
+    dirs.iter()
+        .filter(|d| d.is_native_dir())
+        .map(|d| absolute(cwd, &d.path).join(file))
+        .find(|p| p.is_file() && p.extension().is_some_and(|e| e == "a"))
 }
 
 fn check_target(unit: &Unit, toolchain: &Toolchain) -> Result<(), RustcPolicy> {
@@ -220,7 +258,7 @@ fn sdk_identity(h: &mut KeyHasher, sdk: &Path, cache: &DigestCache) -> Result<()
     Ok(())
 }
 
-/// A `-l` library comes from a `-L native` directory, whose files the key covers, or from
+/// `check_static_libraries` covers a static library. Another `-l` library comes from a `-L native` directory, whose files the key covers, or from
 /// the SDK, whose file joins the identity. Any other name could resolve to an unknown file.
 fn named_libraries(
     h: &mut KeyHasher,
@@ -229,7 +267,8 @@ fn named_libraries(
     sdk: &Path,
     cache: &DigestCache,
 ) -> Result<(), RustcPolicy> {
-    for opt in unit.opts.iter().filter(|o| o.flag == "-l") {
+    let dynamic = |o: &&Opt| o.flag == "-l" && static_library(o.value_str()).is_none();
+    for opt in unit.opts.iter().filter(dynamic) {
         let (framework, name) = library_name(opt.value_str())?;
         let found = if framework {
             framework_file(sdk, name)

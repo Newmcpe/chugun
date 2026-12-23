@@ -13,6 +13,8 @@ use crate::depinfo::{self, ChecksumFault, DepInfo};
 use crate::key;
 use crate::lineage::{self, Dependency, Lineage, Sources};
 use crate::link_report::LinkReport;
+use crate::macros::observe::{self, Fault};
+use crate::macros::scan;
 use crate::manifest;
 use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
@@ -31,6 +33,7 @@ use kiln_action::run::Run;
 use kiln_action::settle::{self, Unsettled};
 use kiln_action::snapshot::{Answer, Batch, Fingerprint, Nanos, Refusal, Snapshot, Stamps, reread};
 use kiln_action::swap;
+use kiln_watch::{Access, Event};
 
 pub struct Miss<'a> {
     pub allowlist: &'a Allowlist,
@@ -44,6 +47,8 @@ pub struct Miss<'a> {
     pub dependencies: &'a [Dependency],
     /// The dynamic libraries that rustc could load. Only the stable gate uses them.
     pub dylibs: &'a BTreeSet<PathBuf>,
+    /// The calls of the macros. `None` when rustc ran without a watch.
+    pub watched: Option<Vec<Event>>,
     /// The file that `ld -dependency_info` wrote. Set for executables.
     pub link_report: Option<&'a Path>,
     /// The answer of the clippy configuration lookup before the run. Set for clippy calls.
@@ -95,6 +100,11 @@ pub enum Unpublished {
     DiagnosticFile,
     /// The compile reused incremental state, or it follows an edit of a delivered unit.
     Edited,
+    /// A macro did something that no read describes, such as a write or a look at the clock.
+    MacroEffect {
+        image: PathBuf,
+        what: String,
+    },
     /// The strip tool failed. rustc gives only a warning and keeps the file as it is.
     NotStripped,
 }
@@ -148,6 +158,9 @@ impl fmt::Display for Unpublished {
                 f.write_str("a diagnostic names a file under the target directory")
             }
             Self::Edited => f.write_str("an incremental compile after an edit"),
+            Self::MacroEffect { image, what } => {
+                write!(f, "the macro {} calls {what}", image.display())
+            }
             Self::NotStripped => f.write_str("the strip tool failed"),
         }
     }
@@ -211,6 +224,9 @@ type Gate<T> = std::result::Result<T, Stop>;
 /// Returns an error when a store write fails. A gate failure is `Skipped`, not an error.
 pub fn publish(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Result<Published> {
     let _store = Coord::open(&s.services.root)?.gc_shared()?;
+    let roots = s.roots.clone().all_paths();
+    let located = s.with_roots(&roots);
+    let s = if locates_only(s, m) { &located } else { s };
     match build_record(s, k1, m) {
         Ok(record) => {
             s.services.actions.publish(&record)?;
@@ -247,6 +263,7 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     }
     link_reads(s, m, &mut reads)?;
     let readers = macro_readers(s, m, dep_info, &read_digests)?;
+    reads.extend(observed_reads(s, m)?);
     reads.extend(twin_absence(s, dep_info));
     reads.extend(absence_facts(s, dep_info));
     reads.extend(env_facts(s, dep_info));
@@ -577,6 +594,82 @@ fn link_reads(s: &Session<'_>, m: &Miss<'_>, reads: &mut Vec<Read>) -> Gate<()> 
     Ok(())
 }
 
+/// True when a watch sees each read of the macro.
+fn observable(lineage: &Lineage, dylib: &Path, digest: &Digest) -> bool {
+    lineage.remember(digest, "imports", || {
+        kiln_watch::unknown_import(dylib).is_none()
+    })
+}
+
+/// The reads that the macros of this run made. A macro that did nothing in this unit has none,
+/// whatever its code could do.
+fn observed_reads(s: &Session<'_>, m: &Miss<'_>) -> Gate<Vec<Read>> {
+    let Some(events) = &m.watched else {
+        return Ok(Vec::new());
+    };
+    let lineage = Lineage::new(s.services);
+    let scene = observe::Scene {
+        services: s.services,
+        roots: s.roots,
+        cwd: s.cwd,
+        unchanged: &|path| m.snapshot.unchanged(path, m.run_start),
+        reads_details: &|image| {
+            let digest = s.services.digests.answer(image);
+            let Answer::Have(digest) = digest else {
+                return true;
+            };
+            lineage.remember(&digest, "details", || {
+                scan::reads_details(&digest, &lineage)
+            })
+        },
+        locates_only: &|image| s.path_mode == PathMode::Remapped && locates(s, m, image),
+    };
+    observe::reads(events, &scene).map_err(|fault| match fault {
+        Fault::Effect { image, what } => Unpublished::MacroEffect { image, what }.into(),
+        Fault::Raced(path) => Unpublished::Raced(path).into(),
+        Fault::Unreadable(path) => Unpublished::FileUnreadable(path).into(),
+    })
+}
+
+/// True when the macro is reviewed to use `CARGO_MANIFEST_DIR` only for paths of files that it
+/// reads and names to rustc.
+fn locates(s: &Session<'_>, m: &Miss<'_>, image: &Path) -> bool {
+    let Answer::Have(digest) = s.services.digests.answer(image) else {
+        return false;
+    };
+    m.allowlist.locates(&Macro {
+        dylib: image,
+        digest,
+        cwd: s.cwd,
+        lineage: &Lineage::new(s.services),
+    })
+}
+
+/// True when each absolute path below the working directory comes from `CARGO_MANIFEST_DIR`, so
+/// the same source names another file in another worktree. A literal path in a source names the
+/// same file in each worktree, and then the unit keeps its paths.
+fn locates_only(s: &Session<'_>, m: &Miss<'_>) -> bool {
+    let reads_dir = |e: &&Event| e.access == Access::Env("CARGO_MANIFEST_DIR".into());
+    let events = m.watched.as_deref().unwrap_or_default();
+    let images: BTreeSet<&PathBuf> = events.iter().filter(reads_dir).map(|e| &e.image).collect();
+    if s.path_mode != PathMode::Remapped
+        || images.is_empty()
+        || !images.iter().all(|image| locates(s, m, image))
+    {
+        return false;
+    }
+    let Some(info) = fs::read(s.out_dir.join(dep_info_name(s)))
+        .ok()
+        .and_then(|text| DepInfo::parse(&text))
+    else {
+        return false;
+    };
+    let cwd = [RootName::new(session::CWD)];
+    info.files().iter().filter(|f| !is_library(f)).all(|file| {
+        fs::read(absolute(s.cwd, file)).is_ok_and(|text| !s.roots.contains_root_text(&text, &cwd))
+    })
+}
+
 /// With the dep-info proof, the loaded dynamic libraries are the proc macros that ran. On
 /// stable, each dynamic library that rustc could load counts as one. Each must pass the
 /// allowlist, or the result stays out of the store.
@@ -609,6 +702,9 @@ fn macro_readers(
         let Some(digest) = digests.get(dylib).copied() else {
             return Err(Unpublished::FileUnreadable(dylib.clone()).into());
         };
+        if m.watched.is_some() && observable(&lineage, dylib, &digest) {
+            continue;
+        }
         let loaded = Macro {
             dylib,
             digest,

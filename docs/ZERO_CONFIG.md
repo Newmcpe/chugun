@@ -6,6 +6,10 @@ This note states, for each class of call that kiln does not cache without config
 
 A record is sound when its key covers every input that can change the outputs. A proc macro and a workspace wrapper are code that runs inside the compile. kiln caches such code only when kiln can bound what it reads. The bound comes from a review (the global list), a declaration (`kiln.toml`), or a check that kiln runs itself.
 
+## Proc macro on macOS
+
+Answer: yes, with no list and no source check. kiln watches the calls of the macro while rustc runs, and each read becomes a read of the record. See `docs/WRAPPER.md`, "Watch". The next section applies where no watch runs: on Linux, and for a call under the clippy fence.
+
 ## Workspace proc macro and registry macro that the list does not name
 
 Answer: yes, with a source check, for a macro that does no I/O. Configuration stays as a fallback.

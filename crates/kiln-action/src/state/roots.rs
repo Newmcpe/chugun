@@ -42,6 +42,7 @@ enum RelativeOnly {
     Replaced,
 }
 
+#[derive(Clone)]
 pub struct Roots {
     entries: Vec<(RootName, PathBuf)>,
     cwd: PathBuf,
@@ -76,6 +77,14 @@ impl Roots {
         self
     }
 
+    /// Lifts [`Roots::relative_only`]. For a call whose absolute paths under that root come from
+    /// the environment, not from a literal.
+    #[must_use]
+    pub fn all_paths(mut self) -> Self {
+        self.relative_only = None;
+        self
+    }
+
     /// Makes an environment value that is an absolute path under the named root hash as its
     /// token path. Such a value differs only by the directory of the build. A path that ends
     /// in an output is found by the leak check, which pins the root.
@@ -106,8 +115,8 @@ impl Roots {
         }
     }
 
-    fn skipped(&self, name: &RootName, include_relative_only: bool) -> bool {
-        !include_relative_only && self.relative_only.as_ref() == Some(name)
+    fn skipped(&self, name: &RootName, relative_only: RelativeOnly) -> bool {
+        relative_only == RelativeOnly::Kept && self.relative_only.as_ref() == Some(name)
     }
 
     #[must_use]
@@ -120,10 +129,25 @@ impl Roots {
 
     #[must_use]
     pub fn tokenize_path(&self, path: &Path) -> TokenPath {
-        let relative = path.is_relative();
+        let relative_only = if path.is_relative() {
+            RelativeOnly::Replaced
+        } else {
+            RelativeOnly::Kept
+        };
+        self.token_of(path, relative_only)
+    }
+
+    /// The token path of the place that `path` names, also under the relative-only root. For a
+    /// value that is only compared.
+    #[must_use]
+    pub fn locate(&self, path: &Path) -> TokenPath {
+        self.token_of(path, RelativeOnly::Replaced)
+    }
+
+    fn token_of(&self, path: &Path, relative_only: RelativeOnly) -> TokenPath {
         let abs = absolute(&self.cwd, path);
         for (name, root) in &self.entries {
-            if self.skipped(name, relative) {
+            if self.skipped(name, relative_only) {
                 continue;
             }
             if let Ok(rest) = abs.strip_prefix(root) {
@@ -171,7 +195,7 @@ impl Roots {
         }
         let mut out = text.to_vec();
         for (name, root) in &self.entries {
-            if self.skipped(name, relative_only == RelativeOnly::Replaced) {
+            if self.skipped(name, relative_only) {
                 continue;
             }
             out = replace_all(&out, root.as_os_str().as_bytes(), &name.marker());
@@ -224,6 +248,14 @@ impl Roots {
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct TokenPath(String);
+
+impl TokenPath {
+    /// Reads back the text of a token path.
+    #[must_use]
+    pub fn parse(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+}
 
 impl fmt::Display for TokenPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -8,6 +8,8 @@ All notable changes to `kiln` are documented here. The format follows
 
 ### Added
 
+- On macOS, kiln watches what each proc macro reads during a compile and keys the unit on it. Macros need no list entry any more, and a macro that reads files or variables no longer stops the cache for every crate above it. `KILN_WATCH=off` turns this off.
+- Units with `-l static` are cached.
 - Units with `-C incremental` are cached. Cargo sets the option for each workspace crate by default. The first compile of a unit in a target directory is published, and an edit stays incremental and adds nothing to the store.
 - Units that load a proc macro are cached on a stable toolchain, when the macro is on the list or passes the source check.
 - Proc-macro crates are cached on macOS.

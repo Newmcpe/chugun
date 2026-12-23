@@ -10,6 +10,7 @@ publish.workspace = true
 kiln-action = { path = "../kiln-action" }
 kiln-fence = { path = "../kiln-fence" }
 kiln-store = { path = "../kiln-store" }
+kiln-watch = { path = "../kiln-watch" }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 memchr = "2"

@@ -39,6 +39,9 @@ struct Entry {
     /// shows the feature.
     #[serde(default)]
     forbid_literals: Vec<String>,
+    /// Packages of the closure that the review covers, as `name-version`.
+    #[serde(default)]
+    with: Vec<String>,
 }
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +52,10 @@ enum Class {
     /// The macro reads `CARGO_MANIFEST_DIR` joined with its string literal argument, and
     /// nothing else.
     Package,
+    /// The macro joins `CARGO_MANIFEST_DIR` with an argument, reads the file at that path, and
+    /// names the path to rustc with `include_bytes!`. Nothing else of the value reaches the
+    /// output. Only a watch can attest a run of such a macro.
+    Located,
 }
 
 #[derive(Deserialize)]
@@ -175,6 +182,22 @@ impl Allowlist {
             .map_err(|why| why.context(format_args!("macro {name} is not on the allowlist, and ")))
     }
 
+    /// True for a macro of class `located` whose reviewed packages are the ones it links.
+    #[must_use]
+    pub fn locates(&self, m: &Macro<'_>) -> bool {
+        let home = self.cargo_home.as_deref();
+        let Some(linked) = scan::packages(&m.digest, m.lineage, home) else {
+            return false;
+        };
+        self.registry
+            .iter()
+            .filter(|e| e.class == Class::Located)
+            .any(|e| {
+                linked.contains(&format!("{}-{}", e.name, e.version))
+                    && e.with.iter().all(|package| linked.contains(package))
+            })
+    }
+
     /// The source check: a macro whose closure names no construct that reads the world needs
     /// no list entry. The answer depends only on the dylib, the check and the lists, so it holds
     /// in each worktree, also when the sources of the first one are gone.
@@ -237,6 +260,11 @@ impl Allowlist {
                     "macro {pkg} holds the literal {found:?} of a feature that kiln does not support"
                 )));
             }
+        }
+        if entry.class == Class::Located {
+            return Err(Refused::new(format!(
+                "macro {pkg} reads files, and no watch ran"
+            )));
         }
         if entry.class == Class::Package {
             return Ok(Attested {
