@@ -53,6 +53,7 @@ fn print<T: Serialize>(options: &Options, answer: &Answer<T>, human: impl Fn(&T)
     if options.json {
         println!(
             "{}",
+            // korsai-ignore[silent-error]: the answer holds only strings, numbers and lists, which always serialize
             serde_json::to_string(answer).unwrap_or_else(|_| "{}".into())
         );
         return;
@@ -70,11 +71,13 @@ fn print<T: Serialize>(options: &Options, answer: &Answer<T>, human: impl Fn(&T)
 fn counter(services: &Services) {
     let dir = services.root.join("stats");
     let _ = fs::create_dir_all(&dir);
+    // Best effort: the query counter is a statistic.
     if let Ok(mut f) = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(dir.join("queries"))
     {
+        // korsai-ignore[silent-error]: the query counter is a statistic
         let _ = writeln!(f, "q:answered");
     }
 }

@@ -228,11 +228,6 @@ impl Store {
 }
 
 impl Staged {
-    #[must_use]
-    pub fn key(&self) -> ContentKey {
-        self.key
-    }
-
     /// # Errors
     /// Returns an error when the staging directory cannot be flushed.
     pub fn sync(&self) -> Result<(), StoreError> {
@@ -241,7 +236,7 @@ impl Staged {
 
     /// # Errors
     /// Returns an error when the staging directory cannot be removed.
-    pub fn discard(self) -> Result<(), StoreError> {
+    pub(crate) fn discard(self) -> Result<(), StoreError> {
         fs::remove_dir_all(&self.dir).map_err(|e| StoreError::io("remove", &self.dir, e))
     }
 }

@@ -23,7 +23,7 @@ pub fn tee(
     stdin: Stdio,
     handover: SlotHandover,
 ) -> io::Result<Run> {
-    run(program, args, stdin, handover, true)
+    run(program, args, stdin, handover, Forward::Live)
 }
 
 /// Runs a tool like `tee` but forwards nothing. The caller decides what reaches the output.
@@ -36,7 +36,14 @@ pub fn capture(
     stdin: Stdio,
     handover: SlotHandover,
 ) -> io::Result<Run> {
-    run(program, args, stdin, handover, false)
+    run(program, args, stdin, handover, Forward::Held)
+}
+
+/// Whether the output of the tool reaches the caller while the tool runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Forward {
+    Live,
+    Held,
 }
 
 fn run(
@@ -44,8 +51,9 @@ fn run(
     args: &[OsString],
     stdin: Stdio,
     handover: SlotHandover,
-    live: bool,
+    forwarding: Forward,
 ) -> io::Result<Run> {
+    let live = forwarding == Forward::Live;
     let mut child = Command::new(program)
         .args(args)
         .stdin(stdin)
@@ -81,6 +89,7 @@ fn forward<W: Write>(mut from: impl Read, mut to: Option<W>) -> Option<Vec<u8>> 
         }
         seen.extend_from_slice(&buf[..n]);
         if let Some(to) = to.as_mut() {
+            // Best effort: a closed terminal must not lose the captured bytes.
             let _ = to.write_all(&buf[..n]).and_then(|()| to.flush());
         }
     }

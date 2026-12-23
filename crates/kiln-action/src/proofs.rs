@@ -489,7 +489,8 @@ mod stamps {
                     format!("{fingerprint}\t{recorded}\t{wrong}\t{}\n", path.display()),
                 )
                 .unwrap();
-                prop_assert_eq!(cache.batch("unit").answer(&path), Answer::Have(wrong));
+                let (kept, _) = cache.batch("unit").answer_with_fingerprint(&path);
+                prop_assert_eq!(kept, Answer::Have(wrong));
 
                 let mut changed = bytes.clone();
                 let i = flip.index(changed.len());
@@ -498,10 +499,8 @@ mod stamps {
                 if restore_mtime {
                     File::options().write(true).open(&path).unwrap().set_modified(mtime).unwrap();
                 }
-                prop_assert_eq!(
-                    cache.batch("unit").answer(&path),
-                    Answer::Have(Digest::of(&changed))
-                );
+                let (read_again, _) = cache.batch("unit").answer_with_fingerprint(&path);
+                prop_assert_eq!(read_again, Answer::Have(Digest::of(&changed)));
             }
         }
     }

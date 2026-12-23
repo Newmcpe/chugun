@@ -37,7 +37,7 @@ impl Fallback {
     }
 
     #[must_use]
-    pub fn is_internal(&self) -> bool {
+    pub(crate) fn is_internal(&self) -> bool {
         matches!(self, Self::Internal(_))
     }
 }

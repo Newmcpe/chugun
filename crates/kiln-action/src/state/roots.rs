@@ -35,6 +35,13 @@ impl fmt::Display for RootName {
 
 const SEP: u8 = 0x1f;
 
+/// What happens to absolute text under the relative-only root.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RelativeOnly {
+    Kept,
+    Replaced,
+}
+
 pub struct Roots {
     entries: Vec<(RootName, PathBuf)>,
     cwd: PathBuf,
@@ -148,23 +155,23 @@ impl Roots {
     /// already holds a token separator, because the expansion would then be ambiguous.
     #[must_use]
     pub fn tokenize_bytes(&self, text: &[u8]) -> Option<Vec<u8>> {
-        self.tokenize_text(text, false)
+        self.tokenize_text(text, RelativeOnly::Kept)
     }
 
     /// Like `tokenize_bytes`, but also replaces text under the relative-only root.
     /// For values that only a key reads, never for text that a consumer expands.
     #[must_use]
     pub fn tokenize_everywhere(&self, text: &[u8]) -> Option<Vec<u8>> {
-        self.tokenize_text(text, true)
+        self.tokenize_text(text, RelativeOnly::Replaced)
     }
 
-    fn tokenize_text(&self, text: &[u8], everywhere: bool) -> Option<Vec<u8>> {
+    fn tokenize_text(&self, text: &[u8], relative_only: RelativeOnly) -> Option<Vec<u8>> {
         if text.contains(&SEP) {
             return None;
         }
         let mut out = text.to_vec();
         for (name, root) in &self.entries {
-            if self.skipped(name, everywhere) {
+            if self.skipped(name, relative_only == RelativeOnly::Replaced) {
                 continue;
             }
             out = replace_all(&out, root.as_os_str().as_bytes(), &name.marker());

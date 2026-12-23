@@ -28,12 +28,11 @@ pub(crate) fn plan(versions: &[Version], min_age: Duration, now: SystemTime) -> 
         }
     }
     for members in groups.values() {
-        let newest = *members
+        let newest = members
             .iter()
-            .max_by_key(|&&i| (versions[i].mtime, &versions[i].hash))
-            .expect("group is never empty");
-        for &i in members {
-            verdicts[i] = if i == newest {
+            .max_by_key(|&&i| (versions[i].mtime, &versions[i].hash));
+        for i in members {
+            verdicts[*i] = if Some(i) == newest {
                 Verdict::Newest
             } else {
                 Verdict::Reclaim

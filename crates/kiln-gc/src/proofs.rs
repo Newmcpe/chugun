@@ -10,7 +10,7 @@ use proptest::prelude::*;
 
 use kiln_store::ContentKey;
 
-use crate::plan::{Holder, Inputs, LastUse, ROOT_TTL, Reason, evict, plan, rooted};
+use crate::plan::{Entry, Holder, Inputs, LastUse, ROOT_TTL, Reason, evict, plan, rooted};
 
 const DAY: u64 = 24 * 3600;
 
@@ -104,11 +104,11 @@ proptest! {
         need in 0u64..40,
     ) {
         let epoch = SystemTime::UNIX_EPOCH;
-        let holders: Vec<Holder<usize>> = spec
+        let holders: Vec<Holder> = spec
             .iter()
             .enumerate()
             .map(|(i, (k, blobs, hit, at))| Holder {
-                id: i,
+                id: Entry::Record(i),
                 k1: k.map(key),
                 blobs: blobs.iter().map(|b| blob(*b)).collect(),
                 last_use: if *hit {
@@ -120,12 +120,17 @@ proptest! {
             .collect();
         let sizes: BTreeMap<ContentKey, u64> = (0u8..6).map(|b| (blob(b), u64::from(b) + 1)).collect();
         let leased: BTreeSet<K1> = leased.into_iter().map(key).collect();
-        let out = evict(&holders, &sizes, &leased, need);
-        let eligible = |h: &Holder<usize>| h.k1.is_some_and(|k| !leased.contains(&k));
+        let out: Vec<usize> = evict(&holders, &sizes, &leased, need)
+            .into_iter()
+            .map(|id| match id {
+                Entry::Record(i) | Entry::Opaque(i) => i,
+            })
+            .collect();
+        let eligible = |h: &Holder| h.k1.is_some_and(|k| !leased.contains(&k));
         for id in &out {
             prop_assert!(eligible(&holders[*id]));
         }
-        let gone: BTreeSet<usize> = out.iter().copied().collect();
+        let gone: BTreeSet<Entry> = out.iter().map(|i| Entry::Record(*i)).collect();
         let newest_gone = out.iter().map(|id| holders[*id].last_use).max();
         for h in holders.iter().filter(|h| eligible(h) && !gone.contains(&h.id)) {
             prop_assert!(newest_gone.is_none_or(|n| h.last_use >= n));

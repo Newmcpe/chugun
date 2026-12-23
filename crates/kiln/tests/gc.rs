@@ -98,7 +98,7 @@ impl Fixture {
     }
 
     fn has_record(&self, name: &str) -> bool {
-        self.actions.records().iter().any(|r| r.label == name)
+        self.actions.scan().records.iter().any(|r| r.label == name)
     }
 }
 

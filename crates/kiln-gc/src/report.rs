@@ -11,7 +11,7 @@ const GIB: u64 = 1 << 30;
 /// What a reclaimed blob was: an output of a deleted record, a captured diagnostic, or an
 /// object that no record named.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Kind {
+pub(crate) enum Kind {
     Role(String),
     Diagnostics,
     Orphan,
@@ -32,7 +32,7 @@ impl Kind {
 }
 
 #[derive(Clone, Copy, Default, Debug)]
-pub struct Bucket {
+pub(crate) struct Bucket {
     pub count: usize,
     pub size: Size,
 }
@@ -45,7 +45,7 @@ impl Bucket {
 }
 
 #[derive(Debug)]
-pub struct Report {
+pub(crate) struct Report {
     pub apply: bool,
     pub evict_expired: bool,
     pub store_before: Size,
@@ -65,7 +65,7 @@ pub struct Report {
 /// The inputs of the eviction: the limits, the physical bytes that the remaining records
 /// hold, the free bytes of the volume after the sweep, and the bytes to free.
 #[derive(Clone, Copy, Debug)]
-pub struct CapReport {
+pub(crate) struct CapReport {
     pub cap: Cap,
     pub usage: u64,
     pub free: u64,

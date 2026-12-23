@@ -1,7 +1,7 @@
 /// Removes the time field of a libtest summary line and the thread id of a panic line. Both
 /// differ between two runs of an equal test.
 #[must_use]
-pub fn normalize(output: &[u8]) -> Vec<u8> {
+pub(crate) fn normalize(output: &[u8]) -> Vec<u8> {
     const MARK: &[u8] = b"; finished in ";
     let mut out = Vec::with_capacity(output.len());
     for raw in output.split_inclusive(|b| *b == b'\n') {

@@ -8,6 +8,7 @@ use crate::state::Dir;
 
 pub fn kill_group(group: i32) {
     if let Some(pid) = Pid::from_raw(group) {
+        // Harmless: the group has already ended.
         let _ = kill_process_group(pid, Signal::TERM);
     }
 }
@@ -48,6 +49,7 @@ pub fn cancel(store: &Path, only: Option<&Dir>) -> usize {
         if let Some(pid) = runner.and_then(Pid::from_raw)
             && dir.live()
         {
+            // Harmless: the runner has already ended.
             let _ = kill_process(pid, Signal::TERM);
         }
         log.event(Event::SpecCancel, "-", &dir.path.display());

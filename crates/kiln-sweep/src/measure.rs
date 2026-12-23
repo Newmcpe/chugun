@@ -63,6 +63,7 @@ pub(crate) fn measure(
             Err(e) => return Err(e),
         };
         for entry in entries.flatten() {
+            // The entry is gone since the listing, so it uses no space.
             let Ok(meta) = fs::symlink_metadata(entry.path()) else {
                 continue;
             };

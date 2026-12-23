@@ -21,7 +21,8 @@ pub use admit::{Admitted, Priority, Reserve, admit, reserve};
 pub use flight::{Flight, Interest, Owner, Resolved, resolve};
 pub use gc::GcGuard;
 pub use lease::{Lease, LeaseScan};
-pub use slots::{SlotGuard, SlotHandover, Slots, slot_count};
+pub(crate) use slots::Slots;
+pub use slots::{SlotHandover, slot_count};
 
 pub struct Coord {
     root: PathBuf,
@@ -38,19 +39,19 @@ impl Coord {
 
     /// The last answer of the memory gate, which the processes of the store share.
     #[must_use]
-    pub fn memory_answer(&self) -> PathBuf {
+    pub(crate) fn memory_answer(&self) -> PathBuf {
         self.root.join("memory")
     }
 
     #[must_use]
-    pub fn slots(&self, count: usize) -> Slots {
+    pub(crate) fn slots(&self, count: usize) -> Slots {
         Slots::new(self.root.join("slots"), count)
     }
 
     /// The slots that only a speculative compile takes, one fewer than the compile slots.
     /// A compile of a real call therefore always finds a compile slot that no pre-run holds.
     #[must_use]
-    pub fn speculative_slots(&self, compile_slots: usize) -> Slots {
+    pub(crate) fn speculative_slots(&self, compile_slots: usize) -> Slots {
         Slots::new(
             self.root.join("spec-slots"),
             compile_slots.saturating_sub(1),

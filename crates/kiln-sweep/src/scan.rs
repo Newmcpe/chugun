@@ -93,6 +93,7 @@ fn read_unit(dir: &Path) -> (Option<Identity>, SystemTime) {
     let mut mtime = fs::metadata(&fingerprint_dir)
         .and_then(|m| m.modified())
         .or_else(|_| fs::metadata(dir).and_then(|m| m.modified()))
+        // korsai-ignore[silent-error]: a version of unknown age counts as new, so it stays
         .unwrap_or(SystemTime::now());
     let Ok(entries) = fs::read_dir(&fingerprint_dir) else {
         return (None, mtime);

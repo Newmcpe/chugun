@@ -4,5 +4,6 @@ mod key;
 mod store;
 
 pub use error::StoreError;
-pub use key::{Algorithm, ContentKey, ParseKeyError};
+pub(crate) use key::Algorithm;
+pub use key::{ContentKey, ParseKeyError};
 pub use store::{Staged, Store, Verify};

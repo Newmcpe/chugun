@@ -10,7 +10,7 @@ use kiln_action::record::{ActionCache, Record, Scan};
 use kiln_action::worktree::{Manifest, Manifests};
 use kiln_store::{ContentKey, Store, Verify};
 
-use crate::plan::{self, Cap, Holder, Inputs, LastUse, Reason};
+use crate::plan::{self, Cap, Entry, Holder, Inputs, LastUse, Reason};
 use crate::report::{CapReport, Kind, Report};
 use crate::size::{self, Size};
 
@@ -19,7 +19,7 @@ use crate::size::{self, Size};
 const STALE: Duration = Duration::from_secs(3600);
 
 #[derive(Clone, Copy, Debug)]
-pub struct Options {
+pub(crate) struct Options {
     pub apply: bool,
     pub evict_expired: bool,
     pub cap: Cap,
@@ -31,7 +31,7 @@ pub struct Options {
 ///
 /// # Errors
 /// Returns an error when the store cannot be opened, the lock cannot be taken, or a delete fails.
-pub fn collect(root: &Path, options: Options) -> Result<Report> {
+pub(crate) fn collect(root: &Path, options: Options) -> Result<Report> {
     let store = Store::open(root, Verify::Off)?;
     let coord = Coord::open(root)?;
     let _lock = if options.apply {
@@ -184,7 +184,7 @@ impl Run {
         now: SystemTime,
     ) -> Result<Vec<Entry>> {
         let gone: BTreeSet<Entry> = doomed.iter().map(|(e, _)| *e).collect();
-        let holders: Vec<Holder<Entry>> = holders(scan, now)
+        let holders: Vec<Holder> = holders(scan, now)
             .into_iter()
             .filter(|h| !gone.contains(&h.id))
             .collect();
@@ -331,6 +331,7 @@ impl Run {
                 continue;
             }
             let path = self.store.object_path(key);
+            // The blob is already gone.
             let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
@@ -347,12 +348,6 @@ impl Run {
         }
         Ok(())
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum Entry {
-    Record(usize),
-    Opaque(usize),
 }
 
 struct Kept {
@@ -373,7 +368,7 @@ fn k1_of(scan: &Scan, entry: Entry) -> Option<K1> {
     }
 }
 
-fn holders(scan: &Scan, now: SystemTime) -> Vec<Holder<Entry>> {
+fn holders(scan: &Scan, now: SystemTime) -> Vec<Holder> {
     let records = scan.records.iter().enumerate().map(|(i, r)| Holder {
         id: Entry::Record(i),
         k1: Some(r.k1),
@@ -458,6 +453,7 @@ fn clean_stale(root: &Path, report: &mut Report) {
             continue;
         };
         for entry in entries.flatten() {
+            // korsai-ignore[silent-error]: the owner removed its staging entry between the listing and this call
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
@@ -499,6 +495,8 @@ fn retire_manifests(
         .collect();
     for manifest in manifests {
         if plan::expired(manifest, now) {
+            // Best effort: an expired manifest holds nothing, and the next collection tries
+            // again.
             let _ = fs::remove_file(&manifest.file);
             continue;
         }

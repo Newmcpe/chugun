@@ -5,12 +5,12 @@ use super::open_lock_file;
 use crate::error::{Context, Result};
 
 /// A fixed set of lock files. A held lock is one running compile on this machine.
-pub struct Slots {
+pub(crate) struct Slots {
     dir: PathBuf,
     count: usize,
 }
 
-pub struct SlotGuard {
+pub(crate) struct SlotGuard {
     file: File,
 }
 
@@ -39,7 +39,7 @@ impl SlotGuard {
 impl SlotHandover {
     /// One handover that keeps both slots until the child exits.
     #[must_use]
-    pub fn and(self, other: Self) -> Self {
+    pub(crate) fn and(self, other: Self) -> Self {
         let Self {
             _copies: mut copies,
         } = self;

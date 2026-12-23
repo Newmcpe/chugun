@@ -4,6 +4,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
+use super::Refused;
+
 /// Names that a pure macro never writes: std modules and items that read the file system,
 /// the environment, the clock, a process or the network, foreign code, and the span APIs that
 /// name a source file. A name matches as a whole identifier after comments and literals are
@@ -316,7 +318,11 @@ pub fn workspace_lock(cwd: &Path, cargo_home: Option<&Path>) -> Option<PathBuf> 
 ///
 /// # Errors
 /// Returns the reason when the macro is not accepted.
-pub fn pure(inputs: &Inputs<'_>) -> Result<(), String> {
+pub fn pure(inputs: &Inputs<'_>) -> Result<(), Refused> {
+    check(inputs).map_err(Refused::new)
+}
+
+fn check(inputs: &Inputs<'_>) -> Result<(), String> {
     let root_dir = inputs
         .root
         .ancestors()

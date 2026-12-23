@@ -38,6 +38,8 @@ pub fn adopt(store: &Store, key: &ContentKey, dest: &Path) -> Result<()> {
                 .context(dest.display())
         });
     if done.is_err() {
+        // Best effort: the error of the swap goes to the caller, and a leftover temp file is
+        // harmless.
         let _ = fs::remove_file(&tmp);
     }
     done

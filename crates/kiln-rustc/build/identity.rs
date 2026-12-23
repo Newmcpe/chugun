@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 pub const SOURCES: &[&str] = &[
     "kiln-action/src/state/digest.rs",
     "kiln-action/src/state/record.rs",
-    "kiln-action/src/roots.rs",
+    "kiln-action/src/state/roots.rs",
     "kiln-action/src/state/snapshot.rs",
     "kiln-action/src/hit.rs",
     "kiln-rustc/build/identity.rs",

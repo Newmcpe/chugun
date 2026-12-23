@@ -22,11 +22,6 @@ impl ExecClone {
     pub fn path(&self) -> PathBuf {
         self.dir.join(&self.name)
     }
-
-    #[must_use]
-    pub fn hex(&self) -> String {
-        hex(&self.digest)
-    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -85,8 +80,10 @@ pub fn clone_binary(state_dir: &Path, src: &Path) -> io::Result<ExecClone> {
     };
     let dir = root.join(hex(&digest));
     if dir.join(&name).is_file() {
+        // Best effort: the collector removes old staging directories.
         let _ = fs::remove_dir_all(&stage);
     } else if let Err(e) = fs::rename(&stage, &dir) {
+        // korsai-ignore[silent-error]: the collector removes old staging directories
         let _ = fs::remove_dir_all(&stage);
         if !dir.join(&name).is_file() {
             return Err(e);

@@ -216,20 +216,6 @@ impl ActionCache {
         records
     }
 
-    /// Every record in the cache, in no particular order. A torn or foreign-version file is skipped.
-    #[must_use]
-    pub fn records(&self) -> Vec<Record> {
-        let dirs = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().flatten();
-        dirs(self.dir.clone())
-            .flat_map(|shard| dirs(shard.path()))
-            .flat_map(|k1| dirs(k1.path()))
-            .filter(|e| e.path().extension() == Some(OsStr::new("json")))
-            .filter_map(|e| fs::read(e.path()).ok())
-            .filter_map(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
-            .filter(|r| r.v == FORMAT_VERSION)
-            .collect()
-    }
-
     /// Every record file with its stamp, the files that are not a record of this format, and
     /// the number of files whose bytes cannot be read.
     #[must_use]
@@ -246,6 +232,7 @@ impl ActionCache {
                 scan.unreadable += 1;
                 continue;
             };
+            // korsai-ignore[silent-error]: a file system without this time makes the record the oldest one
             let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             let record = serde_json::from_slice::<Record>(&bytes).ok().filter(|r| {
                 r.v == FORMAT_VERSION && self.k1_dir(&r.k1).join(format!("{}.json", r.k2)) == path
@@ -268,7 +255,7 @@ impl ActionCache {
 
     /// Marks a record as used now. A failure leaves the old stamp, which only makes the record
     /// an earlier candidate for eviction.
-    pub fn touch(&self, record: &Record) {
+    pub(crate) fn touch(&self, record: &Record) {
         let target = self.k1_dir(&record.k1).join(format!("{}.json", record.k2));
         let now = rustix::fs::Timestamps {
             last_access: rustix::fs::Timespec {
@@ -280,6 +267,7 @@ impl ActionCache {
                 tv_nsec: rustix::fs::UTIME_NOW,
             },
         };
+        // Best effort: a failed call leaves the old time, so the record only looks less recent.
         let _ = rustix::fs::utimensat(rustix::fs::CWD, &target, &now, rustix::fs::AtFlags::empty());
     }
 
@@ -323,6 +311,7 @@ impl ActionCache {
         let tmp = dir.join(format!("{}.tmp{}", record.k2, std::process::id()));
         fs::write(&tmp, bytes).context(tmp.display())?;
         let linked = fs::hard_link(&tmp, &target);
+        // Best effort: a leftover temp file is harmless.
         let _ = fs::remove_file(&tmp);
         match linked {
             Ok(()) => Ok(()),
@@ -363,7 +352,7 @@ fn named_blobs(bytes: &[u8]) -> BTreeSet<ContentKey> {
     found
 }
 
-pub struct Verifier<'a> {
+pub(crate) struct Verifier<'a> {
     pub roots: &'a Roots,
     pub cache: &'a DigestCache,
     pub env_hasher: &'a EnvHasher,

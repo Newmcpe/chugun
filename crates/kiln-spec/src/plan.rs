@@ -2,7 +2,7 @@ use std::ffi::OsString;
 
 /// What a pre-run builds. Each kind is the Cargo command that the agent is likely to run next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
+pub(crate) enum Kind {
     Clippy,
     TestBuild,
 }

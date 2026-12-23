@@ -5,7 +5,7 @@ use kiln_action::fallback::{Fallback, Policy};
 
 /// A reason that kiln does not cache a rustc call.
 #[derive(Debug)]
-pub enum RustcPolicy {
+pub(crate) enum RustcPolicy {
     Unsupported(Unsupported),
     NestedWrapper,
     LoaderEnvironment(String),
@@ -23,7 +23,7 @@ pub enum RustcPolicy {
 }
 
 #[derive(Debug)]
-pub enum Unsupported {
+pub(crate) enum Unsupported {
     Flag(String),
     /// A call that asks rustc about itself or the target and compiles nothing.
     Probe(String),

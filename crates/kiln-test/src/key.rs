@@ -1,15 +1,15 @@
 use kiln_action::digest::{Digest, frame};
 
-pub const PRODUCER: &[u8] = b"kiln-test/2";
+pub(crate) const PRODUCER: &[u8] = b"kiln-test/2";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Class {
+pub(crate) enum Class {
     Keyed,
     NotKeyed,
     Removed,
 }
 
-pub const NOT_KEYED: &[&[u8]] = &[
+pub(crate) const NOT_KEYED: &[&[u8]] = &[
     b"NEXTEST_RUN_ID",
     b"NEXTEST_ATTEMPT_ID",
     b"NEXTEST_ATTEMPT",
@@ -28,7 +28,7 @@ pub const NOT_KEYED: &[&[u8]] = &[
     b"KILN_TEST_ENV_DIGEST",
 ];
 
-pub const REMOVED: &[&[u8]] = &[
+pub(crate) const REMOVED: &[&[u8]] = &[
     b"TERM",
     b"TERM_SESSION_ID",
     b"OLDPWD",
@@ -42,7 +42,7 @@ pub const REMOVED: &[&[u8]] = &[
 const REMOVED_PREFIX: &[u8] = b"SSH_";
 
 #[must_use]
-pub fn classify(name: &[u8]) -> Class {
+pub(crate) fn classify(name: &[u8]) -> Class {
     if REMOVED.contains(&name) || name.starts_with(REMOVED_PREFIX) {
         Class::Removed
     } else if NOT_KEYED.contains(&name) {
@@ -53,14 +53,14 @@ pub fn classify(name: &[u8]) -> Class {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Literal {
+pub(crate) enum Literal {
     Absent,
     Dir,
     File([u8; 32]),
     Unreadable,
 }
 
-pub struct TestKey<'a> {
+pub(crate) struct TestKey<'a> {
     pub binary: [u8; 32],
     pub test: &'a [u8],
     pub argv: &'a [Vec<u8>],
@@ -91,7 +91,7 @@ fn list(items: &[&[u8]]) -> Vec<u8> {
 /// Env section of the preimage: the keyed variables only, by name, one field each. The
 /// removed and not-keyed classes leave no trace.
 #[must_use]
-pub fn env_section(env: &[(&[u8], &[u8])]) -> Vec<u8> {
+pub(crate) fn env_section(env: &[(&[u8], &[u8])]) -> Vec<u8> {
     section_where(env, |name| classify(name) == Class::Keyed)
 }
 
@@ -113,7 +113,7 @@ fn field(name: &[u8], value: &[u8]) -> Vec<u8> {
 }
 
 #[must_use]
-pub fn literal_value(literal: Literal) -> Vec<u8> {
+pub(crate) fn literal_value(literal: Literal) -> Vec<u8> {
     match literal {
         Literal::Absent => vec![0],
         Literal::Dir => vec![1],
@@ -130,7 +130,7 @@ fn sorted_set<T: Ord + Clone>(items: &[T]) -> Vec<T> {
 }
 
 #[must_use]
-pub fn preimage(k: &TestKey<'_>) -> Vec<u8> {
+pub(crate) fn preimage(k: &TestKey<'_>) -> Vec<u8> {
     let mut out = Vec::new();
     emit(&mut out, b"producer", PRODUCER);
     emit(&mut out, b"binary", &k.binary);
@@ -173,7 +173,7 @@ fn sorted_set_by_path(items: &[(Vec<u8>, Literal)]) -> Vec<(Vec<u8>, Literal)> {
 }
 
 #[must_use]
-pub fn key(k: &TestKey<'_>) -> Digest {
+pub(crate) fn key(k: &TestKey<'_>) -> Digest {
     Digest::of(&preimage(k))
 }
 

@@ -44,6 +44,7 @@ impl Toolchain {
                 .and_then(|()| fs::write(&tmp, format!("{sysroot}\n{version}")))
                 .and_then(|()| fs::rename(&tmp, &entry));
             if written.is_err() {
+                // Best effort: the memo is optional, and a leftover temp file is harmless.
                 let _ = fs::remove_file(&tmp);
             }
         }
@@ -113,6 +114,7 @@ impl Toolchain {
                 .and_then(|()| fs::write(&tmp, identity.to_hex()))
                 .and_then(|()| fs::rename(&tmp, &entry));
             if written.is_err() {
+                // Best effort: the memo is optional, and a leftover temp file is harmless.
                 let _ = fs::remove_file(&tmp);
             }
         }

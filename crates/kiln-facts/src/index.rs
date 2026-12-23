@@ -88,6 +88,12 @@ pub struct TypeEntry {
     pub pattern: bool,
 }
 
+struct TypeRow {
+    entry: TypeEntry,
+    /// The row of the enclosing expression or pattern, or `NONE`.
+    parent: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MacroEntry {
     pub file: u32,
@@ -687,7 +693,7 @@ impl<S: Source> IndexView<S> {
         Ok(found)
     }
 
-    fn type_row(&self, i: u32) -> Result<(TypeEntry, u32)> {
+    fn type_row(&self, i: u32) -> Result<TypeRow> {
         let r: [u8; TYPE_ROW] = self.row(self.base.types, TYPE_ROW, i)?;
         let entry = TypeEntry {
             file: le32(&r),
@@ -696,7 +702,10 @@ impl<S: Source> IndexView<S> {
             ty: self.string(le32(&r[12..]))?,
             pattern: r[16] == 1,
         };
-        Ok((entry, le32(&r[17..])))
+        Ok(TypeRow {
+            entry,
+            parent: le32(&r[17..]),
+        })
     }
 
     fn type_span(&self, i: u32) -> Result<(u32, u32, u32)> {
@@ -720,9 +729,9 @@ impl<S: Source> IndexView<S> {
                 return Ok(None);
             }
             if lo <= offset && offset < hi {
-                return Ok(Some(self.type_row(i)?.0));
+                return Ok(Some(self.type_row(i)?.entry));
             }
-            let parent = self.type_row(i)?.1;
+            let parent = self.type_row(i)?.parent;
             at = (parent != NONE).then_some(parent);
         }
         Ok(None)

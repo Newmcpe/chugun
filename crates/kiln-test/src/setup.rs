@@ -84,6 +84,7 @@ fn dep_info_files(binary: &Path, manifest: &Path) -> Option<Vec<PathBuf>> {
 }
 
 fn extra_roots(manifest: &Path) -> Vec<PathBuf> {
+    // korsai-ignore[silent-error]: a package without the file grants no more roots. The fence then denies them
     let Ok(text) = fs::read_to_string(manifest.join("kiln-test.toml")) else {
         return Vec::new();
     };

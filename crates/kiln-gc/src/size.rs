@@ -7,7 +7,7 @@ use std::path::Path;
 /// Apparent bytes are the file length. Physical bytes are the allocated blocks. A clone that
 /// shares extents with a blob counts in full in its own tree, as `du` does.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub struct Size {
+pub(crate) struct Size {
     pub apparent: u64,
     pub physical: u64,
 }
@@ -42,6 +42,7 @@ pub fn tree(dir: &Path) -> io::Result<Size> {
             Err(e) => return Err(e),
         };
         for entry in entries.flatten() {
+            // The entry is gone since the listing, so it uses no space.
             let Ok(meta) = fs::symlink_metadata(entry.path()) else {
                 continue;
             };

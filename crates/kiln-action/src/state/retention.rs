@@ -81,11 +81,11 @@ mod tests {
         for r in [record("old", Some("g"), 1), record("new", Some("g"), 2)] {
             cache.publish(&r).unwrap();
         }
-        let gone = superseded(&cache.records(), |_| false);
+        let gone = superseded(&cache.scan().records, |_| false);
         for (k1, k2) in &gone {
             cache.remove(k1, k2).unwrap();
         }
-        let left: Vec<String> = cache.records().into_iter().map(|r| r.label).collect();
+        let left: Vec<String> = cache.scan().records.into_iter().map(|r| r.label).collect();
         assert_eq!(left, ["new"]);
     }
 }

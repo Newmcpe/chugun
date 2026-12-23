@@ -4,13 +4,13 @@ use std::path::{Path, PathBuf};
 
 mod rules;
 
-pub use kiln_seccomp::{Access, Rules};
+pub use kiln_seccomp::Rules;
 
 const KILL: &str = "(with send-signal SIGKILL)";
 
 /// The `sysctl` names that a Rust test binary reads at start and in a run. Each value is part of
 /// the test key (`host::values`).
-pub const SYSCTL_ALLOWED: &[&str] = &[
+pub(crate) const SYSCTL_ALLOWED: &[&str] = &[
     "hw.ncpu",
     "hw.pagesize_compat",
     "kern.bootargs",
@@ -117,7 +117,7 @@ pub fn fork_guard() -> String {
 
 /// The part of the profile that holds no path of the run. Its digest names the fence in a key.
 #[must_use]
-pub fn preamble(options: Options) -> String {
+pub(crate) fn preamble(options: Options) -> String {
     let mut out = String::from("(version 1)\n");
     let _ = writeln!(out, "(deny default {KILL})");
     if options.deny_existence {

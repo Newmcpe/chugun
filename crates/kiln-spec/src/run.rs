@@ -52,9 +52,11 @@ pub fn run(kinds: &[Kind], user: &[OsString]) -> ExitCode {
     if !load::may_start(limit) {
         return skip("load");
     }
+    // Best effort: the time only orders the eviction of private directories.
     let _ = lock.set_modified(std::time::SystemTime::now());
     evict(&store, &dir.path, disk_cap_bytes());
     lower_priority();
+    // korsai-ignore[silent-error]: a pre-run is optional, and the file only lets a cancel stop it early
     let _ = dir.write_pids(std::process::id(), None);
     for kind in kinds {
         let verdict = run_kind(&dir, *kind, user, limit);
@@ -86,8 +88,10 @@ fn run_kind(dir: &Dir, kind: Kind, user: &[OsString], limit: f64) -> String {
     let Ok(mut child) = cmd.spawn() else {
         return "no-cargo".to_owned();
     };
+    // Best effort: without the file a cancel cannot stop the child early.
     let _ = dir.write_pids(std::process::id(), Some(child.id()));
     let verdict = wait(&mut child, limit);
+    // korsai-ignore[silent-error]: a pre-run is optional, and the file only lets a cancel stop it early
     let _ = dir.write_pids(std::process::id(), None);
     verdict
 }
@@ -96,8 +100,10 @@ fn run_kind(dir: &Dir, kind: Kind, user: &[OsString], limit: f64) -> String {
 /// binary such as `taskpolicy -b cargo` would strip the `DYLD_*` variables from the environment of
 /// Cargo, so the key of its compiles would differ from the key of the agent's own calls.
 fn lower_priority() {
+    // Best effort: a runner with normal priority is only less polite.
     let _ = rustix::process::nice(19);
     let pid = std::process::id().to_string();
+    // korsai-ignore[silent-error]: a runner with normal priority is only less polite
     let _ = Command::new("/usr/bin/taskpolicy")
         .args(["-b", "-p", &pid])
         .stdout(Stdio::null())
@@ -120,6 +126,7 @@ fn wait(child: &mut Child, limit: f64) -> String {
         ticks += 1;
         if ticks.is_multiple_of(WATCH_EVERY) && load::overloaded(limit) {
             crate::cancel::kill_group(i32::try_from(child.id()).unwrap_or(0));
+            // Harmless: the child has ended, and the call only reaps it.
             let _ = child.wait();
             return "overloaded".to_owned();
         }

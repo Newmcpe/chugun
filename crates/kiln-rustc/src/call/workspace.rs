@@ -101,6 +101,7 @@ pub fn find(script: &Path, cwd: &Path, cache: &DigestCache) -> Result<Found> {
     let Some(project) = load(cwd)? else {
         return Ok(Found::Undeclared);
     };
+    // korsai-ignore[silent-error]: a script that does not resolve matches no declaration, so the call passes through
     let Ok(wanted) = fs::canonicalize(cwd.join(script)) else {
         return Ok(Found::Undeclared);
     };
@@ -152,6 +153,7 @@ fn declare(entry: &Entry, base: &Path, script: &Path, cache: &DigestCache) -> Re
             ));
         }
     };
+    // korsai-ignore[silent-error]: the caller gets the missing driver as its own answer
     let Ok(binary) = fs::canonicalize(&binary) else {
         return Ok(Found::BinaryMissing(binary));
     };

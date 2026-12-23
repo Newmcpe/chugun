@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
+use std::io::ErrorKind;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -45,24 +46,36 @@ impl Coord {
     /// session, so the scan removes its file.
     ///
     /// # Errors
-    /// Returns an error when the lease directory cannot be read.
+    /// Returns an error when the lease directory or a live lease cannot be read. A caller that
+    /// deletes must stop then, because it does not know what is held.
     pub fn scan_leases(&self) -> Result<LeaseScan> {
         let dir = self.root.join("leases");
         let mut scan = LeaseScan::default();
-        let Ok(entries) = fs::read_dir(&dir) else {
-            return Ok(scan);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(scan),
+            Err(e) => return Err(e).context(dir.display()),
         };
-        for entry in entries.flatten() {
-            let Ok(file) = File::open(entry.path()) else {
-                continue;
+        for entry in entries {
+            let entry = entry.context(dir.display())?;
+            // A lease that is not there any more was removed by its owner after the listing.
+            let file = match File::open(entry.path()) {
+                Ok(file) => file,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).context(entry.path().display()),
             };
             if file.try_lock().is_ok() {
+                // Best effort: a lease with a free lock holds nothing, also when its file stays.
                 let _ = fs::remove_file(entry.path());
                 scan.reaped += 1;
                 continue;
             }
             scan.live += 1;
-            let body = fs::read_to_string(entry.path()).unwrap_or_default();
+            let body = match fs::read_to_string(entry.path()) {
+                Ok(body) => body,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e).context(entry.path().display()),
+            };
             let complete = body.rfind('\n').map_or("", |end| &body[..end]);
             for line in complete.lines() {
                 match line.strip_prefix("path ") {

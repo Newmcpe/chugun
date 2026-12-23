@@ -12,7 +12,7 @@ pub enum Stage {
 
 impl Stage {
     #[must_use]
-    pub fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Setup => "setup",
             Self::Key => "key",
@@ -40,7 +40,7 @@ impl Error {
     }
 
     #[must_use]
-    pub fn stage(&self) -> Stage {
+    pub(crate) fn stage(&self) -> Stage {
         self.stage
     }
 

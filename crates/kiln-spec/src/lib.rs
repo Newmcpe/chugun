@@ -16,7 +16,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 use kiln_action::services::store_root;
 
-pub use plan::Kind;
+pub(crate) use plan::Kind;
 
 /// Starts the pre-runs that follow `command`, detached from the caller. A failure to start
 /// one is not an error: the pre-run is only an optimization.
@@ -25,10 +25,12 @@ pub fn launch(command: &str, user: &[OsString]) {
     if kinds.is_empty() || !run::enabled() {
         return;
     }
+    // Best effort: without a path to itself, kiln starts no pre-run.
     let Ok(kiln) = std::env::current_exe() else {
         return;
     };
     let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
+    // korsai-ignore[silent-error]: a pre-run is optional, so a failed start changes nothing
     let _ = Command::new(kiln)
         .args(["spec", "run", "--kinds", &names.join(","), "--"])
         .args(user)

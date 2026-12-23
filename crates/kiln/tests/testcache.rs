@@ -156,6 +156,7 @@ fn text(b: &[u8]) -> String {
 fn a_kept_result_replays_without_running_and_a_failure_carries_a_banner() {
     let fx = fixture();
     let exe = fx.build()["suite::it"].clone();
+    // korsai-ignore[time-in-test]: the fixture sleeps for 1.1 s, so a fast replay shows that it did not run
     let first = Instant::now();
     let slow = fx.test("suite", &exe, "sleeps", &[]);
     assert!(first.elapsed().as_secs_f64() >= 1.0);

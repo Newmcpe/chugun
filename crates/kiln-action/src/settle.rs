@@ -31,7 +31,7 @@ pub fn settle<'a>(
 
 /// # Errors
 /// Returns `Raced` when the file moved or vanished, `Refused` when it cannot be read.
-pub fn check(path: &Path, before: &Digest) -> Result<(), Unsettled> {
+pub(crate) fn check(path: &Path, before: &Digest) -> Result<(), Unsettled> {
     match reread(path) {
         Answer::Have(now) if now == *before => Ok(()),
         Answer::Have(_) | Answer::Absent => Err(Unsettled::Raced(path.to_path_buf())),

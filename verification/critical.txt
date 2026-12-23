@@ -7,7 +7,7 @@ crates/kiln-action/src/state/record.rs verification/tla/ crates/kiln-action/src/
 crates/kiln-action/src/state/digest.rs crates/kiln-action/src/proofs.rs crates/kiln-rustc/src/proofs/key.rs
 crates/kiln-rustc/src/key.rs crates/kiln-rustc/src/proofs/key.rs
 crates/kiln-action/src/state/snapshot.rs crates/kiln-action/src/proofs.rs
-crates/kiln-action/src/roots.rs crates/kiln-action/src/proofs.rs
+crates/kiln-action/src/state/roots.rs crates/kiln-action/src/proofs.rs
 crates/kiln-action/src/state/retention.rs crates/kiln-action/src/proofs.rs
 crates/kiln-action/src/hit.rs crates/kiln-action/src/proofs.rs crates/kiln-store/tests/store.rs verification/structure.sh
 crates/kiln-store/src/store.rs crates/kiln-store/tests/store.rs verification/structure.sh

@@ -15,7 +15,7 @@ use crate::key::Literal;
 ///
 /// # Errors
 /// Returns an error when a directory or file cannot be read.
-pub fn digest(root: &Path, excluded: &[PathBuf]) -> io::Result<[u8; 32]> {
+pub(crate) fn digest(root: &Path, excluded: &[PathBuf]) -> io::Result<[u8; 32]> {
     let mut hasher = Sha256::new();
     walk(root, root, excluded, &mut hasher)?;
     Ok(hasher.finalize().into())
@@ -58,7 +58,7 @@ fn walk(root: &Path, dir: &Path, excluded: &[PathBuf], hasher: &mut Sha256) -> i
 
 /// Reads one allowed literal as the key holds it.
 #[must_use]
-pub fn literal(path: &Path) -> Literal {
+pub(crate) fn literal(path: &Path) -> Literal {
     match fs::metadata(path) {
         Err(_) => Literal::Absent,
         Ok(m) if m.is_dir() => Literal::Dir,
@@ -70,7 +70,7 @@ pub fn literal(path: &Path) -> Literal {
 }
 
 #[must_use]
-pub fn file_digest(path: &Path) -> Option<Digest> {
+pub(crate) fn file_digest(path: &Path) -> Option<Digest> {
     hash_file(path).ok()
 }
 

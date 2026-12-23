@@ -72,6 +72,7 @@ impl Services {
         ));
         fs::write(&file, bytes).context(file.display())?;
         let key = self.store.publish(&file);
+        // Best effort: the collector removes old temp files.
         let _ = fs::remove_file(&file);
         Ok(key?)
     }

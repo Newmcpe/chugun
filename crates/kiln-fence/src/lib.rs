@@ -8,5 +8,5 @@ pub mod host;
 pub mod profile;
 pub mod run;
 
-pub use profile::{Access, Grants, Options, Profile, ProfileError, Rules, fork_guard};
+pub use profile::{Grants, Options, Profile, ProfileError, Rules, fork_guard};
 pub use run::{LIMITS, Outcome, SANDBOX_EXEC, Spawn, run};

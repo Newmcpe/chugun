@@ -170,7 +170,7 @@ pub fn hash_file(path: &Path) -> io::Result<Digest> {
 ///
 /// # Errors
 /// Returns an error when the file cannot be read.
-pub fn hash_archive(path: &Path) -> io::Result<Digest> {
+pub(crate) fn hash_archive(path: &Path) -> io::Result<Digest> {
     let mut bytes = fs::read(path)?;
     if let Some(dates) = member_dates(&bytes) {
         for at in dates {
@@ -221,7 +221,7 @@ pub struct EnvHasher([u8; 32]);
 impl EnvHasher {
     /// # Errors
     /// Returns an error when the key file cannot be read or created.
-    pub fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         if let Ok(bytes) = fs::read(path) {
             return Self::from_bytes(&bytes);
         }
@@ -237,6 +237,7 @@ impl EnvHasher {
         file.write_all(&key)?;
         file.sync_all()?;
         let linked = fs::hard_link(&tmp, path);
+        // Best effort: a leftover temp file is harmless.
         let _ = fs::remove_file(&tmp);
         match linked {
             Ok(()) => Ok(Self(key)),

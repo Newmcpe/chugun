@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 static TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Verdict {
+pub(crate) enum Verdict {
     Success,
     Failure { exit: i32 },
 }
@@ -37,7 +37,7 @@ impl Verdict {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Answer {
+pub(crate) struct Answer {
     pub verdict: Verdict,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
@@ -52,7 +52,7 @@ struct Document {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum Kind {
+pub(crate) enum Kind {
     Result,
     List,
 }
@@ -67,7 +67,7 @@ impl Kind {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Mark {
+pub(crate) struct Mark {
     pub binary_id: String,
     pub test: String,
     pub classes: Vec<String>,
@@ -76,16 +76,16 @@ pub struct Mark {
 
 /// What `kiln test` needs to compute the binary key of a binary that it did not start.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Index {
+pub(crate) struct Index {
     pub binary_id: String,
     pub manifest: PathBuf,
     pub out_dir: Option<PathBuf>,
     pub lists: Vec<Vec<String>>,
 }
 
-pub const RETRY_EVERY: u32 = 20;
+pub(crate) const RETRY_EVERY: u32 = 20;
 
-pub struct Cache {
+pub(crate) struct Cache {
     root: PathBuf,
     store: Store,
 }
@@ -130,6 +130,7 @@ impl Cache {
         ));
         fs::write(&file, bytes)?;
         let key = self.store.publish(&file);
+        // Best effort: the collector removes old temp files.
         let _ = fs::remove_file(&file);
         key.map_err(io::Error::other)
     }
@@ -168,8 +169,13 @@ impl Cache {
         })
     }
 
-    pub fn remove(&self, kind: Kind, key: &Digest) {
-        let _ = fs::remove_file(self.path(kind, key));
+    /// # Errors
+    /// Returns an error when the result exists and cannot be removed.
+    pub fn remove(&self, kind: Kind, key: &Digest) -> io::Result<()> {
+        match fs::remove_file(self.path(kind, key)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 
     #[must_use]
@@ -202,6 +208,7 @@ impl Cache {
     }
 
     pub fn clear_mark(&self, binary_id: &str, test: &str) {
+        // Best effort: a mark that stays makes the test run plain.
         let _ = fs::remove_file(self.mark_path(binary_id, test));
     }
 
@@ -239,6 +246,7 @@ impl Cache {
             .append(true)
             .open(self.root.join(file));
         if let Ok(mut f) = opened {
+            // Best effort: the event log is a statistic.
             let _ = writeln!(f, "{line}");
         }
     }

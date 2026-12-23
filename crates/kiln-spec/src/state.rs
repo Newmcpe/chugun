@@ -70,6 +70,7 @@ impl Dir {
     /// The runner and the child group, read only while the caller sees the lock held.
     #[must_use]
     pub fn pids(&self) -> (Option<i32>, Option<i32>) {
+        // korsai-ignore[silent-error]: a runner that has not written the file yet has no process to stop
         let text = fs::read_to_string(self.pids_path()).unwrap_or_default();
         let mut lines = text.lines().map(|l| l.trim().parse::<i32>().ok());
         (lines.next().flatten(), lines.next().flatten())
@@ -134,6 +135,7 @@ pub fn evict(store: &Path, keep: &Path, cap: u64) {
             let path = e.path();
             let used = fs::metadata(path.join("lock")).and_then(|m| m.modified());
             (
+                // korsai-ignore[silent-error]: a directory with no lock file is the oldest one
                 used.unwrap_or(std::time::UNIX_EPOCH),
                 size_of(&path),
                 Dir { path },

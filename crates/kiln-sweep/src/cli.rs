@@ -7,7 +7,7 @@ use kiln_action::services::store_root;
 
 use crate::leases::leased_paths;
 use crate::profile::{Options, sweep_target, total_reclaim};
-use crate::report::{TargetReport, render_json, render_text};
+use crate::report::{Mode, TargetReport, render_json, render_text};
 
 const HELP: &str = "\
 Usage: kiln sweep [--report | --delete] [--json] [--yes] [--min-age <dur>] <target-dir>...
@@ -31,18 +31,16 @@ struct Args {
 
 pub fn main(args: &[String]) -> ExitCode {
     let stdout = io::stdout();
-    run(args, &mut stdout.lock())
+    let store = store_root().map_err(|e| e.to_string());
+    run_in(&store, args, &mut stdout.lock())
 }
 
-pub fn run(args: &[String], out: &mut impl Write) -> ExitCode {
-    run_in(&store_root().map_err(|e| e.to_string()), args, out)
-}
-
-/// Like `run`, with the store whose leases the delete honours.
+/// Like `main`, with the store whose leases the delete honours.
 pub fn run_in(store: &Result<PathBuf, String>, args: &[String], out: &mut impl Write) -> ExitCode {
     let parsed = match parse(args) {
         Ok(Some(parsed)) => parsed,
         Ok(None) => {
+            // Best effort: a closed pipe needs no help text.
             let _ = out.write_all(HELP.as_bytes());
             return ExitCode::SUCCESS;
         }
@@ -79,13 +77,18 @@ fn execute(
     let mut reports = scan_all(args, options);
     if args.delete {
         if !args.yes {
-            emit(out, &reports, false, args.json)?;
+            emit(out, &reports, Mode::Report, args.json)?;
             confirm(&reports)?;
         }
         options.delete = true;
         reports = scan_all(args, options);
     }
-    emit(out, &reports, args.delete, args.json)
+    let mode = if args.delete {
+        Mode::Delete
+    } else {
+        Mode::Report
+    };
+    emit(out, &reports, mode, args.json)
 }
 
 fn scan_all(args: &Args, options: Options<'_>) -> Vec<TargetReport> {
@@ -98,15 +101,15 @@ fn scan_all(args: &Args, options: Options<'_>) -> Vec<TargetReport> {
 fn emit(
     out: &mut impl Write,
     reports: &[TargetReport],
-    deleting: bool,
+    mode: Mode,
     json: bool,
 ) -> Result<(), String> {
     let text = if json {
-        let mut s = render_json(reports, deleting);
+        let mut s = render_json(reports, mode);
         s.push('\n');
         s
     } else {
-        render_text(reports, deleting)
+        render_text(reports, mode)
     };
     out.write_all(text.as_bytes()).map_err(|e| e.to_string())
 }

@@ -149,7 +149,7 @@ impl Fingerprint {
 
     /// Reads the text of [`Fingerprint::to_text`].
     #[must_use]
-    pub fn from_text(text: &str) -> Option<Self> {
+    pub(crate) fn from_text(text: &str) -> Option<Self> {
         let mut parts = text.split(' ');
         let fp = Self {
             dev: parts.next()?.parse().ok()?,
@@ -162,7 +162,7 @@ impl Fingerprint {
     }
 
     #[must_use]
-    pub fn to_text(self) -> String {
+    pub(crate) fn to_text(self) -> String {
         format!(
             "{} {} {} {} {}",
             self.dev, self.ino, self.size, self.mtime_ns, self.ctime_ns
@@ -193,6 +193,7 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn record(&mut self, path: &Path) {
+        // korsai-ignore[silent-error]: a file with no fingerprint here must be older than the run start to count as unchanged
         if let Ok(fp) = Fingerprint::of(path) {
             self.before.insert(path.to_path_buf(), fp);
         }
@@ -220,7 +221,7 @@ impl Snapshot {
 /// the file must be older than the stamp by a margin, because a write in the same timestamp
 /// tick can leave every field equal.
 #[derive(Clone, Copy, Debug)]
-pub struct Stamp {
+pub(crate) struct Stamp {
     fp: Fingerprint,
     at: Nanos,
 }
@@ -259,7 +260,7 @@ impl Stamps {
     }
 
     #[must_use]
-    pub fn unchanged(&self, path: &Path) -> bool {
+    pub(crate) fn unchanged(&self, path: &Path) -> bool {
         self.0.get(path).is_some_and(|s| s.unchanged(path))
     }
 }
@@ -281,7 +282,7 @@ impl DigestCache {
 
     /// A cache whose entries hold `hash` of a file. Each hash function needs its own `dir`.
     #[must_use]
-    pub fn with_hash(dir: PathBuf, hash: fn(&Path) -> io::Result<Digest>) -> Self {
+    pub(crate) fn with_hash(dir: PathBuf, hash: fn(&Path) -> io::Result<Digest>) -> Self {
         Self { dir, hash }
     }
 
@@ -331,6 +332,7 @@ impl DigestCache {
             .and_then(|()| fs::write(&tmp, body))
             .and_then(|()| fs::rename(&tmp, entry));
         if written.is_err() {
+            // Best effort: the cache entry is optional, and a leftover temp file is harmless.
             let _ = fs::remove_file(&tmp);
         }
     }
@@ -356,6 +358,7 @@ impl DigestCache {
             .join("batch")
             .join(Digest::of(name.as_bytes()).to_hex());
         let mut old = HashMap::new();
+        // korsai-ignore[silent-error]: the first run of a unit has no file yet. An empty batch only reads each input again
         for line in fs::read_to_string(&file).unwrap_or_default().lines() {
             let mut parts = line.splitn(4, '\t');
             let (Some(fp), Some(recorded), Some(digest), Some(path)) =
@@ -382,11 +385,6 @@ impl DigestCache {
 }
 
 impl Batch<'_> {
-    #[must_use]
-    pub fn answer(&mut self, path: &Path) -> Answer {
-        self.answer_with_fingerprint(path).0
-    }
-
     /// The answer, and the fingerprint of the file taken before the answer.
     pub fn answer_with_fingerprint(&mut self, path: &Path) -> (Answer, Option<Fingerprint>) {
         let before = match fs::metadata(path) {
@@ -430,6 +428,7 @@ impl Batch<'_> {
             .and_then(|()| fs::write(&tmp, body))
             .and_then(|()| fs::rename(&tmp, &self.file));
         if written.is_err() {
+            // Best effort: the old file stays correct, and a leftover temp file is harmless.
             let _ = fs::remove_file(&tmp);
         }
     }

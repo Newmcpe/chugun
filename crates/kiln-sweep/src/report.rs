@@ -159,11 +159,18 @@ impl TargetReport {
     }
 }
 
-pub(crate) fn render_json(targets: &[TargetReport], deleting: bool) -> String {
+/// What a run does with the versions that it reports.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Report,
+    Delete,
+}
+
+pub(crate) fn render_json(targets: &[TargetReport], mode: Mode) -> String {
     let total = total_of(targets, TargetReport::reclaim);
     let deleted = total_of(targets, TargetReport::deleted);
     let doc = json!({
-        "mode": if deleting { "delete" } else { "report" },
+        "mode": if mode == Mode::Delete { "delete" } else { "report" },
         "targets": targets.iter().map(TargetReport::to_json).collect::<Vec<_>>(),
         "total_reclaimable": total.to_json(),
         "total_deleted": deleted.to_json(),
@@ -191,7 +198,7 @@ fn both(size: Size) -> String {
     )
 }
 
-pub(crate) fn render_text(targets: &[TargetReport], deleting: bool) -> String {
+pub(crate) fn render_text(targets: &[TargetReport], mode: Mode) -> String {
     let mut out = String::new();
     for t in targets {
         render_target(&mut out, t);
@@ -203,7 +210,7 @@ pub(crate) fn render_text(targets: &[TargetReport], deleting: bool) -> String {
         reclaim.versions,
         both(reclaim.size)
     );
-    if deleting {
+    if mode == Mode::Delete {
         let deleted = total_of(targets, TargetReport::deleted);
         let _ = writeln!(
             out,

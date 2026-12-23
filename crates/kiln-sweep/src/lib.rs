@@ -16,4 +16,4 @@ mod proofs;
 mod report;
 mod scan;
 
-pub use cli::{main, run, run_in};
+pub use cli::{main, run_in};

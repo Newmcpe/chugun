@@ -501,6 +501,7 @@ fn record_call(
             .collect(),
         stderr: text(stderr),
     };
+    // Best effort: a spool fault never changes the call.
     let _ = spool::write(&dir, &entry);
 }
 

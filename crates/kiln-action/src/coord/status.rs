@@ -23,7 +23,7 @@ pub fn main() -> ExitCode {
 
 /// # Errors
 /// Returns an error when the store location or the coordination directory fails.
-pub fn report() -> Result<String> {
+pub(crate) fn report() -> Result<String> {
     let root = store_root()?;
     let totals = Stats::new(&root).totals();
     let count = |name: &str| totals.counts.get(name).copied().unwrap_or(0);
@@ -40,6 +40,7 @@ pub fn report() -> Result<String> {
         let _ = writeln!(out, "{name} {} waits, {} ms", count(name), millis(name));
     }
     let _ = writeln!(out, "fallbacks:");
+    // korsai-ignore[silent-error]: a store without a fallback has no file yet
     let text = fs::read_to_string(root.join("stats").join("fallbacks")).unwrap_or_default();
     let mut reasons = std::collections::BTreeMap::<&str, u64>::new();
     for line in text.lines() {

@@ -8,6 +8,7 @@ use std::process::Command;
 /// of a fenced exec looks up such a script, and a fence that does not grant it kills each exec.
 #[must_use]
 pub fn ancestor_scripts() -> Vec<PathBuf> {
+    // korsai-ignore[silent-error]: without the process list the fence grants no script, and the test then runs plain
     let Ok(out) = Command::new("/bin/ps")
         .args(["-ax", "-o", "pid=,ppid=,command="])
         .output()

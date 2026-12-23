@@ -77,7 +77,7 @@ impl Flight {
     ///
     /// # Errors
     /// Returns an error when the lock call fails.
-    pub fn claim(self, stats: &Stats) -> Result<Owner> {
+    pub(crate) fn claim(self, stats: &Stats) -> Result<Owner> {
         match self.0.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {

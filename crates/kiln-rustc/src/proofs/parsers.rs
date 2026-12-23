@@ -132,7 +132,7 @@ proptest! {
             }
             if share { argv.push("-Zshare-generics=y".into()); }
             argv.push(format!("--json={}", json.join(",")).into());
-            args::split_rendering(&args::classify(&argv).unwrap().opts).0
+            args::split_rendering(&args::classify(&argv).unwrap().opts).keyed
         };
         let plain = unit(false);
         let keyed = unit(true);

@@ -64,8 +64,9 @@ fn crash_at_any_publish_step_exposes_no_partial_object() {
     let src = write(&dir, "in", b"payload");
     let root = dir.path().join("store");
 
+    let (_other_dir, other) = fixture(Verify::Full);
+    let key = other.publish(&src).unwrap();
     let staged = store.stage(&src).unwrap();
-    let key = staged.key();
     assert!(!store.contains(&key));
     assert_eq!(objects(&root).len(), 0);
     std::mem::forget(staged);

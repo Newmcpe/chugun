@@ -68,11 +68,14 @@ impl Stats {
 
     #[must_use]
     pub fn totals(&self) -> Totals {
+        // Best effort: a store without counters has no file yet, and counters never decide a
+        // hit.
         let text = fs::read_to_string(&self.file).unwrap_or_default();
         let mut totals = Totals::default();
         for line in text.lines() {
             let (name, value) = line.split_once(' ').unwrap_or((line, ""));
             *totals.counts.entry(name.to_owned()).or_default() += 1;
+            // korsai-ignore[silent-error]: a line that a kill cut short counts nothing, and counters never decide a hit
             *totals.millis.entry(name.to_owned()).or_default() += value.parse().unwrap_or(0);
         }
         totals

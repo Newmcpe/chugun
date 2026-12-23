@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use kiln_action::digest::{Digest, KeyHasher};
@@ -74,11 +75,13 @@ pub fn unreachable(
             scan(source, &aliases)?;
         }
         if let Some(marker) = marker {
+            // Best effort: without the marker the next unit scans the sources again.
             let _ = fs::create_dir_all(services.root.join("reach"));
             let _ = fs::File::create(marker);
         }
     }
     if let Some(closure) = closure {
+        // korsai-ignore[silent-error]: without the marker the next unit scans the sources again
         let _ = fs::File::create(closure);
     }
     Ok(())
@@ -142,14 +145,16 @@ fn library_sources(cwd: &Path, library: &Path) -> Option<(Vec<PathBuf>, PathBuf)
 }
 
 /// The names under which the manifests above `root` rename the package of `lib`. `None`
-/// means that a manifest that mentions the package cannot be read.
+/// means that a manifest cannot be read, or that one that mentions the package cannot be parsed.
 fn renames(root: &Path, lib: &str) -> Option<BTreeSet<String>> {
     let dashed = lib.replace('_', "-");
     let mut found = BTreeSet::new();
     for dir in root.ancestors().skip(1) {
         let manifest = dir.join("Cargo.toml");
-        let Ok(text) = fs::read_to_string(&manifest) else {
-            continue;
+        let text = match fs::read_to_string(&manifest) {
+            Ok(text) => text,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(_) => return None,
         };
         if !text.contains(lib) && !text.contains(&dashed) {
             continue;

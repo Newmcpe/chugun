@@ -210,6 +210,7 @@ pub fn ingest(services: &Services, ws: &Workspace) -> Result<Ingest> {
     paths.sort();
     for path in paths {
         let bytes = fs::read(&path)?;
+        // Best effort: a fact file that stays is read and merged again with the same result.
         let _ = fs::remove_file(&path);
         let Ok(facts) = decode::<Facts>(&bytes) else {
             report.unreadable += 1;
@@ -383,6 +384,7 @@ pub fn ensure_index(services: &Services, ws: &Workspace, units: &[LoadedUnit]) -
             let file = entry.file_name();
             let text = file.to_string_lossy();
             if text.starts_with("index-") && text != name {
+                // Best effort: an old index costs only disk space.
                 let _ = fs::remove_file(entry.path());
             }
         }

@@ -11,6 +11,7 @@ use crate::clippy;
 use crate::depinfo::{self, ChecksumFault, DepInfo};
 use crate::key;
 use crate::link_report::LinkReport;
+use crate::macros::Refused;
 use crate::manifest;
 use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
@@ -558,7 +559,7 @@ fn macro_readers(
             Err(why) => {
                 return Err(Unpublished::MacroNotAllowlisted {
                     dylib: dylib.clone(),
-                    why,
+                    why: why.to_string(),
                 }
                 .into());
             }
@@ -575,7 +576,7 @@ fn attest(
     m: &Miss<'_>,
     dylib: &Path,
     read_digests: &HashMap<PathBuf, Digest>,
-) -> std::result::Result<crate::allowlist::Attested, String> {
+) -> std::result::Result<crate::allowlist::Attested, Refused> {
     let answer = read_digests
         .get(dylib)
         .map_or_else(|| s.services.digests.answer(dylib), |d| Answer::Have(*d));
@@ -600,7 +601,7 @@ fn attest(
     };
     if let Some(text) = entry.as_ref().and_then(|e| fs::read_to_string(e).ok()) {
         if let Some(why) = text.strip_prefix("reject=") {
-            return Err(why.to_owned());
+            return Err(Refused::from_memo(why));
         }
         return Ok(crate::allowlist::Attested {
             reader: text.strip_prefix("reader=").map(str::to_owned),
@@ -618,6 +619,7 @@ fn attest(
         let tmp = entry.with_extension(format!("tmp{}", std::process::id()));
         let _ = fs::create_dir_all(s.services.root.join("attest"));
         if fs::write(&tmp, text).is_ok() {
+            // Best effort: without the memo the next unit runs the check again.
             let _ = fs::rename(&tmp, &entry);
         }
     }
@@ -710,6 +712,7 @@ fn manifest_facts(s: &Session<'_>, readers: &BTreeSet<String>) -> Gate<Vec<Read>
 fn share_outputs(s: &Session<'_>, record: &Record) {
     for output in &record.outputs {
         if matches!(output.role.as_str(), "rlib" | "exe") {
+            // Best effort: a failure leaves the plain file, which is still correct.
             let _ = swap::adopt(
                 &s.services.store,
                 &output.blob.0,
@@ -909,7 +912,7 @@ fn rendering_read(s: &Session<'_>, stderr: &[u8]) -> Option<Read> {
 #[must_use]
 pub fn rendering_digest(opts: &[Opt]) -> Digest {
     let mut h = KeyHasher::new("rustc-rendering/v1");
-    for opt in args::split_rendering(opts).1 {
+    for opt in args::split_rendering(opts).rendering {
         h.str("flag", &opt.flag);
         h.os("value", opt.value.as_deref().unwrap_or_default());
     }

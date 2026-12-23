@@ -8,7 +8,7 @@ use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use kiln_action::coord::Coord;
-use kiln_action::digest::{Digest, hash_file};
+use kiln_action::digest::hash_file;
 use kiln_fence::exec::{ExecClone, clone_binary};
 use kiln_fence::{Options, Outcome, Spawn, run};
 
@@ -21,7 +21,7 @@ use crate::setup::Setup;
 
 static TEMP: AtomicU64 = AtomicU64::new(0);
 
-pub struct Config {
+pub(crate) struct Config {
     pub store: PathBuf,
     pub publish: bool,
     pub audit: bool,
@@ -44,14 +44,14 @@ impl Config {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Mode {
+pub(crate) enum Mode {
     List,
     Test { name: String, ignored: bool },
     Plain,
 }
 
 #[must_use]
-pub fn classify(args: &[OsString]) -> Mode {
+pub(crate) fn classify(args: &[OsString]) -> Mode {
     let text: Vec<&str> = args.iter().filter_map(|a| a.to_str()).collect();
     if text.len() != args.len() {
         return Mode::Plain;
@@ -110,14 +110,17 @@ pub fn main(args: &[OsString]) -> ExitCode {
         eprintln!("kiln test-runner: no binary");
         return ExitCode::from(2);
     };
+    let cwd = std::env::current_dir();
+    let known_cwd = cwd.is_ok();
     let inv = Invocation {
         binary: PathBuf::from(binary),
         args: rest.to_vec(),
         mode: classify(rest),
         env: std::env::vars_os().collect(),
-        cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+        // korsai-ignore[silent-error]: without a working directory the test runs plain, and nothing reads this value
+        cwd: cwd.unwrap_or_default(),
     };
-    let cfg = Config::from_env().filter(|c| c.publish && inv.mode != Mode::Plain);
+    let cfg = Config::from_env().filter(|c| known_cwd && c.publish && inv.mode != Mode::Plain);
     let code = cfg
         .and_then(|cfg| cached(&cfg, &inv))
         .unwrap_or_else(|| exec_plain(&inv));
@@ -261,10 +264,12 @@ fn cached(cfg: &Config, inv: &Invocation) -> Option<i32> {
     if matches!(kind, Kind::Result) {
         let answered = cache.get(kind, &plan.key).is_some();
         if answered {
+            // Best effort: without the member the binary runs its tests again.
             let _ = cache.add_member(&plan.binary_key, &member, &plan.key);
         }
     }
     if cache.get(kind, &plan.key).is_some() {
+        // korsai-ignore[silent-error]: without the index the binary lists its tests again
         let _ = cache.save_index(&digest, &index);
     }
     drop(lease);
@@ -303,7 +308,7 @@ fn audit(cx: &Context<'_>, hit: &Answer) -> Option<i32> {
     if same(hit, code, &stdout, &stderr) {
         return None;
     }
-    cx.cache.remove(cx.kind, &cx.plan.key);
+    drop_result(cx);
     cx.cache.log(
         "audit.log",
         &format!(
@@ -390,6 +395,15 @@ fn miss(cx: &Context<'_>) -> Option<i32> {
     }
 }
 
+/// Drops a result that a later run contradicts. A result that stays would replay, so the log
+/// names the fault.
+fn drop_result(cx: &Context<'_>) {
+    if let Err(e) = cx.cache.remove(cx.kind, &cx.plan.key) {
+        cx.cache.log("events.log", &format!("remove-failed {e}"));
+        eprintln!("kiln test-runner: cannot drop a stale result: {e}");
+    }
+}
+
 fn mark(cx: &Context<'_>, class: &str) {
     let mut m = cx
         .cache
@@ -403,6 +417,7 @@ fn mark(cx: &Context<'_>, class: &str) {
         m.classes.push(class.to_owned());
     }
     m.skips = 0;
+    // Best effort: without the mark the next run tries the fence again.
     let _ = cx.cache.save_mark(&m);
 }
 
@@ -451,15 +466,15 @@ fn finish(cx: &Context<'_>, code: i32, stdout: Vec<u8>, stderr: Vec<u8>) -> i32 
     };
     emit(&answer.stdout, &answer.stderr);
     let trees: Vec<PathBuf> = cx.plan.roots.iter().map(|(p, _)| p.clone()).collect();
-    facts.inputs_moved = plan::root_digests(cx.setup, &trees, &[]) != cx.plan.roots;
+    facts.inputs_moved = plan::root_digests(cx.setup, &trees, &[]).as_ref() != Some(&cx.plan.roots);
     if let Some(old) = cx.cache.get(cx.kind, &cx.plan.key)
         && old.verdict != answer.verdict
     {
         facts.confirm = Confirm::Flaky;
-        cx.cache.remove(cx.kind, &cx.plan.key);
+        drop_result(cx);
         cx.cache.log("events.log", "flaky");
     }
-    if may_publish(&facts).is_ok() {
+    if may_publish(facts).is_ok() {
         publish(cx, &answer);
     }
     shown
@@ -478,9 +493,4 @@ fn publish(cx: &Context<'_>, answer: &Answer) {
             cx.cache.clear_mark(&cx.setup.binary_id, &cx.test);
         }
     }
-}
-
-#[must_use]
-pub fn digest_of(path: &Path) -> Option<Digest> {
-    hash_file(path).ok()
 }

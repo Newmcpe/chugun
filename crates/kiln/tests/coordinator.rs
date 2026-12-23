@@ -33,7 +33,7 @@ struct Env {
     dir: TempDir,
     real: PathBuf,
     outs: AtomicUsize,
-    trace: Option<PathBuf>,
+    trace: PathBuf,
 }
 
 /// With `KILN_TRACE_DIR` set, every wrapper of a test appends its coordinator steps to
@@ -62,10 +62,10 @@ impl Env {
         fs::write(&shim, SHIM).unwrap();
         fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
         Self {
+            trace: trace_log().unwrap_or_else(|| dir.path().join("trace.log")),
             dir,
             real,
             outs: AtomicUsize::new(0),
-            trace: trace_log(),
         }
     }
 
@@ -89,6 +89,19 @@ impl Env {
         let deadline = Instant::now() + Duration::from_secs(30);
         while self.state_lines("started").len() < count {
             assert!(Instant::now() < deadline, "compile did not start");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Waits until `count` wrappers have asked for their key.
+    fn wait_for_interest(&self, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let asked = || {
+            let log = fs::read_to_string(&self.trace).unwrap_or_default();
+            log.lines().filter(|l| l.ends_with(" interest")).count()
+        };
+        while asked() < count {
+            assert!(Instant::now() < deadline, "the wrappers did not start");
             thread::sleep(Duration::from_millis(20));
         }
     }
@@ -128,9 +141,7 @@ impl Env {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         cmd.envs(vars.iter().copied());
-        if let Some(log) = &self.trace {
-            cmd.env("KILN_TRACE", log);
-        }
+        cmd.env("KILN_TRACE", &self.trace);
         cmd.spawn().unwrap()
     }
 }
@@ -179,7 +190,7 @@ fn killed_holder_does_not_block_the_waiter() {
     let holder = env.spawn("one", &[("SHIM_SLEEP", "30")]);
     env.wait_for_compile_start(1);
     let waiter = env.spawn("one", &[("SHIM_SLEEP", "0.1")]);
-    thread::sleep(Duration::from_millis(500));
+    env.wait_for_interest(2);
     let mut holder = holder;
     holder.kill().unwrap();
     holder.wait().unwrap();

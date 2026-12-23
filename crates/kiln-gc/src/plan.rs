@@ -8,14 +8,14 @@ use kiln_action::worktree::Manifest;
 use kiln_store::ContentKey;
 
 /// A worktree with no kiln build for this long stops holding records.
-pub const ROOT_TTL: Duration = Duration::from_hours(14 * 24);
+pub(crate) const ROOT_TTL: Duration = Duration::from_hours(14 * 24);
 
 /// A record file whose stamp is this much later than its creation was hit at least once. A
 /// publish writes the file within this time of the creation of the record.
-pub const HIT_MARGIN: Duration = Duration::from_secs(60);
+pub(crate) const HIT_MARGIN: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Reason {
+pub(crate) enum Reason {
     Superseded,
     Expired,
     Evicted,
@@ -24,7 +24,7 @@ pub enum Reason {
 /// The size limit of the store and the free space that the disk keeps. Above either limit a
 /// collection evicts records, least recently used first, until both hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cap {
+pub(crate) struct Cap {
     /// Physical bytes of the store.
     pub store: u64,
     /// Free bytes of the volume that holds the store.
@@ -34,7 +34,7 @@ pub struct Cap {
 /// The last use of a record. Every record that was never hit comes before every record that
 /// was, so a record without a hit goes first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum LastUse {
+pub(crate) enum LastUse {
     Created(SystemTime),
     Hit(SystemTime),
 }
@@ -51,9 +51,16 @@ impl LastUse {
     }
 }
 
+/// One file of the record directory, by its place in the scan.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) enum Entry {
+    Record(usize),
+    Opaque(usize),
+}
+
 /// One file that holds blobs: a record, or a file that is not a record of this format.
-pub struct Holder<T> {
-    pub id: T,
+pub(crate) struct Holder {
+    pub id: Entry,
     /// `None` when the key is not known. Such a holder is never evicted.
     pub k1: Option<K1>,
     pub blobs: Vec<ContentKey>,
@@ -64,17 +71,17 @@ pub struct Holder<T> {
 /// names add up to `need` bytes. A holder whose key a lease holds stays. A root does not keep
 /// a holder.
 #[must_use]
-pub fn evict<T: Copy>(
-    holders: &[Holder<T>],
+pub(crate) fn evict(
+    holders: &[Holder],
     sizes: &BTreeMap<ContentKey, u64>,
     leased: &BTreeSet<K1>,
     need: u64,
-) -> Vec<T> {
+) -> Vec<Entry> {
     let mut refs: BTreeMap<ContentKey, usize> = BTreeMap::new();
     for blob in holders.iter().flat_map(|h| &h.blobs) {
         *refs.entry(*blob).or_default() += 1;
     }
-    let mut order: Vec<&Holder<T>> = holders
+    let mut order: Vec<&Holder> = holders
         .iter()
         .filter(|h| h.k1.is_some_and(|k| !leased.contains(&k)))
         .collect();
@@ -98,7 +105,7 @@ pub fn evict<T: Copy>(
     out
 }
 
-pub struct Inputs<'a> {
+pub(crate) struct Inputs<'a> {
     pub records: &'a [Record],
     pub manifests: &'a [Manifest],
     pub leased: &'a BTreeSet<K1>,
@@ -107,7 +114,7 @@ pub struct Inputs<'a> {
 }
 
 #[must_use]
-pub fn expired(manifest: &Manifest, now: SystemTime) -> bool {
+pub(crate) fn expired(manifest: &Manifest, now: SystemTime) -> bool {
     now.duration_since(manifest.modified)
         .is_ok_and(|age| age >= ROOT_TTL)
 }
@@ -115,7 +122,7 @@ pub fn expired(manifest: &Manifest, now: SystemTime) -> bool {
 /// The keys that the unexpired manifests hold. Within one manifest a key of a group that a
 /// later line of the same group replaced is not held.
 #[must_use]
-pub fn rooted(records: &[Record], manifests: &[Manifest], now: SystemTime) -> BTreeSet<K1> {
+pub(crate) fn rooted(records: &[Record], manifests: &[Manifest], now: SystemTime) -> BTreeSet<K1> {
     let mut groups: BTreeMap<K1, &str> = BTreeMap::new();
     for record in records {
         if let Some(group) = &record.group {
@@ -144,7 +151,7 @@ pub fn rooted(records: &[Record], manifests: &[Manifest], now: SystemTime) -> BT
 /// also the ones that no unexpired manifest and no lease holds and that are older than the
 /// root lifetime.
 #[must_use]
-pub fn plan(inputs: &Inputs<'_>) -> Vec<(K1, K2, Reason)> {
+pub(crate) fn plan(inputs: &Inputs<'_>) -> Vec<(K1, K2, Reason)> {
     let held = rooted(inputs.records, inputs.manifests, inputs.now);
     let live = |r: &Record| held.contains(&r.k1) || inputs.leased.contains(&r.k1);
     let mut out: Vec<(K1, K2, Reason)> = superseded(inputs.records, live)

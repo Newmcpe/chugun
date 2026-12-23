@@ -11,8 +11,3 @@ mod size;
 mod proofs;
 
 pub use cli::main;
-pub use collect::{Options, collect};
-pub use plan::{
-    HIT_MARGIN, Holder, Inputs, LastUse, ROOT_TTL, Reason, evict, expired, plan, rooted,
-};
-pub use report::Report;

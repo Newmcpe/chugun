@@ -1,4 +1,6 @@
 use std::ffi::OsString;
+use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -64,7 +66,12 @@ fn absent() -> [u8; 32] {
 }
 
 /// Digest of each granted tree, as the key holds it. The toolchain stands for its sysroot.
-pub fn root_digests(setup: &Setup, trees: &[PathBuf], skip: &[&Path]) -> Vec<(PathBuf, [u8; 32])> {
+/// `None` when a tree exists and cannot be read: its content is not known, so no key holds it.
+pub fn root_digests(
+    setup: &Setup,
+    trees: &[PathBuf],
+    skip: &[&Path],
+) -> Option<Vec<(PathBuf, [u8; 32])>> {
     let mut excluded = setup.denied_trees.clone();
     excluded.extend(setup.denied_files.iter().cloned());
     excluded.extend(skip.iter().map(|p| p.to_path_buf()));
@@ -75,9 +82,18 @@ pub fn root_digests(setup: &Setup, trees: &[PathBuf], skip: &[&Path]) -> Vec<(Pa
             let digest = if *t == setup.sysroot {
                 setup.toolchain
             } else {
-                tree::digest(t, &excluded).unwrap_or_else(|_| absent())
+                match tree::digest(t, &excluded) {
+                    Ok(digest) => digest,
+                    Err(_)
+                        if fs::symlink_metadata(t)
+                            .is_err_and(|e| e.kind() == ErrorKind::NotFound) =>
+                    {
+                        absent()
+                    }
+                    Err(_) => return None,
+                }
             };
-            (t.clone(), digest)
+            Some((t.clone(), digest))
         })
         .collect()
 }
@@ -100,7 +116,7 @@ pub fn build(i: &Inputs<'_>) -> Option<Plan> {
         (i.temp.to_path_buf(), "$TMP"),
         (i.store.to_path_buf(), "$STORE"),
     ]);
-    let roots = root_digests(i.setup, &profile.trees, &[i.temp]);
+    let roots = root_digests(i.setup, &profile.trees, &[i.temp])?;
     let roots_keyed: Vec<(Vec<u8>, [u8; 32])> =
         roots.iter().map(|(p, d)| (tokens.path(p), *d)).collect();
     let literals: Vec<(Vec<u8>, Literal)> = profile

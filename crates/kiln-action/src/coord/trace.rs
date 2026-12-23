@@ -17,6 +17,7 @@ pub fn event(event: fmt::Arguments<'_>) {
         return;
     };
     let line = format!("{} {event}\n", process::id());
+    // Best effort: the trace is a test aid, and a lost line only fails the trace check.
     let _ = file.write_all(line.as_bytes());
 }
 

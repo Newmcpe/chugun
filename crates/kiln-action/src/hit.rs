@@ -105,6 +105,7 @@ pub fn first_difference(l: &Lookup<'_>, record: &Record) -> Result<Option<Differ
             offset: offset as u64,
             what,
         };
+        // korsai-ignore[silent-error]: the caller gets the missing output as the difference
         let Ok(fresh) = fs::read(l.out_dir.join(&output.name)) else {
             return Ok(Some(difference(0, "fresh output is missing")));
         };
@@ -178,6 +179,8 @@ pub fn replace_file(dest: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = dest.with_file_name(name);
     let written = fs::write(&tmp, bytes).and_then(|()| fs::rename(&tmp, dest));
     if written.is_err() {
+        // Best effort: the write error goes to the caller, and a leftover temp file is
+        // harmless.
         let _ = fs::remove_file(&tmp);
     }
     written.context(dest.display())

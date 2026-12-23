@@ -45,6 +45,7 @@ impl Entry {
     pub fn encode(&self) -> Vec<u8> {
         let mut entry = self.clone();
         truncate(&mut entry.stderr, MAX_STDERR_BYTES);
+        // korsai-ignore[silent-error]: the entry holds only strings, numbers and lists, which always serialize
         serde_json::to_vec(&entry).unwrap_or_default()
     }
 

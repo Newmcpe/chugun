@@ -179,6 +179,7 @@ fn answered(cfg: &Config, args: &[OsString]) -> Option<Vec<String>> {
                 .map(|&(id, suite)| (id, scope.spawn(|| answers(id, suite))))
                 .collect();
             for (id, run) in runs {
+                // korsai-ignore[silent-error]: a check that panicked skips nothing, so the binary runs
                 if run.join().unwrap_or(false) {
                     skipped.push(id.clone());
                 }

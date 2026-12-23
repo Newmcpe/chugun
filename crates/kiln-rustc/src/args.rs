@@ -183,12 +183,20 @@ const RENDERING_JSON: &[&str] = &[
     "diagnostic-short",
 ];
 
+/// The options of a call, by what they can change.
+pub struct SplitOpts {
+    /// Options that can change an output.
+    pub keyed: Vec<Opt>,
+    /// Options that change only how rustc renders a diagnostic.
+    pub rendering: Vec<Opt>,
+}
+
 /// Splits the options into the ones that can change an output and the ones that change only
 /// how rustc renders a diagnostic: `--color`, `--diagnostic-width`, `-Z terminal-urls` and the
 /// rendering parts of `--json`. A terminal of another width, or a call without colour, then
 /// gives the same key.
 #[must_use]
-pub fn split_rendering(opts: &[Opt]) -> (Vec<Opt>, Vec<Opt>) {
+pub fn split_rendering(opts: &[Opt]) -> SplitOpts {
     let mut keyed = Vec::with_capacity(opts.len());
     let mut rendering = Vec::new();
     for opt in opts {
@@ -212,7 +220,7 @@ pub fn split_rendering(opts: &[Opt]) -> (Vec<Opt>, Vec<Opt>) {
             _ => keyed.push(opt.clone()),
         }
     }
-    (keyed, rendering)
+    SplitOpts { keyed, rendering }
 }
 
 /// Classifies one rustc command line. `Err` holds the passthrough reason.

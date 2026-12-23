@@ -81,7 +81,7 @@ impl Log {
 
     /// Logs the fallback and counts its reason. The counter file has one reason per line,
     /// so concurrent processes can append without a lock.
-    pub fn fallback(&self, label: &str, why: &Fallback) {
+    pub(crate) fn fallback(&self, label: &str, why: &Fallback) {
         let event = if why.is_internal() {
             Event::Fallback
         } else {

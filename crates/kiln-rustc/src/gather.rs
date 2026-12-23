@@ -116,7 +116,7 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
         roots: g.roots.digest_of(roots_pinned),
         path_mode: g.path_mode,
         proof,
-        opts: args::split_rendering(&g.unit.opts).0,
+        opts: args::split_rendering(&g.unit.opts).keyed,
         input_path: g.unit.input.clone().into_os_string(),
         externs,
         link_dirs: link_dirs(g),

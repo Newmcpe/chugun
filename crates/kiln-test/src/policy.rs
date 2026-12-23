@@ -1,5 +1,5 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
+pub(crate) enum Refusal {
     SwitchOff,
     Killed,
     Unavailable,
@@ -10,21 +10,21 @@ pub enum Refusal {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fence {
+pub(crate) enum Fence {
     Held,
     Killed,
     Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Confirm {
+pub(crate) enum Confirm {
     Settled,
     Unconfirmed,
     Flaky,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Facts {
+pub(crate) struct Facts {
     pub switch_on: bool,
     pub fence: Fence,
     pub attempt: u32,
@@ -50,7 +50,7 @@ impl Facts {
 ///
 /// # Errors
 /// Returns the first reason that forbids the publish.
-pub fn may_publish(f: &Facts) -> Result<(), Refusal> {
+pub(crate) fn may_publish(f: Facts) -> Result<(), Refusal> {
     let checks = [
         (!f.switch_on, Refusal::SwitchOff),
         (f.fence == Fence::Killed, Refusal::Killed),
@@ -75,7 +75,7 @@ mod tests {
 
     #[test]
     fn each_fact_alone_stops_the_publish_and_a_clean_run_publishes() {
-        assert_eq!(may_publish(&Facts::clean()), Ok(()));
+        assert_eq!(may_publish(Facts::clean()), Ok(()));
         let stops = [
             Facts {
                 switch_on: false,
@@ -107,7 +107,7 @@ mod tests {
             },
         ];
         for f in stops {
-            assert!(may_publish(&f).is_err(), "{f:?}");
+            assert!(may_publish(f).is_err(), "{f:?}");
         }
     }
 }

@@ -22,6 +22,7 @@ pub const WRITE_LITERALS: &[&str] = &["/dev/null"];
 
 /// The kind of access that a system call makes to a path.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+// korsai-ignore[pub-without-workspace-user]: the Linux supervisor takes it, and the check runs on macOS too
 pub enum Access {
     Read,
     Write,
@@ -48,6 +49,7 @@ pub struct Rules {
 }
 
 impl Rules {
+    // korsai-ignore[unwired-code]: the Linux supervisor calls it, and the check runs on macOS too
     /// Whether the fence lets a process make `access` to the absolute, resolved `path`.
     #[must_use]
     pub fn allows(&self, path: &Path, access: Access) -> bool {
