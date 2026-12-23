@@ -582,7 +582,8 @@ fn attest(
         .map_or_else(|| s.services.digests.answer(dylib), |d| Answer::Have(*d));
     let entry = match answer {
         Answer::Have(digest) => {
-            let mut h = KeyHasher::new("attest/v2");
+            let mut h = KeyHasher::new("attest/v3");
+            h.str("producer", key::PRODUCER);
             h.digest("allowlist", &m.allowlist.identity());
             h.digest("dylib", &digest);
             h.str("cwd", &s.cwd.to_string_lossy());

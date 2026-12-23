@@ -410,6 +410,40 @@ fn a_macro_that_names_no_world_api_needs_no_entry() {
 }
 
 #[test]
+fn a_char_literal_does_not_hide_the_read_of_a_macro() {
+    let Some(nightly) = rustc(NIGHTLY) else {
+        return;
+    };
+    let lab = Lab::new(nightly);
+    lab.write(
+        "pm/Cargo.toml",
+        "[package]\nname = \"pm\"\nversion = \"0.1.0\"\n\n[lib]\nproc-macro = true\n",
+    );
+    lab.write("world.txt", "1");
+    lab.write(
+        "pm/src/lib.rs",
+        &format!(
+            r#"extern crate proc_macro;
+use proc_macro::TokenStream;
+#[proc_macro]
+pub fn forty_two(_: TokenStream) -> TokenStream {{
+    match 'x' {{ '\''|'"' => TokenStream::new(), _ => std::fs::read_to_string("{}").unwrap().parse().unwrap() }}
+}}
+"#,
+            lab.work().join("world.txt").display()
+        ),
+    );
+    lab.write("app/src/lib.rs", "pub fn f() -> u32 { pm::forty_two!() }\n");
+    lab.unit("pm").proc_macro().build_plain();
+    let unit = lab.unit("app").externs("pm", "pm", "dylib");
+    let first = unit.run();
+    assert_eq!(first.event, "miss-unpublished", "{}", first.detail);
+    assert!(first.detail.contains("names `fs`"), "{}", first.detail);
+    lab.write("world.txt", "2");
+    assert_eq!(unit.run().event, "miss-unpublished");
+}
+
+#[test]
 fn the_source_check_finds_the_crate_root_after_the_inputs_of_a_driver() {
     let Some(nightly) = rustc(NIGHTLY) else {
         return;

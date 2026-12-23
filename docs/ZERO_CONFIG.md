@@ -15,8 +15,9 @@ Answer: yes, with a source check, for a macro that does no I/O. Configuration st
 - The closure comes from `Cargo.lock`: the macro package and all packages that its lock entry reaches. This is a superset of the linked crates, so the check can only reject more.
 - `syn`, `quote`, `proc-macro2` and `unicode-ident` name such APIs for their callers. The global list names reviewed versions of them as base libraries, and the check skips them. A caller that uses their file APIs names the API, and the check of the caller rejects it.
 - Compile-time macros of the macro crate (`env!`, `include_str!`) are allowed. They run when the macro builds, and the digest of the dylib covers their result.
+- The check reads the sources with the lexer that rustc uses (`ra-ap-rustc_lexer`), so no literal and no comment can hide a name. A raw C string is rejected, because its extent depends on the edition.
 - The check rejects `include!`, `#[path]`, `extern` with an ABI, `#[link]`, metavariable expressions, and a second proc-macro crate in the closure. Each can hide a name from a scan of the text.
-- The result is kept under the store, keyed by the digest of the dylib and of `Cargo.lock`.
+- The result is kept under the store, keyed by the digest of the dylib and of `Cargo.lock` and by the producer identity, which holds the source of the check. A change of the check gives new keys, so a record that an older check let in cannot hit.
 
 Limit: the check is a deny list. It is sound only if the list holds every std API that reads the world. A Seatbelt or seccomp fence could observe file reads, but neither can observe a read of the environment or the clock, so a fence alone is not enough. `KILN_AUDIT=1` checks the result on real builds.
 

@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use ra_ap_rustc_lexer::{FrontmatterAllowed, LiteralKind, TokenKind, tokenize};
 use serde::Deserialize;
 
 use super::Refused;
@@ -19,6 +20,7 @@ const DENIED: &[&str] = &[
     "arch",
     "File",
     "OpenOptions",
+    "absolute",
     "stdin",
     "Stdin",
     "StdinLock",
@@ -31,6 +33,7 @@ const DENIED: &[&str] = &[
     "is_file",
     "is_dir",
     "is_symlink",
+    "is_terminal",
     "metadata",
     "symlink_metadata",
     "canonicalize",
@@ -62,145 +65,60 @@ enum Token {
     Literal,
 }
 
-/// The tokens of a Rust source with comments gone and every literal folded to one token.
-fn tokens(src: &str) -> Vec<Token> {
-    let chars: Vec<char> = src.chars().collect();
+/// The tokens of a Rust source with comments gone and every literal folded to one token. The
+/// lexer is the one of rustc, so no literal can hide a name from the check.
+///
+/// Where the edition decides how rustc reads the text, the result holds the names of every
+/// reading. A raw C string is an error, because before 2021 its content can be code.
+fn tokens(src: &str) -> Result<Vec<Token>, String> {
     let mut out = Vec::new();
-    let mut i = 0;
-    let ident_char = |c: char| c == '_' || c.is_alphanumeric();
-    while let Some(&c) = chars.get(i) {
-        let next = chars.get(i + 1).copied();
-        if c.is_whitespace() {
-            i += 1;
-        } else if c == '/' && next == Some('/') {
-            while chars.get(i).is_some_and(|&c| c != '\n') {
-                i += 1;
+    let mut rest = src;
+    while let Some(token) = tokenize(rest, FrontmatterAllowed::No).next() {
+        let (text, after) = rest.split_at(token.len as usize);
+        rest = after;
+        match token.kind {
+            TokenKind::Whitespace
+            | TokenKind::LineComment { .. }
+            | TokenKind::BlockComment { .. } => {}
+            TokenKind::Literal {
+                kind: LiteralKind::RawCStr { .. },
+                ..
+            } => return Err("a raw C string".into()),
+            TokenKind::Literal { .. } => out.push(Token::Literal),
+            TokenKind::GuardedStrPrefix => {
+                // One token in the 2024 edition only. Before, the string starts after the mark.
+                out.push(Token::Punct('#'));
+                rest = &src[src.len() - after.len() - text.len() + 1..];
             }
-        } else if c == '/' && next == Some('*') {
-            i = skip_block_comment(&chars, i);
-        } else if c == '"' {
-            i = skip_string(&chars, i + 1);
-            out.push(Token::Literal);
-        } else if c == '\'' {
-            i = skip_quote(&chars, i, &mut out);
-        } else if ident_char(c) {
-            let start = i;
-            while chars.get(i).is_some_and(|&c| ident_char(c)) {
-                i += 1;
-            }
-            let word: String = chars[start..i].iter().collect();
-            if matches!(word.as_str(), "r" | "br" | "cr")
-                && matches!(chars.get(i), Some('"' | '#'))
-                && let Some(end) = skip_raw_string(&chars, i)
-            {
-                i = end;
-                out.push(Token::Literal);
-                continue;
-            }
-            if matches!(word.as_str(), "b" | "c") && chars.get(i) == Some(&'"') {
-                i = skip_string(&chars, i + 1);
-                out.push(Token::Literal);
-                continue;
-            }
-            if word == "r"
-                && chars.get(i) == Some(&'#')
-                && chars.get(i + 1).is_some_and(|&c| ident_char(c))
-            {
-                let start = i + 1;
-                i = start;
-                while chars.get(i).is_some_and(|&c| ident_char(c)) {
-                    i += 1;
-                }
-                out.push(Token::Ident(chars[start..i].iter().collect()));
-                continue;
-            }
-            out.push(Token::Ident(word));
+            _ => words(text, &mut out),
+        }
+    }
+    Ok(out)
+}
+
+/// Pushes each word of a token as an identifier and each other character as punctuation. A
+/// token such as `r#name` or `'r#name` then gives the name itself.
+fn words(text: &str, out: &mut Vec<Token>) {
+    let word_char = |c: char| c == '_' || c.is_alphanumeric();
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let len = rest.find(|c| !word_char(c)).unwrap_or(rest.len());
+        if len == 0 {
+            out.push(Token::Punct(first));
+            rest = &rest[first.len_utf8()..];
         } else {
-            out.push(Token::Punct(c));
-            i += 1;
-        }
-    }
-    out
-}
-
-fn skip_block_comment(chars: &[char], mut i: usize) -> usize {
-    let mut depth = 0usize;
-    while i < chars.len() {
-        match (chars[i], chars.get(i + 1)) {
-            ('/', Some('*')) => {
-                depth += 1;
-                i += 2;
-            }
-            ('*', Some('/')) => {
-                depth -= 1;
-                i += 2;
-                if depth == 0 {
-                    return i;
-                }
-            }
-            _ => i += 1,
-        }
-    }
-    i
-}
-
-fn skip_string(chars: &[char], mut i: usize) -> usize {
-    while let Some(&c) = chars.get(i) {
-        i += 1;
-        match c {
-            '\\' => i += 1,
-            '"' => return i,
-            _ => {}
-        }
-    }
-    i
-}
-
-fn skip_raw_string(chars: &[char], mut i: usize) -> Option<usize> {
-    let mut hashes = 0;
-    while chars.get(i) == Some(&'#') {
-        hashes += 1;
-        i += 1;
-    }
-    if chars.get(i) != Some(&'"') {
-        return None;
-    }
-    i += 1;
-    while i < chars.len() {
-        if chars[i] == '"' && (1..=hashes).all(|k| chars.get(i + k) == Some(&'#')) {
-            return Some(i + 1 + hashes);
-        }
-        i += 1;
-    }
-    Some(i)
-}
-
-/// A char literal becomes one literal token. A lifetime or a label becomes a quote and the
-/// identifier after it.
-fn skip_quote(chars: &[char], i: usize, out: &mut Vec<Token>) -> usize {
-    match (chars.get(i + 1), chars.get(i + 2)) {
-        (Some('\\'), _) => {
-            let mut j = i + 2;
-            while chars.get(j).is_some_and(|&c| c != '\'') {
-                j += 1;
-            }
-            out.push(Token::Literal);
-            j + 1
-        }
-        (Some(_), Some('\'')) => {
-            out.push(Token::Literal);
-            i + 3
-        }
-        _ => {
-            out.push(Token::Punct('\''));
-            i + 1
+            out.push(Token::Ident(rest[..len].to_owned()));
+            rest = &rest[len..];
         }
     }
 }
 
 /// The first construct in `src` that a pure macro does not write, if any.
 fn first_denied(src: &str) -> Option<String> {
-    let toks = tokens(src);
+    let toks = match tokens(src) {
+        Ok(toks) => toks,
+        Err(why) => return Some(why),
+    };
     let punct = |k: usize, p: char| toks.get(k) == Some(&Token::Punct(p));
     let mut attribute_depth: Option<usize> = None;
     let mut depth = 0usize;
@@ -582,6 +500,11 @@ mod tests {
             ("fn f() { r#env::var(\"X\"); }", "`env`"),
             ("fn f() -> bool { p.exists() }", "`exists`"),
             ("fn f() { SystemTime::now(); }", "`SystemTime`"),
+            ("fn f() { std::path::absolute(\"x\"); }", "`absolute`"),
+            (
+                "fn f() { std::io::stdout().is_terminal(); }",
+                "`is_terminal`",
+            ),
             ("extern \"C\" { fn getenv(); }", "a foreign interface"),
             ("extern { fn getenv(); }", "a foreign interface"),
             ("#[path = \"x.rs\"] mod m;", "the attribute `path`"),
@@ -615,5 +538,24 @@ mod tests {
         for src in allowed {
             assert_eq!(first_denied(src), None, "{src}");
         }
+    }
+
+    #[test]
+    fn no_literal_hides_code() {
+        for src in [
+            r#"match c { '\''|'"' => { std::fs::read("x"); } _ => {} }"#,
+            r#"match c { b'\''|b'"' => { std::fs::read("x"); } _ => {} }"#,
+            r#"f('\\', '"', std::fs::read("x"))"#,
+            r#"m!("a"r#"b"); std::fs::read("x");"#,
+            r#"m!('a'r#"b"); std::fs::read("x");"#,
+            r#"m!('r#"b"); std::fs::read("x");"#,
+            r##"m!(#"b"#); std::fs::read("x");"##,
+            r"m!('r#fs);",
+            "/* /* */ \" */ std::fs::read(1);",
+        ] {
+            assert_eq!(first_denied(src).as_deref(), Some("`fs`"), "{src}");
+        }
+        let by_edition = r##"m!(cr#"a"fs"#);"##;
+        assert_eq!(first_denied(by_edition).as_deref(), Some("a raw C string"));
     }
 }

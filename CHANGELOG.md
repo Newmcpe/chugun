@@ -8,6 +8,7 @@ All notable changes to `kiln` are documented here. The format follows
 
 ### Fixed
 
+- A proc macro could hide a file or environment read from the source check behind a quote in a char literal, such as `'\''|'"'`, or behind a literal suffix. A unit that used the macro then hit after the file changed. The check now uses the lexer of rustc, and records of older versions no longer hit.
 - `kiln gc` and `kiln sweep --delete` stop when a lease cannot be read. Before, an unreadable lease counted as no lease, so a collection could delete records that a live build held.
 - `kiln test` runs a test plain when a directory that the test can read cannot be read by kiln. Before, such a directory counted as absent, so a later run could replay a result of other content.
 - A `Cargo.toml` that kiln cannot read stops the publish of a unit that loads a package-class macro through a dependency.
