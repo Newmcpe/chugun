@@ -3,6 +3,11 @@ resolver = "3"
 members = ["crates/kiln", "crates/kiln-gc", "crates/kiln-store", "crates/kiln-action", "crates/kiln-rustc", "crates/kiln-sweep", "crates/kiln-spec", "crates/kiln-fence", "crates/kiln-seccomp", "crates/kiln-test", "crates/kiln-facts"]
 exclude = ["crates/kiln-rx"]
 
+# A panic in the wrapper is caught, and the call falls back to plain rustc. A default value in
+# place of the panic could reach a key or a record and give a false hit.
+[workspace.metadata.korsai]
+ignore = ["panic-reachable-from-pub"]
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"

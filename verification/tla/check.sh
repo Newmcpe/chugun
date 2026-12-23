@@ -39,7 +39,7 @@ row() {
     mkdir -p "$out/tmp-$name"
     # TLC unpacks its standard modules into java.io.tmpdir. Parallel runs that share
     # one directory can read a half-written module and fail to parse.
-    TLA_JAVA_OPTS="-XX:+UseParallelGC -Djava.io.tmpdir=$out/tmp-$name" nice -n 10 tlc -metadir "$out/meta-$name" -workers "${TLC_WORKERS:-2}" -nowarning \
+    TLA_JAVA_OPTS="-XX:+UseParallelGC -Djava.io.tmpdir=$out/tmp-$name" nice -n 10 tlc -noGenerateSpecTE -metadir "$out/meta-$name" -workers "${TLC_WORKERS:-2}" -nowarning \
       -config "$cfg" "$here/$module.tla" > "$out/$name.out" 2>&1 || true
     if grep -qxF "$expect" "$out/$name.out"; then
       echo "ok   $name: $expect"
@@ -54,7 +54,7 @@ row() {
 
 PASS="Model checking completed. No error has been found."
 violated() { echo "Error: Invariant $1 is violated."; }
-TEMPORAL="Error: Temporal properties were violated."
+TEMPORAL="Error: Temporal property EventualTerminal was violated."
 
 mutant() {
   local name=$1 prop=$2

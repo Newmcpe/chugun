@@ -98,7 +98,7 @@ None. `verification/tla/check.sh` expects every property to hold for the code as
 - The collector model starts a trace in the state that the log describes (`docs/STORE_GC.md`). Property 21 and 22 hold for the code only if the scan finds every live lease; the example test `gc_deletes_only_what_nothing_holds` checks one lease held by another process.
 - Trace validation covers the runs of the coordinator tests. A log line follows its step, so lines of other processes can come between. The model allows this with a pending event per process. `docs/COORDINATOR.md`, "Trace log", lists the events.
 - A process whose log ends before `release` or `lookup hit` counts as killed, and the trace check allows one fault for it. A wrapper that stops because of a bug therefore looks like a kill of the test.
-- Kani works on this macOS host (Kani 0.68, CBMC 6.11, aarch64). A harness over UTF-8 text or a `Vec` did not finish in 10 minutes, so Kani covers the byte framing only. proptest covers the rest.
+- Kani works on this macOS host (Kani 0.69, CBMC 6.11, aarch64). A harness over UTF-8 text or a `Vec` did not finish in 10 minutes, so Kani covers the byte framing only. proptest covers the rest.
 
 - `Speculation.tla` has no trace validation. It models the slot reserve, the order of speculative slot and flight lock, the reread of inputs and the cancel. The cancel of every live pre-run by `kiln check` is the cancel of each pre-run in turn. Single flight on one key is in `Coordinator.tla`, because a pre-run is one more wrapper process. The model does not cover the run lock per worktree or the load gate; the tests do.
 
@@ -119,7 +119,7 @@ None. `verification/tla/check.sh` expects every property to hold for the code as
 
 The verification steps add 10 to 15 s to `scripts/check.sh`: 43 s before, 53 to 58 s after, with a warm build. The model check runs in parallel with clippy and the tests. A cold Kani run, with `target/kani` removed, takes 6 s.
 
-Tools: `tlc` from `~/.local/bin` (TLA+ tools 1.7.4) and `cargo kani`. The gate fails when one of them is missing. Install Kani with `cargo install --locked kani-verifier` and `cargo kani setup`.
+Tools: `tlc` on `PATH` (TLA+ tools 1.8.0) and `cargo kani`. The gate fails when one of them is missing. `check.sh` compares the error lines of TLC word for word, and 1.8.0 names the violated temporal property, so an older version fails the gate. Install Kani with `cargo install --locked kani-verifier` and `cargo kani setup`.
 
 ## Rule for changes
 

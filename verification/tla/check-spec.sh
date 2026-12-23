@@ -26,7 +26,7 @@ row() {
   rm -f "$cfg.bak"
   (
     mkdir -p "$out/tmp-$name"
-    TLA_JAVA_OPTS="-XX:+UseParallelGC -Djava.io.tmpdir=$out/tmp-$name" nice -n 10 tlc -metadir "$out/meta-$name" \
+    TLA_JAVA_OPTS="-XX:+UseParallelGC -Djava.io.tmpdir=$out/tmp-$name" nice -n 10 tlc -noGenerateSpecTE -metadir "$out/meta-$name" \
       -workers "${TLC_WORKERS:-2}" -nowarning -config "$cfg" "$here/Speculation.tla" > "$out/$name.out" 2>&1 || true
     if grep -qxF "$expect" "$out/$name.out"; then
       echo "ok   $name: $expect"

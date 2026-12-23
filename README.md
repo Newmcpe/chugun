@@ -2,22 +2,51 @@
 
 kiln caches Cargo build actions across git worktrees. It is a `RUSTC_WRAPPER`, a linker wrapper, and a CLI.
 
-Status: early development. See `PLAN.md` in `rust-compile-research` for the milestones.
+Status: early development.
+
+## Use
+
+```
+export RUSTC_WRAPPER=<path>/kiln
+cargo build
+kiln status
+```
+
+`docs/WRAPPER.md` states what the wrapper caches and which calls pass through to plain rustc. `kiln help` lists the commands.
 
 ## Crates
 
-- `kiln-store`: content-addressed blob store.
-- `kiln-action`: compiler-agnostic action cache: two-phase key parts, records, stat gates, hit delivery, fallback reasons.
-- `kiln-rustc`: the rustc and Cargo adapter, including the `RUSTC_WRAPPER` entry point.
-- `kiln`: the binary.
+| Crate | Content |
+|---|---|
+| `kiln` | The binary: the wrapper and the CLI |
+| `kiln-rustc` | The rustc and Cargo adapter, with the `RUSTC_WRAPPER` entry point |
+| `kiln-action` | The compiler-agnostic action cache: two-phase keys, records, hit delivery, coordinator |
+| `kiln-store` | The content-addressed blob store |
+| `kiln-gc` | The collector of the store |
+| `kiln-sweep` | The collector of superseded Cargo build units |
+| `kiln-spec` | Speculative pre-runs of the next Cargo command |
+| `kiln-test` | The test result cache and the test runner |
+| `kiln-fence`, `kiln-seccomp` | The fence for test processes on macOS and Linux |
+| `kiln-facts`, `kiln-rx` | The facts of rustc and the queries of `kiln q` |
 
 Dependencies point one way: `kiln-rustc` to `kiln-action` to `kiln-store`.
 
 ## Develop
 
 ```
-scripts/install-hooks.sh   # once per clone
-scripts/check.sh           # fmt, clippy pedantic, deslop-please, tests
+just hooks   # once per clone
+just check   # the full gate
+just         # list the recipes
 ```
 
-See `docs/WRAPPER.md` to run kiln as `RUSTC_WRAPPER`, and `docs/ACTION_RECORD.md` for the record format.
+`AGENTS.md` holds the rules and the tools that the gate needs. `docs/` holds the design:
+
+- `docs/WRAPPER.md`: the wrapper, its keys and its publish gates.
+- `docs/ACTION_RECORD.md`: the record format.
+- `docs/STORE_GC.md`: the collection of the store.
+- `docs/COORDINATOR.md`: slots, leases and locks.
+- `docs/VERIFICATION.md`: the critical properties and their evidence.
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option.

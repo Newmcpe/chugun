@@ -8,7 +8,7 @@ export CARGO_BUILD_RUSTC_WRAPPER=
 export CARGO_INCREMENTAL=0
 export PROPTEST_CASES=${PROPTEST_CASES:-64}
 
-for tool in tlc cargo-kani; do
+for tool in korsai cargo-nextest tlc cargo-kani; do
   command -v "$tool" >/dev/null || { echo "$tool is not on PATH, see docs/VERIFICATION.md" >&2; exit 1; }
 done
 
@@ -25,7 +25,7 @@ if [ "$(uname)" = Darwin ]; then
   CC_x86_64_unknown_linux_gnu=clang CFLAGS_x86_64_unknown_linux_gnu=--target=x86_64-unknown-linux-gnu \
     cargo clippy --workspace --all-targets --locked --target x86_64-unknown-linux-gnu -- -D warnings
 fi
-deslop-please
+korsai check .
 export KILN_TRACE_DIR=$PWD/target/kiln-traces
 export KILN_GC_TRACE_DIR=$PWD/target/kiln-gc-traces
 rm -rf "$KILN_TRACE_DIR" "$KILN_GC_TRACE_DIR"

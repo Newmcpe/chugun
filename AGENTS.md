@@ -1,0 +1,56 @@
+# AGENTS.md
+
+Guidance for coding agents working in `kiln` (`PfauLabs/kiln`).
+
+## Architecture
+
+`kiln` is a `RUSTC_WRAPPER`, a linker wrapper, and a CLI that cache Cargo build actions across many git worktrees. It removes repeated compiles and bounds disk use.
+
+- `crates/kiln-rustc` is the rustc and Cargo adapter: argument policy, keys, publish gates and the wrapper entry point.
+- `crates/kiln-action` is the compiler-agnostic action cache: records, reads, hit delivery, leases and the coordinator. `crates/kiln-store` is the content-addressed blob store.
+- `crates/kiln-gc` collects the store. `crates/kiln-sweep` removes superseded units from target directories.
+- `crates/kiln-test`, `kiln-fence` and `kiln-seccomp` run and cache tests. `crates/kiln-spec` starts speculative pre-runs.
+- `crates/kiln-facts` and `crates/kiln-rx` answer `kiln q`. `kiln-rx` is its own Cargo workspace, because it needs `rustc-dev`.
+- `docs/WRAPPER.md` is the entry point to the design. `docs/VERIFICATION.md` lists each critical property and its evidence.
+
+Research and the approved plan are in `~/PfauLabs/rust-compile-research/` (`research/`, `PLAN.md`). This directory is not in the repository and can be absent on a machine.
+
+## Invariants
+
+- **Fail-open**: any wrapper error must fall back to plain rustc.
+- **A false hit is worse than a miss**: do not weaken a check to get more hits.
+- **Specs move with the code**: a critical component gets its spec or proof with the code, from the start. A change to a critical component updates its spec or proof in the same commit. `verification/guard.sh` fails the commit when a path in `verification/critical.txt` changes without one of its artifacts. Set `KILN_SPEC_UNCHANGED=1` only when the change keeps every modelled property, and give the reason in the commit message.
+- **Production mcrs is off limits**: never touch the production mcrs repo or its worktrees. Use the lab clone `~/PfauLabs/rust-compile-research/lab/mcrs`.
+
+## Coding Rules
+
+- `unsafe_code = "forbid"` outside `kiln-seccomp`, and `clippy::pedantic` with warnings denied.
+- Do not add `#[allow]`. Add one only with a written reason that the user approved.
+- Do not use a `korsai` baseline. Fix the finding. Add a `korsai-ignore` comment only when the `legit if` line of the finding holds, and give the reason.
+- Write no code comments unless the WHY is non-obvious.
+- Add no stub code and no placeholder modules. Add code when a milestone needs it.
+- Write docs in English per ASD-STE100.
+
+## Verification
+
+Run the full gate before every commit:
+
+```bash
+just check
+```
+
+Run `just hooks` once per clone to make git run the gate. The gate is mandatory: rustfmt, clippy pedantic, `korsai` with zero findings, the tests, Kani, the TLA+ models and the trace checks.
+
+`just fmt`, `just clippy`, `just korsai` and `just test` run one step each. Use them while you work. They do not replace the gate.
+
+Run `just verify-full` after a change to `verification/tla/Coordinator.tla` and before a release.
+
+The gate needs these tools:
+
+- `just`, `korsai` 0.18.1, `cargo-nextest`, and `cargo-kani` (the command is `cargo kani`).
+- `tlc` (TLA+ tools 1.8.0) and `sany` on `PATH`. They are global tools, not part of this repository.
+- The component `rustc-dev` on the pinned toolchain and on `nightly-2026-09-02`, for `kiln-rx`.
+
+## Changelog
+
+Record every user-facing change in `CHANGELOG.md` under `## [Unreleased]`, in the form of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) (`Added`, `Changed`, `Fixed`, `Removed`).

@@ -94,7 +94,7 @@ verdict() {
     echo "INVARIANT NotAccepted"
   } > "$dir/trace.cfg"
   mkdir -p "$dir/tmp"
-  (cd "$dir" && TLA_JAVA_OPTS="-XX:+UseParallelGC -Djava.io.tmpdir=$dir/tmp" tlc -metadir "$dir/meta" -workers "${TLC_WORKERS:-2}" -nowarning \
+  (cd "$dir" && TLA_JAVA_OPTS="-XX:+UseParallelGC -Djava.io.tmpdir=$dir/tmp" tlc -noGenerateSpecTE -metadir "$dir/meta" -workers "${TLC_WORKERS:-2}" -nowarning \
     -config trace.cfg TraceGc.tla > "$dir/tlc.out" 2>&1) || true
   if grep -qxF "Error: Invariant NotAccepted is violated." "$dir/tlc.out"; then
     echo accepted
