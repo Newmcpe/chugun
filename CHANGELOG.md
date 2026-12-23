@@ -8,6 +8,7 @@ All notable changes to `kiln` are documented here. The format follows
 
 ### Added
 
+- Units with `-C incremental` are cached. Cargo sets the option for each workspace crate by default. The first compile of a unit in a target directory is published, and an edit stays incremental and adds nothing to the store.
 - Units that load a proc macro are cached on a stable toolchain, when the macro is on the list or passes the source check.
 - Proc-macro crates are cached on macOS.
 - Executables and proc macros with `-C strip` are cached. Cargo sets this option for each build script when `debug` is off.

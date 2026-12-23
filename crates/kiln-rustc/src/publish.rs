@@ -93,6 +93,8 @@ pub enum Unpublished {
     ClippyUnfenced,
     /// A diagnostic names a file that rustc wrote under the target directory.
     DiagnosticFile,
+    /// The compile reused incremental state, or it follows an edit of a delivered unit.
+    Edited,
     /// The strip tool failed. rustc gives only a warning and keeps the file as it is.
     NotStripped,
 }
@@ -145,6 +147,7 @@ impl fmt::Display for Unpublished {
             Self::DiagnosticFile => {
                 f.write_str("a diagnostic names a file under the target directory")
             }
+            Self::Edited => f.write_str("an incremental compile after an edit"),
             Self::NotStripped => f.write_str("the strip tool failed"),
         }
     }
@@ -236,6 +239,12 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     let dep_info = rustc_dep_info.as_ref().unwrap_or(&shown);
     let (mut reads, read_digests) = file_reads(s, m, dep_info)?;
     record_lineage(s, m, dep_info, &read_digests)?;
+    if s.incremental
+        .as_ref()
+        .is_some_and(|state| !state.is_first())
+    {
+        return Err(Unpublished::Edited.into());
+    }
     link_reads(s, m, &mut reads)?;
     let readers = macro_readers(s, m, dep_info, &read_digests)?;
     reads.extend(twin_absence(s, dep_info));

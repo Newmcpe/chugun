@@ -5,6 +5,7 @@ mod args;
 mod call;
 mod depinfo;
 mod gather;
+mod incremental;
 mod key;
 mod lineage;
 mod link;

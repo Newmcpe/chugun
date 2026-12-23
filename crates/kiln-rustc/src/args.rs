@@ -229,6 +229,12 @@ pub fn split_rendering(opts: &[Opt]) -> SplitOpts {
         match opt.flag.as_str() {
             "--color" | "--diagnostic-width" => rendering.push(opt.clone()),
             "-Z" if text.split('=').next() == Some("terminal-urls") => rendering.push(opt.clone()),
+            // An incremental compile splits the crate into other codegen units. The path of its
+            // state has no effect on a compile that starts without state.
+            "-C" if text.starts_with("incremental=") => keyed.push(Opt {
+                flag: opt.flag.clone(),
+                value: Some("incremental".into()),
+            }),
             "--json" => {
                 let (shown, kept): (Vec<&str>, Vec<&str>) = text
                     .split(',')
@@ -450,8 +456,7 @@ fn check_codegen(value: &str, unit: &mut Unit) -> Result<(), Unsupported> {
     let (name, setting) = value.split_once('=').unwrap_or((value, ""));
     match name {
         "extra-filename" => setting.clone_into(&mut unit.extra_filename),
-        "incremental"
-        | "save-temps"
+        "save-temps"
         | "linker-plugin-lto"
         | "profile-generate"
         | "profile-use"

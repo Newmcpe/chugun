@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::args::Unit;
+use crate::incremental::State;
 use crate::path_mode::PathMode;
 use crate::toolchain::Toolchain;
 use kiln_action::roots::Roots;
@@ -24,6 +25,8 @@ pub struct Session<'a> {
     pub cargo_home: Option<&'a Path>,
     pub out_dir: PathBuf,
     pub path_mode: PathMode,
+    /// Set when Cargo asks for incremental compilation.
+    pub incremental: Option<State>,
     /// The extension of the side file of a declared workspace wrapper.
     pub sidecar: Option<&'a str>,
 }

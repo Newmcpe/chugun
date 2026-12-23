@@ -15,7 +15,7 @@ cargo build
 - `KILN_AUDIT=1` treats each hit as a miss. See "Audit".
 - `KILN_STRICT=1` makes an internal kiln error fail the rustc call with exit status 70 and a message. See "Fail-open".
 - `KILN_ALLOWLIST=<file>` replaces the global proc-macro allowlist.
-- Cargo can run the wrapper with `CARGO_INCREMENTAL=0` or without it. A unit with `-C incremental` is never cached.
+- Cargo can run the wrapper with `CARGO_INCREMENTAL=0` or without it. See "Incremental compilation".
 
 The log has one line per wrapper decision: `<ms> pid=<pid> <event> label=<name> <detail>`.
 
@@ -37,9 +37,9 @@ The wrapper caches a rustc call only when all of these hold.
 
 - The crate type is `lib` or `rlib`, or the unit is an executable: `--crate-type bin`, or a test harness (`--test`, which has no crate type). See "Executables". On macOS a `proc-macro` crate is cached too, under the rules of an executable. Its output is the dylib.
 - `--emit` lists only `link`, `metadata` and `dep-info`, and includes `dep-info`.
-- Every flag is known. `-C incremental`, `-C lto`, `-C target-cpu=native`, profile flags and `-l static` pass through.
+- Every flag is known. `-C lto`, `-C target-cpu=native`, profile flags and `-l static` pass through.
 - A `-L` kind other than `dependency`, `crate` and `native` (including a bare `-L dir`) runs plain rustc. So does `--sysroot`.
-- Only these `-Z` flags are known: `unstable-options`, `macro-backtrace`, `binary-dep-depinfo`, `threads`, `checksum-hash-algorithm`, `embed-metadata`, `share-generics`, `cache-proc-macros` and `terminal-urls`, and `codegen-backend` with a plain backend name. Cargo adds `-Z terminal-urls=yes` when its terminal shows links. The flag changes only the text of diagnostics, and the key holds it. A backend path runs plain rustc. The toolchain identity covers the backend libraries of the sysroot. `share-generics` changes only which generic instances a crate exports. A crate decides this from its own flag and from the metadata of the libraries that it loads, and the record reads those libraries. `cache-proc-macros` acts only when `-C incremental` is on (`rustc_expand/src/proc_macro.rs`), and such a unit never caches. The lint level flags `--allow`, `--warn`, `--deny` and `--forbid` are known. `--jobs-frontend`, the new name of `-Z threads`, is known: it sets the number of threads of the rustc front end and is part of the key, as `-Z threads` is.
+- Only these `-Z` flags are known: `unstable-options`, `macro-backtrace`, `binary-dep-depinfo`, `threads`, `checksum-hash-algorithm`, `embed-metadata`, `share-generics`, `cache-proc-macros` and `terminal-urls`, and `codegen-backend` with a plain backend name. Cargo adds `-Z terminal-urls=yes` when its terminal shows links. The flag changes only the text of diagnostics, and the key holds it. A backend path runs plain rustc. The toolchain identity covers the backend libraries of the sysroot. `share-generics` changes only which generic instances a crate exports. A crate decides this from its own flag and from the metadata of the libraries that it loads, and the record reads those libraries. `cache-proc-macros` acts only when a compile reuses incremental state (`rustc_expand/src/proc_macro.rs`), and kiln does not publish such a compile. The lint level flags `--allow`, `--warn`, `--deny` and `--forbid` are known. `--jobs-frontend`, the new name of `-Z threads`, is known: it sets the number of threads of the rustc front end and is part of the key, as `-Z threads` is.
 - The environment holds no `DYLD_*` variable except `DYLD_FALLBACK_LIBRARY_PATH`, and no `LD_PRELOAD`.
 - The target is a built-in triple, or a JSON file that kiln can read.
 
@@ -149,6 +149,15 @@ Phase 2 is the read set of a record. A hit needs one record whose reads all hold
 On nightly, the wrapper always adds `-Zbinary-dep-depinfo`. Rustc then lists in dep-info each rmeta, rlib and dynamic library that it loaded. Each of them is a `file` read with a digest. K1 does not hold the content of the search directories, so a directory with extra files gives the same K1 and the same hit. One K1 can have several records, and a hit needs the record whose reads hold. A file that rustc did not load cannot change the result, with one exception: rustc fails when two files with the same name match in two search directories. The record holds one `unique` read. It states that no `-L dependency` or `-L crate` directory holds a file with the name of a loaded library, except at the loaded path. Kiln and plain Cargo builds are not interchangeable on nightly, because the flag is a tracked option.
 
 Cargo does not need the library entries that the flag adds. Cargo checks each listed path on every later call, so the entries make each call slower. For mcrs, a Cargo call with no work took 4.0 s with the entries and 1.2 s without them. After a successful run, kiln therefore replaces the dep-info file with the text that rustc writes without the flag. kiln removes only these entries: a library in the sysroot, an `--extern` file, and a library in a `-L dependency` directory. Cargo builds each of these files in an earlier unit, or takes it from the toolchain, so the unit graph of Cargo already orders the rebuild. The record keys on the full text. The record stores the replaced text, and a hit writes it. When the caller passes `-Zbinary-dep-depinfo`, the file stays as rustc wrote it.
+
+## Incremental compilation
+
+A unit with `-C incremental` is looked up like any other unit. K1 holds the option without its path, because an incremental compile splits a crate into other codegen units.
+
+- On a miss, rustc runs with incremental compilation, as with plain Cargo. kiln gives each unit its own state directory, `<incremental directory of Cargo>/<crate><extra-filename>/`, by a last `-C incremental` option. `cargo clean -p` removes it, because its name starts with the crate name.
+- kiln publishes the result only when the unit has no state in this target directory. The compile then reuses nothing, so its result depends only on the inputs that the key and the record hold. A session that a kill cut short does not count as state, because rustc never reads it.
+- After a hit, kiln puts a mark into the state directory. The next miss there follows an edit, and its result is not published. An edit thus adds nothing to the store, and the log has `miss-unpublished an incremental compile after an edit`.
+- The first edit of a delivered unit compiles the whole crate, because a hit brings no state. Each later edit is incremental.
 
 ## Lineage
 
@@ -269,6 +278,8 @@ After rustc exits, the wrapper reads each declared input again: the root source,
 ## Audit
 
 With `KILN_AUDIT=1`, a lookup that finds a record does not deliver it. rustc runs in the real output directory, because Cargo reads the artifact messages of that run. The wrapper then compares each fresh output with the cached output, in record order. It reports the first differing file and byte. No new record is published.
+
+An incremental compile puts a random id of the run into the name of each object file. The rlib of a workspace crate then differs between two runs with equal inputs, and the audit reports it. The object files themselves are equal. Set `CARGO_INCREMENTAL=0` for an audit.
 
 - No difference: the log has `audit-ok`.
 - A difference: the log has `audit-failure`, and the counter file has `audit-failure`. With `KILN_STRICT=1` the call exits with status 70. Otherwise the exit status of rustc stays.

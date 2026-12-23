@@ -24,6 +24,7 @@ use crate::args::{self, Emit, UnitKind};
 use crate::clippy;
 use crate::depinfo::expand_template;
 use crate::gather::{self, Gather, Gathered};
+use crate::incremental::State;
 use crate::key::{self, DriverKey, DriverKind};
 use crate::lineage::{Dependency, Lineage};
 use crate::link::{self, LinkInput};
@@ -216,6 +217,7 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
         cargo_home: cargo_home.as_deref(),
         out_dir,
         path_mode,
+        incremental: State::of(&unit, &cwd),
         sidecar: setup.declared.as_ref().and_then(|d| d.sidecar.as_deref()),
     };
     let coord = Coord::open(&services.root).map_err(internal(Stage::Setup))?;
@@ -235,18 +237,7 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
         match coord::resolve(flight, &stats, &mut lookup).map_err(Fallback::Internal)? {
             Resolved::Hit => {
                 stats.add(Stat::Hit);
-                record_call(
-                    &session,
-                    rest,
-                    &k1,
-                    &gathered.known_files,
-                    SpoolOutcome::Hit,
-                    Some(0),
-                    b"",
-                );
-                services
-                    .log()
-                    .event(Event::Hit, &unit.crate_name.to_string(), &k1);
+                report_hit(&session, rest, &k1, &gathered.known_files);
                 return Ok(Outcome::Done(Status(0)));
             }
             Resolved::Compile(owner) => Some(owner),
@@ -268,6 +259,16 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
     let outcome = run_and_publish(&session, rustc, rest, &prepared).map_err(internal(Stage::Setup));
     release(slot, flight);
     outcome
+}
+
+fn report_hit(s: &Session<'_>, rest: &[OsString], k1: &K1, known: &[(PathBuf, Digest)]) {
+    if let Some(state) = &s.incremental {
+        // Best effort: without the mark, the next edit is published once.
+        let _ = state.mark_delivered();
+    }
+    record_call(s, rest, k1, known, SpoolOutcome::Hit, Some(0), b"");
+    let label = s.unit.crate_name.to_string();
+    s.services.log().event(Event::Hit, &label, k1);
 }
 
 fn take_lease(coord: &Coord, services: &Services, cwd: &Path, k1: &K1) -> Result<Lease> {
@@ -605,6 +606,7 @@ fn run_and_publish(
     run_args.extend(scratch.iter().map(Scratch::flag));
     run_args.extend_from_slice(rest);
     run_args.extend(added_binary_dep_flag(s));
+    run_args.extend(s.incremental.as_ref().map(State::flag));
     let run_start = Nanos::now();
     let program = p.driver.unwrap_or(rustc);
     let clippy = p.driver.filter(|_| !p.workspace_driver);

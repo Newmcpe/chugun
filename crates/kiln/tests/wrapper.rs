@@ -259,7 +259,7 @@ fn unsupported_invocations_run_plain_rustc() {
     let lab = stable_lab();
     lab.write("bin/src/lib.rs", "fn main() {}\n");
     let cases: [(&[&str], &str); 3] = [
-        (&["-C", "incremental=incr"], "-C incremental"),
+        (&["-C", "save-temps"], "-C save-temps"),
         (&["--print", "cfg"], "reason=policy:probe probe --print"),
         (&["-C", "lto=fat"], "-C lto"),
     ];
@@ -310,10 +310,51 @@ fn internal_failure_falls_back_in_fail_open_mode_and_fails_in_strict_mode() {
 }
 
 #[test]
+fn an_incremental_unit_is_published_once_and_edits_stay_in_the_worktree() {
+    let lab = stable_lab();
+    let source = |answer: u32| format!("pub fn f() -> u32 {{ {answer} }}\n");
+    let records = || {
+        fs::read_dir(lab.store().join("objects/sha256"))
+            .unwrap()
+            .count()
+    };
+    let build = |tree: &str| {
+        let target = lab.work().join(tree).join("target/debug");
+        let incremental = format!("incremental={}", target.join("incremental").display());
+        lab.unit("p")
+            .args(&["-C", &incremental])
+            .out(&target.join("deps"))
+            .run()
+    };
+    let rlib = |tree: &str| {
+        let deps = lab.work().join(tree).join("target/debug/deps");
+        fs::read(deps.join("libp-p.rlib")).unwrap()
+    };
+    lab.write("p/src/lib.rs", &source(1));
+    assert_eq!(build("one").event, "miss-published");
+    assert_eq!(build("two").event, "hit");
+    assert_eq!(rlib("one"), rlib("two"));
+    let kept = records();
+
+    lab.write("p/src/lib.rs", &source(2));
+    for tree in ["one", "two"] {
+        let edited = build(tree);
+        assert_eq!(edited.event, "miss-unpublished", "{}", edited.detail);
+        let state = lab.work().join(tree).join("target/debug/incremental/p-p");
+        assert!(state.is_dir(), "the unit keeps its incremental state");
+    }
+    assert_eq!(records(), kept, "an edit adds nothing to the store");
+
+    lab.write("p/src/lib.rs", &source(1));
+    assert_eq!(build("two").event, "hit", "back to the cached source");
+    assert_ne!(rlib("one"), rlib("two"));
+}
+
+#[test]
 fn policy_decisions_stay_non_fatal_in_strict_mode() {
     let lab = stable_lab();
     lab.write("p/src/lib.rs", "pub fn f() {}\n");
-    let ran = lab.unit("p").args(&["-C", "incremental=incr"]).run();
+    let ran = lab.unit("p").args(&["-C", "save-temps"]).run();
     assert!(ran.ok);
     assert_eq!(ran.event, "passthrough");
     let counters = fs::read_to_string(lab.store().join("stats/fallbacks")).unwrap();
