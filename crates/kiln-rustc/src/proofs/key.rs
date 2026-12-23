@@ -14,10 +14,8 @@ use crate::key::{
     SearchFile, TargetSpec, fields,
 };
 use crate::path_mode::PathMode;
-use crate::toolchain::Channel;
 
-/// What K1 must distinguish. The channel, the loader override and the dylibs are left out:
-/// the toolchain digest holds the channel, and `check_policy` refuses the other two before
+/// What K1 must distinguish. The loader override is left out: `check_policy` refuses it before
 /// a key exists. An ambiguous target is refused the same way.
 #[derive(Debug, PartialEq, Eq, Default)]
 struct Normal {
@@ -25,7 +23,7 @@ struct Normal {
     roots: Vec<u8>,
     sysroot: Vec<u8>,
     path_mode: Vec<u8>,
-    allowlist: Option<Vec<u8>>,
+    proof: (Vec<u8>, Vec<u8>),
     target: (String, Vec<u8>),
     link: Option<(Vec<u8>, Vec<u8>)>,
     driver: Option<(DriverKind, Vec<u8>)>,
@@ -68,9 +66,10 @@ fn normalize(input: &KeyInput) -> Normal {
         roots: d(&input.roots),
         sysroot: input.sysroot.as_os_str().as_bytes().to_vec(),
         path_mode: s(&input.path_mode.key_marker()),
-        allowlist: match &input.proof {
-            ClosureProof::Argv => None,
-            ClosureProof::DepInfo(a) => Some(d(a)),
+        proof: match &input.proof {
+            ClosureProof::Argv(a) => (s("argv"), d(a)),
+            ClosureProof::Lineage(a) => (s("lineage"), d(a)),
+            ClosureProof::DepInfo(a) => (s("dep-info"), d(a)),
         },
         target: match &input.target_spec {
             TargetSpec::Unspecified => ("none".into(), Vec::new()),
@@ -129,14 +128,11 @@ fn decode(fields: &[(String, Vec<u8>)]) -> Option<Normal> {
     let mut i = 0;
     let tag = |i: usize| rest.get(i).map(|(t, _)| t.as_str());
     let val = |i: usize| rest[i].1.clone();
-    match (tag(i)?, val(i).as_slice()) {
-        ("closure-proof", b"argv") => i += 1,
-        ("closure-proof", b"dep-info") if tag(i + 1) == Some("allowlist") => {
-            n.allowlist = Some(val(i + 1));
-            i += 2;
-        }
-        _ => return None,
+    if (tag(i)?, tag(i + 1)?) != ("closure-proof", "allowlist") {
+        return None;
     }
+    n.proof = (val(i), val(i + 1));
+    i += 2;
     n.target = match tag(i)? {
         "target" if val(i).is_empty() => ("none".into(), Vec::new()),
         "target-builtin" => ("builtin".into(), val(i)),
@@ -148,7 +144,7 @@ fn decode(fields: &[(String, Vec<u8>)]) -> Option<Normal> {
         let flags = (tag(i + 1)?, tag(i + 2)?, tag(i + 3)?);
         if val(i) != b"executable"
             || flags != ("link-identity", "link-out-dir", "link-flags")
-            || val(i + 3) != b"oso-prefix/target-root/v1"
+            || val(i + 3) != b"oso-prefix/target-root/v2"
         {
             return None;
         }
@@ -241,7 +237,11 @@ fn key_input() -> impl Strategy<Value = KeyInput> {
         digest(),
         text(),
         prop_oneof![Just(PathMode::Remapped), Just(PathMode::Pinned)],
-        option::of(digest()),
+        (0..3u8, digest()).prop_map(|(kind, lists)| match kind {
+            0 => ClosureProof::Argv(lists),
+            1 => ClosureProof::Lineage(lists),
+            _ => ClosureProof::DepInfo(lists),
+        }),
         prop_oneof![
             LazyJust::new(|| TargetSpec::Unspecified),
             text().prop_map(TargetSpec::Builtin),
@@ -268,16 +268,15 @@ fn key_input() -> impl Strategy<Value = KeyInput> {
     );
     (head, tail).prop_map(
         |(
-            (toolchain, sysroot, path_mode, allowlist, target_spec, link, opts, input),
+            (toolchain, sysroot, path_mode, proof, target_spec, link, opts, input),
             (externs, link_dirs, search_files, env, roots, root_source, driver),
         )| KeyInput {
             toolchain,
-            channel: Channel::Stable,
             sysroot: PathBuf::from(sysroot),
             target_spec,
             roots,
             path_mode,
-            proof: allowlist.map_or(ClosureProof::Argv, ClosureProof::DepInfo),
+            proof,
             opts,
             input_path: OsString::from(input),
             externs: externs
@@ -309,7 +308,6 @@ fn key_input() -> impl Strategy<Value = KeyInput> {
                 .collect(),
             root_source,
             loader_override: None,
-            dylibs: Vec::new(),
             link: link.map(|(identity, out_dir)| LinkKey { identity, out_dir }),
             driver: driver.map(|(kind, identity)| DriverKey { kind, identity }),
         },

@@ -7,23 +7,45 @@ use std::fmt;
 
 /// Why kiln does not accept a proc macro. The text goes to the log.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refused(String);
+pub struct Refused {
+    why: String,
+    /// Kiln lacks a fact about the macro, which a later compile can supply.
+    unknown: bool,
+}
 
 impl Refused {
-    fn new(why: impl Into<String>) -> Self {
-        Self(why.into())
+    /// An answer that holds for the macro for good.
+    #[must_use]
+    pub fn new(why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            unknown: false,
+        }
     }
 
-    /// Reads back the text of an earlier answer.
+    fn unknown(why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            unknown: true,
+        }
+    }
+
     #[must_use]
-    pub fn from_memo(why: &str) -> Self {
-        Self::new(why)
+    pub fn is_final(&self) -> bool {
+        !self.unknown
+    }
+
+    fn context(self, what: impl fmt::Display) -> Self {
+        Self {
+            why: format!("{what}{}", self.why),
+            unknown: self.unknown,
+        }
     }
 }
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.why)
     }
 }
 

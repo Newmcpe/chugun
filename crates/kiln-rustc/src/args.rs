@@ -1,3 +1,4 @@
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::os::unix::ffi::OsStrExt;
@@ -61,11 +62,13 @@ impl fmt::Display for CrateName {
     }
 }
 
-/// What the compile produces. An executable is a `bin` crate or a test harness.
+/// What the compile produces. An executable is a `bin` crate or a test harness. A proc macro is
+/// a dynamic library that rustc loads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnitKind {
     Library,
     Executable { harness: bool },
+    ProcMacro,
 }
 
 #[derive(Clone, Debug)]
@@ -122,12 +125,34 @@ const SAFE_Z: &[&str] = &[
     "terminal-urls",
 ];
 
-/// A compile whose only crate type is `proc-macro`. Kiln never caches it, but it adds path flags.
+/// A compile whose only crate type is `proc-macro`. When kiln does not cache it, kiln still adds
+/// the path flags.
 #[derive(Clone, Debug)]
 pub struct ProcMacroCall {
     pub opts: Vec<Opt>,
     pub input: PathBuf,
     pub out_dir: PathBuf,
+}
+
+impl ProcMacroCall {
+    /// The file name of the dylib.
+    #[must_use]
+    pub fn file_name(&self) -> Option<String> {
+        let last = |flag: &str, prefix: &str| {
+            self.opts
+                .iter()
+                .rev()
+                .filter(|o| o.flag == flag)
+                .find_map(|o| o.value_str().strip_prefix(prefix).map(str::to_owned))
+        };
+        let name = last("--crate-name", "")?;
+        let extra = last("-C", "extra-filename=").unwrap_or_default();
+        Some(dylib_name(&format!("{name}{extra}")))
+    }
+}
+
+fn dylib_name(stem: &str) -> String {
+    format!("{DLL_PREFIX}{stem}{DLL_SUFFIX}")
 }
 
 #[must_use]
@@ -285,11 +310,10 @@ pub fn classify(args: &[OsString]) -> Result<Unit, Unsupported> {
     if !unit.emit.contains(&Emit::DepInfo) {
         return Err(Unsupported::NoDepInfo);
     }
-    if matches!(unit.kind, UnitKind::Executable { .. }) && is_check_only(&unit.emit) {
+    if unit.is_linked() && is_check_only(&unit.emit) {
         unit.kind = UnitKind::Library;
     }
-    if matches!(unit.kind, UnitKind::Executable { .. })
-        && (!unit.emit.contains(&Emit::Link) || unit.emit.contains(&Emit::Metadata))
+    if unit.is_linked() && (!unit.emit.contains(&Emit::Link) || unit.emit.contains(&Emit::Metadata))
     {
         return Err(Unsupported::ExecutableEmit);
     }
@@ -308,6 +332,7 @@ fn unit_kind(crate_types: &[String], harness: bool) -> Result<UnitKind, Unsuppor
     match (harness, types.as_slice()) {
         (true, []) => Ok(UnitKind::Executable { harness: true }),
         (false, ["bin"]) => Ok(UnitKind::Executable { harness: false }),
+        (false, ["proc-macro"]) => Ok(UnitKind::ProcMacro),
         (false, [_, ..]) if types.iter().all(|t| matches!(*t, "lib" | "rlib")) => {
             Ok(UnitKind::Library)
         }
@@ -466,10 +491,22 @@ impl Unit {
         matches!(self.kind, UnitKind::Executable { .. })
     }
 
+    /// True when the call runs the linker.
+    #[must_use]
+    pub fn is_linked(&self) -> bool {
+        self.kind != UnitKind::Library
+    }
+
     /// The file name of the executable, which the object files of the unit extend.
     #[must_use]
     pub fn executable_name(&self) -> String {
         format!("{}{}", self.crate_name, self.extra_filename)
+    }
+
+    /// The file name that the linker writes for a proc macro.
+    #[must_use]
+    pub fn link_name(&self) -> String {
+        dylib_name(&self.executable_name())
     }
 
     #[must_use]
@@ -483,12 +520,12 @@ impl Unit {
     #[must_use]
     pub fn output_names(&self) -> Vec<(Emit, String)> {
         let stem = format!("{}{}", self.crate_name, self.extra_filename);
-        let executable = matches!(self.kind, UnitKind::Executable { .. });
         self.emit
             .iter()
             .map(|e| {
                 let name = match e {
-                    Emit::Link if executable => stem.clone(),
+                    Emit::Link if self.is_executable() => stem.clone(),
+                    Emit::Link if self.kind == UnitKind::ProcMacro => dylib_name(&stem),
                     Emit::Link => format!("lib{stem}.rlib"),
                     Emit::Metadata => format!("lib{stem}.rmeta"),
                     Emit::DepInfo => format!("{stem}.d"),

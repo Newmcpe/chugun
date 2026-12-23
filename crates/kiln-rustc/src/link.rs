@@ -45,6 +45,7 @@ pub fn identify(
     let mut h = KeyHasher::new("link-identity/v1");
     library_path(&mut h)?;
     linker_identity(&mut h, unit, cwd, cache)?;
+    strip_identity(&mut h, unit, toolchain, cache)?;
     let sdk = sdk_root()?;
     sdk_identity(&mut h, &sdk, cache)?;
     named_libraries(&mut h, unit, cwd, &sdk, cache)?;
@@ -95,7 +96,6 @@ fn check_option(opt: &Opt) -> Result<(), RustcPolicy> {
     let value = opt.value_str();
     let (name, setting) = value.split_once('=').unwrap_or((value, ""));
     match name {
-        "strip" if !matches!(setting, "" | "none") => Err(unbounded("-C strip")),
         "split-debuginfo" if setting == "packed" => Err(unbounded("-C split-debuginfo=packed")),
         "linker-flavor" | "link-self-contained" => Err(unbounded(format!("-C {name}"))),
         "link-arg" => check_link_arg(setting),
@@ -160,6 +160,38 @@ fn linker_identity(
         .filter(|p| p.is_absolute() && p.is_file())
     {
         h.digest("clang", &file_digest(&driver, cache)?);
+    }
+    Ok(())
+}
+
+/// With `-C strip`, rustc runs a tool on the linked file: the `rust-objcopy` of the toolchain,
+/// or `/usr/bin/strip` in older versions. The key holds each one that exists. A run whose tool
+/// fails gives a warning and a file that is not stripped, and the publish gate refuses it.
+fn strip_identity(
+    h: &mut KeyHasher,
+    unit: &Unit,
+    toolchain: &Toolchain,
+    cache: &DigestCache,
+) -> Result<(), RustcPolicy> {
+    let strips = |o: &Opt| {
+        o.flag == "-C"
+            && o.value_str()
+                .strip_prefix("strip=")
+                .is_some_and(|v| v != "none")
+    };
+    if !unit.opts.iter().any(strips) {
+        return Ok(());
+    }
+    let objcopy = toolchain
+        .sysroot
+        .join("lib/rustlib")
+        .join(&toolchain.host)
+        .join("bin/rust-objcopy");
+    let real_strip =
+        run_text(Path::new("xcrun"), &["-f", "strip"]).map(|p| PathBuf::from(p.trim()));
+    let tools = [Some(objcopy), Some("/usr/bin/strip".into()), real_strip];
+    for tool in tools.into_iter().flatten().filter(|p| p.is_file()) {
+        h.digest("strip-tool", &file_digest(&tool, cache)?);
     }
     Ok(())
 }

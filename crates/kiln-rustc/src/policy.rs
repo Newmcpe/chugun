@@ -10,7 +10,6 @@ pub(crate) enum RustcPolicy {
     NestedWrapper,
     LoaderEnvironment(String),
     TargetNameViaSearchPath,
-    ProcMacroOnStable(PathBuf),
     ProcMacroNotAllowlisted { dylib: PathBuf, why: String },
     UnboundedLinkInput(String),
     ClippyDriverOutsideSysroot(PathBuf),
@@ -51,7 +50,6 @@ impl RustcPolicy {
             Self::NestedWrapper => "nested-wrapper".into(),
             Self::LoaderEnvironment(_) => "loader-environment".into(),
             Self::TargetNameViaSearchPath => "target-name-via-search-path".into(),
-            Self::ProcMacroOnStable(_) => "proc-macro-on-stable".into(),
             Self::ProcMacroNotAllowlisted { .. } => "proc-macro-not-allowlisted".into(),
             Self::UnboundedLinkInput(_) => "unbounded-link-input".into(),
             Self::ClippyDriverOutsideSysroot(_) => "clippy-driver-outside-sysroot".into(),
@@ -109,11 +107,6 @@ impl fmt::Display for RustcPolicy {
             Self::TargetNameViaSearchPath => {
                 f.write_str("target name may resolve through RUST_TARGET_PATH")
             }
-            Self::ProcMacroOnStable(p) => write!(
-                f,
-                "proc-macro dylib {} in the closure on a stable toolchain",
-                p.display()
-            ),
             Self::ProcMacroNotAllowlisted { dylib, why } => {
                 write!(
                     f,

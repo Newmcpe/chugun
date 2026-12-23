@@ -6,6 +6,17 @@ All notable changes to `kiln` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Units that load a proc macro are cached on a stable toolchain, when the macro is on the list or passes the source check.
+- Proc-macro crates are cached on macOS.
+- Executables and proc macros with `-C strip` are cached. Cargo sets this option for each build script when `debug` is off.
+
+### Changed
+
+- On stable, the key of a unit holds only the libraries that rustc can load. With Cargo before 1.100, all libraries share one directory, and almost no unit hit in another worktree.
+- The source check of a macro reads the files that rustc compiled, not the whole package, and needs no `Cargo.lock`. It accepts a field or a variable that has the name of a world API, such as `metadata` or `env`.
+
 ### Fixed
 
 - A proc macro could hide a file or environment read from the source check behind a quote in a char literal, such as `'\''|'"'`, or behind a literal suffix. A unit that used the macro then hit after the file changed. The check now uses the lexer of rustc, and records of older versions no longer hit.

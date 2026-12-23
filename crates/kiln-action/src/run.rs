@@ -14,6 +14,7 @@ pub struct Run {
 /// Runs a tool and copies its output to ours while it runs, so the caller sees progress
 /// messages at the same time as with the plain tool. The tool reads `stdin` as its standard input.
 /// The tool inherits `handover` and keeps the slot behind it. The copy closes after the spawn.
+/// `before_line` sees each complete line of standard error before the caller does.
 ///
 /// # Errors
 /// Returns an error when the tool cannot be started.
@@ -22,8 +23,9 @@ pub fn tee(
     args: &[OsString],
     stdin: Stdio,
     handover: SlotHandover,
+    before_line: &(dyn Fn(&[u8]) + Sync),
 ) -> io::Result<Run> {
-    run(program, args, stdin, handover, Forward::Live)
+    run(program, args, stdin, handover, Forward::Live(before_line))
 }
 
 /// Runs a tool like `tee` but forwards nothing. The caller decides what reaches the output.
@@ -40,9 +42,9 @@ pub fn capture(
 }
 
 /// Whether the output of the tool reaches the caller while the tool runs.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Forward {
-    Live,
+#[derive(Clone, Copy)]
+enum Forward<'a> {
+    Live(&'a (dyn Fn(&[u8]) + Sync)),
     Held,
 }
 
@@ -51,9 +53,8 @@ fn run(
     args: &[OsString],
     stdin: Stdio,
     handover: SlotHandover,
-    forwarding: Forward,
+    forwarding: Forward<'_>,
 ) -> io::Result<Run> {
-    let live = forwarding == Forward::Live;
     let mut child = Command::new(program)
         .args(args)
         .stdin(stdin)
@@ -62,25 +63,32 @@ fn run(
         .spawn()?;
     drop(handover);
     crate::coord::trace::event(format_args!("spawn"));
-    let out = child
-        .stdout
-        .take()
-        .map(|s| thread::spawn(move || forward(s, live.then(io::stdout))));
-    let err = child
-        .stderr
-        .take()
-        .map(|s| thread::spawn(move || forward(s, live.then(io::stderr))));
-    let status = child.wait()?;
-    let collect = |h: Option<thread::JoinHandle<Option<Vec<u8>>>>| h?.join().ok()?;
-    Ok(Run {
-        code: status.code(),
-        stdout: collect(out),
-        stderr: collect(err),
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    thread::scope(|scope| {
+        let silent: &(dyn Fn(&[u8]) + Sync) = &|_| {};
+        let (live, before_line) = match forwarding {
+            Forward::Live(before_line) => (true, before_line),
+            Forward::Held => (false, silent),
+        };
+        let out = out.map(|s| scope.spawn(move || forward(s, live.then(io::stdout), silent)));
+        let err = err.map(|s| scope.spawn(move || forward(s, live.then(io::stderr), before_line)));
+        let status = child.wait()?;
+        let collect = |h: Option<thread::ScopedJoinHandle<'_, Option<Vec<u8>>>>| h?.join().ok()?;
+        Ok(Run {
+            code: status.code(),
+            stdout: collect(out),
+            stderr: collect(err),
+        })
     })
 }
 
-fn forward<W: Write>(mut from: impl Read, mut to: Option<W>) -> Option<Vec<u8>> {
+fn forward<W: Write>(
+    mut from: impl Read,
+    mut to: Option<W>,
+    before_line: &dyn Fn(&[u8]),
+) -> Option<Vec<u8>> {
     let mut seen = Vec::new();
+    let mut line_start = 0;
     let mut buf = [0u8; 8192];
     loop {
         let n = from.read(&mut buf).ok()?;
@@ -88,9 +96,64 @@ fn forward<W: Write>(mut from: impl Read, mut to: Option<W>) -> Option<Vec<u8>> 
             return Some(seen);
         }
         seen.extend_from_slice(&buf[..n]);
+        while let Some(end) = memchr::memchr(b'\n', &seen[line_start..]) {
+            before_line(&seen[line_start..line_start + end]);
+            line_start += end + 1;
+        }
         if let Some(to) = to.as_mut() {
             // Best effort: a closed terminal must not lose the captured bytes.
             let _ = to.write_all(&buf[..n]).and_then(|()| to.flush());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Read, Write};
+    use std::sync::Mutex;
+
+    use super::forward;
+
+    /// Gives one byte at a time, so each line ends in its own read.
+    struct Slow<'a>(&'a [u8]);
+
+    impl Read for Slow<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some((first, rest)) = self.0.split_first() else {
+                return Ok(0);
+            };
+            buf[0] = *first;
+            self.0 = rest;
+            Ok(1)
+        }
+    }
+
+    struct Sink<'a>(&'a Mutex<Vec<String>>);
+
+    impl Write for Sink<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let text = String::from_utf8_lossy(bytes).into_owned();
+            self.0.lock().unwrap().push(text);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_line_reaches_the_hook_before_its_end_reaches_the_caller() {
+        let events = Mutex::new(Vec::new());
+        let hook = |line: &[u8]| {
+            let line = String::from_utf8_lossy(line).into_owned();
+            events.lock().unwrap().push(format!("hook {line}"));
+        };
+        let seen = forward(Slow(b"a\nb\nc"), Some(Sink(&events)), &hook);
+        assert_eq!(seen.as_deref(), Some(&b"a\nb\nc"[..]));
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["a", "hook a", "\n", "b", "hook b", "\n", "c"]
+        );
     }
 }

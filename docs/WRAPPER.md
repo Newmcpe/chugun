@@ -35,7 +35,7 @@ The log has one line per wrapper decision: `<ms> pid=<pid> <event> label=<name> 
 
 The wrapper caches a rustc call only when all of these hold.
 
-- The crate type is `lib` or `rlib`, or the unit is an executable: `--crate-type bin`, or a test harness (`--test`, which has no crate type). See "Executables".
+- The crate type is `lib` or `rlib`, or the unit is an executable: `--crate-type bin`, or a test harness (`--test`, which has no crate type). See "Executables". On macOS a `proc-macro` crate is cached too, under the rules of an executable. Its output is the dylib.
 - `--emit` lists only `link`, `metadata` and `dep-info`, and includes `dep-info`.
 - Every flag is known. `-C incremental`, `-C lto`, `-C target-cpu=native`, profile flags and `-l static` pass through.
 - A `-L` kind other than `dependency`, `crate` and `native` (including a bare `-L dir`) runs plain rustc. So does `--sysroot`.
@@ -43,7 +43,7 @@ The wrapper caches a rustc call only when all of these hold.
 - The environment holds no `DYLD_*` variable except `DYLD_FALLBACK_LIBRARY_PATH`, and no `LD_PRELOAD`.
 - The target is a built-in triple, or a JSON file that kiln can read.
 
-Proc-macro crates, dynamic libraries, static libraries and all probe calls (`-vV`, `--print`) pass through. Each compile runs without `-Z threads` and `--jobs-frontend`, and the key does not hold them. A front end with more than one thread can give other bytes for the same source. A second run of one key then makes a new blob, and each unit that loads it keys on its digest, so the misses go up the graph. A serial front end gives one blob for one key, also for a compile that passes through, such as a proc-macro dylib. A check of a binary or a test harness (`--emit=dep-info,metadata`) is cached like a library check.
+Dynamic libraries, static libraries and all probe calls (`-vV`, `--print`) pass through. Each compile runs without `-Z threads` and `--jobs-frontend`, and the key does not hold them. A front end with more than one thread can give other bytes for the same source. A second run of one key then makes a new blob, and each unit that loads it keys on its digest, so the misses go up the graph. A serial front end gives one blob for one key, also for a compile that passes through, such as a proc-macro dylib. A check of a binary or a test harness (`--emit=dep-info,metadata`) is cached like a library check.
 
 ## Executables
 
@@ -55,7 +55,7 @@ K1 holds the same parts as for a library, and these parts in addition.
 - The SDK: the real path of `SDKROOT` or of `xcrun --show-sdk-path --sdk macosx`, and the digests of `SDKSettings.json` and `usr/lib/libSystem.tbd`. `MACOSX_DEPLOYMENT_TARGET` and `SDKROOT` are key environment variables already. These digests are a cheap pre-filter. The exact SDK inputs are read facts, see "Linker inputs".
 - The libraries named by `-l`: a `-L native` directory file, or the SDK file that `ld` finds. A `.dylib` or `.tbd` file in a `-L native` directory is a key input, like a `.a` file.
 - The path of the output directory and the path of each `--extern` file, with root tokens, because the debug map holds them.
-- For a stable toolchain, the digest of every `.rlib` in the `-L dependency` directories. An `.rmeta` does not stand for its `.rlib`, because the link reads the rlib bytes.
+- For a stable toolchain, the digest of each `.rlib` in the `-L dependency` directories that rustc can load. See "Lineage". An `.rmeta` does not stand for its `.rlib`, because the link reads the rlib bytes.
 
 On nightly, binary dep-info lists every `.rlib` that the link loaded, also the transitive ones. Each one is a `file` read of the record.
 
@@ -66,7 +66,7 @@ These inputs make the call a pass-through, with the reason `policy:unbounded-lin
 - `COMPILER_PATH` or `GCC_EXEC_PREFIX` is set. They change which tools the driver finds.
 - `LIBRARY_PATH` has a relative or empty entry. Such an entry names a directory below the working directory, which the key does not hold.
 - The `ld` of the linker is not ld64, so it cannot write `-dependency_info`.
-- `-C strip` other than `none`, `-C split-debuginfo=packed`, `-C linker-flavor` or `-C link-self-contained` is set.
+- `-C split-debuginfo=packed`, `-C linker-flavor` or `-C link-self-contained` is set.
 - A `-C link-arg` or `-C link-args` value is not one of these forms: `-Wl,-dead_strip`, `-Wl,-export_dynamic`, `-Wl,-undefined,dynamic_lookup`, `-Wl,-headerpad,<number>`, `-Wl,-stack_size,<number>`, `-Wl,-rpath,<string>`. Other forms could read a file or change the search path.
 - A `-l` kind other than the default, `dylib` and `framework`, or a name that no native directory and no SDK file provides.
 - A linked dynamic library that is not an allowlisted proc macro (see "Publish gates").
@@ -90,7 +90,7 @@ A file that changed while the linker ran, or a probed path that exists after the
 
 The wrapper adds `--remap-path-prefix` for the working directory and the profile directory, as for libraries. On macOS it also adds `-C link-arg=-Wl,-oso_prefix,<profile directory>/`. The linker then writes each object of the debug map relative to the profile directory, for example `build/app/<hash>/out/app.app.<hash>-cgu.0.rcgu.o`. Executables of different worktrees are byte-equal. K1 holds a marker for this flag.
 
-`-Zosx-rpath-install-name` has no effect on an executable, so the wrapper adds it for proc-macro dylibs only.
+With `-C strip`, rustc runs a tool on the linked file: the `rust-objcopy` of the toolchain, or `/usr/bin/strip` in older versions. K1 holds the digest of each one. When the tool fails, rustc gives a warning and keeps the file as it is. Such a result is not published.
 
 ### Debug information
 
@@ -136,8 +136,8 @@ Phase 1 is `K1`, a digest of the declared inputs:
 - the target-spec file digest;
 - the full normalized argument list, without `--out-dir`, with `--cfg` and `--check-cfg` sorted;
 - the digest of each `--extern` file, the kind and tokenized path of each `-L` directory, and the archive digests of all `.a` files in every `-L native` directory. An archive digest sets the date field of each member header to zero before it hashes the file. On macOS, `ranlib` writes the time of the run into the date of the symbol table member, so each run of a build script that compiles C gives another archive. No linker and no rustc reads the date field. A file that does not parse as an archive hashes as its bytes. The recheck after the run still compares the bytes;
-- on stable only: the digests of all `.rmeta`, `.rlib` (when no `.rmeta` exists) and dynamic library files in every `-L dependency` and `-L crate` directory;
-- on nightly only: the digest of the allowlist texts;
+- on stable only: the digests of the `.rmeta`, `.rlib` (when no `.rmeta` exists) and dynamic library files in the search directories that rustc can load. See "Lineage";
+- the digest of the allowlist texts;
 - keyed digests of the environment variables that rustc reads on its own, and of all `CARGO_*` variables except a deny list;
 - the digest of the crate root file, and the path of the sysroot;
 - the path mode, which names the token that stands for the working directory (see "Paths"), or `pinned` and the Cargo home and working directory paths.
@@ -149,6 +149,20 @@ Phase 2 is the read set of a record. A hit needs one record whose reads all hold
 On nightly, the wrapper always adds `-Zbinary-dep-depinfo`. Rustc then lists in dep-info each rmeta, rlib and dynamic library that it loaded. Each of them is a `file` read with a digest. K1 does not hold the content of the search directories, so a directory with extra files gives the same K1 and the same hit. One K1 can have several records, and a hit needs the record whose reads hold. A file that rustc did not load cannot change the result, with one exception: rustc fails when two files with the same name match in two search directories. The record holds one `unique` read. It states that no `-L dependency` or `-L crate` directory holds a file with the name of a loaded library, except at the loaded path. Kiln and plain Cargo builds are not interchangeable on nightly, because the flag is a tracked option.
 
 Cargo does not need the library entries that the flag adds. Cargo checks each listed path on every later call, so the entries make each call slower. For mcrs, a Cargo call with no work took 4.0 s with the entries and 1.2 s without them. After a successful run, kiln therefore replaces the dep-info file with the text that rustc writes without the flag. kiln removes only these entries: a library in the sysroot, an `--extern` file, and a library in a `-L dependency` directory. Cargo builds each of these files in an earlier unit, or takes it from the toolchain, so the unit graph of Cargo already orders the rebuild. The record keys on the full text. The record stores the replaced text, and a hit writes it. When the caller passes `-Zbinary-dep-depinfo`, the file stays as rustc wrote it.
+
+## Lineage
+
+On stable, rustc does not say which libraries it loaded. In a target directory of Cargo before 1.100, all libraries of a build are in one `deps` directory, so a key over all files there depends on the order of the build. kiln therefore keeps what each library was compiled from, in `<store>/lineage/`:
+
+- `<digest>.externs`: the file name and the digest of each `--extern` library of the compile;
+- `<digest>.sources`: the path and the digest of each file that rustc read;
+- `<digest>.macro-<version>`: the answer of the source check, for a macro.
+
+An entry is keyed by the digest of the library, so it holds in each worktree and never goes stale.
+
+- Rustc loads the `--extern` libraries, and then each crate that the metadata of a loaded crate names. That metadata names only crates that its own compile got with `--extern`. The closure over the `externs` entries is thus a superset of what rustc can load. K1 holds each file in the search directories that has the name of a member of the closure, also a twin in another directory. A proc macro ends a branch, because rustc does not load the dependencies of a macro.
+- When one entry is missing, or a `-L crate` directory is set, K1 holds all library files in the search directories. K1 names the case.
+- Cargo starts a dependent when it reads the notice of the metadata file, before the compile ends. kiln writes the `externs` entry of the metadata before it passes this notice on.
 
 ## Publish gates
 
@@ -210,7 +224,7 @@ settings set target.source-map /kiln/cwd /path/to/worktree
 
 Put the command in `~/.lldbinit`, or in a project `.lldbinit`, for the worktree that you debug. With gdb, use `set substitute-path /kiln/cwd /path/to/worktree`.
 
-Binaries, build scripts and test harnesses pass through and are built without the remap. A proc-macro crate also passes through, but the wrapper adds the same working directory and target remap flags as for a library, under the same rules (`remapped` or `pinned`). On a nightly toolchain for macOS it also adds `-Zosx-rpath-install-name`. Without it, the linker writes the full output path of the dylib as its install name, and no remap flag changes that. Rustc loads a proc macro by path, so the install name has no other use. With these flags a macro dylib built without debug information has the same bytes in every worktree and target directory. A dylib with debuginfo holds the object file paths of the output directory in its debug map. The wrapper passes `-Clink-arg=-Wl,-oso_prefix,<out dir>/` on macOS, so these entries hold relative names. The object files are gone after the link, so the debug map has no other use.
+A proc macro gets the same working directory and target remap flags as a library, also when it passes through. On macOS it also gets `-C link-arg=-Wl,-oso_prefix,<profile directory>/` and `-C link-arg=-Wl,-install_name,@rpath/<file>`. Without the last flag, the linker writes the full output path of the dylib as its install name, and no remap flag changes that. Rustc loads a proc macro by path, so the install name has no other use. A macro dylib then has the same bytes in every worktree and target directory, on stable and on nightly.
 
 ## Environment
 
@@ -220,7 +234,7 @@ The wrapper starts rustc with the environment that Cargo gave. It does not clear
 
 A proc-macro dynamic library can reach a unit by `--extern` or by a `-L` directory.
 
-- Stable toolchain: any such library in argv or in a search directory means pass through. This is conservative, because stable gives no way to prove the closure.
+- Stable toolchain: each such library that rustc can load counts as a macro that ran. K1 holds the digest of each one. On a miss, rustc runs, and each macro must pass the allowlist, as on nightly.
 - Nightly toolchain: the wrapper does not decide before the run. A lookup runs first, and a hit needs the record reads to hold, among them the digest of each loaded macro library. On a miss, rustc runs, and the dynamic libraries in the binary dep-info (outside the sysroot) are the macros that ran. Each must pass the allowlist. If one does not, the wrapper publishes nothing, logs `miss-unpublished` with `reason=policy:proc-macro-not-allowlisted`, and counts the reason in `<store>/stats/fallbacks`.
 
 The wrapper reads the identity of a macro from the `.d` file that Cargo leaves next to the library. A registry macro must be in the global list (`allowlist/registry.toml`) with the same version. A workspace macro must be in the nearest `kiln.toml` above the working directory.
@@ -232,7 +246,7 @@ name = "my_macros"
 
 A project `kiln.toml` cannot allow a registry macro.
 
-A macro that neither list names passes when a source check accepts it. The check reads every crate of the `Cargo.lock` closure of the macro, except the base libraries of the global list, and refuses a crate whose sources name a construct that reads the world. `docs/ZERO_CONFIG.md` describes the check and its limit.
+A macro that neither list names passes when a source check accepts it. The check reads the files that rustc compiled for each crate that the macro links, except the base libraries of the global list, and refuses a crate whose sources name a construct that reads the world. `docs/ZERO_CONFIG.md` describes the check and its limit.
 
 A hit does not look at the allowlist again. K1 therefore holds the digest of the allowlist texts. A change of a list, such as the removal of a macro, gives new keys, and old records cannot hit.
 

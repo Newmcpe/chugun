@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use crate::args::Opt;
 use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
-use crate::toolchain::Channel;
 use kiln_action::digest::{ActionKind, Digest, EnvDigest, EnvName, K1, KeyHasher};
 
 /// Hash of the adapter sources that define keys and records, computed by `build.rs`.
@@ -24,9 +23,11 @@ pub fn kind() -> ActionKind {
 /// How the wrapper proves which proc macros ran.
 #[derive(Debug)]
 pub enum ClosureProof {
-    /// Stable: any proc-macro dylib in reach means pass-through, and K1 holds the search
-    /// directory contents.
-    Argv,
+    /// Stable, when the lineage of a library is not known: K1 holds every library file in the
+    /// search directories. The digest names the allowlist that judged the macros among them.
+    Argv(Digest),
+    /// Stable: K1 holds the library files that rustc can load, by the lineage of each one.
+    Lineage(Digest),
     /// Unstable: binary dep-info lists the files that rustc loaded. They become reads of the
     /// record. The digest names the allowlist that judged the macros of the record.
     DepInfo(Digest),
@@ -79,7 +80,6 @@ pub struct EnvInput {
 #[derive(Debug)]
 pub struct KeyInput {
     pub toolchain: Digest,
-    pub channel: Channel,
     pub sysroot: PathBuf,
     pub target_spec: TargetSpec,
     pub roots: Digest,
@@ -93,7 +93,6 @@ pub struct KeyInput {
     pub env: Vec<EnvInput>,
     pub root_source: Digest,
     pub loader_override: Option<String>,
-    pub dylibs: Vec<PathBuf>,
     pub link: Option<LinkKey>,
     /// The driver that runs the call between Cargo and rustc.
     pub driver: Option<DriverKey>,
@@ -122,11 +121,6 @@ pub fn check_policy(input: &KeyInput) -> Result<(), RustcPolicy> {
     if let TargetSpec::Ambiguous(_) = input.target_spec {
         return Err(RustcPolicy::TargetNameViaSearchPath);
     }
-    if input.channel == Channel::Stable
-        && let Some(dylib) = input.dylibs.first()
-    {
-        return Err(RustcPolicy::ProcMacroOnStable(dylib.clone()));
-    }
     Ok(())
 }
 
@@ -145,7 +139,14 @@ pub fn fields(input: &KeyInput, field: &mut dyn FnMut(&str, &[u8])) {
     field("sysroot", input.sysroot.as_os_str().as_bytes());
     field("path-mode", input.path_mode.key_marker().as_bytes());
     match &input.proof {
-        ClosureProof::Argv => field("closure-proof", b"argv"),
+        ClosureProof::Argv(allowlist) => {
+            field("closure-proof", b"argv");
+            field("allowlist", allowlist.as_bytes());
+        }
+        ClosureProof::Lineage(allowlist) => {
+            field("closure-proof", b"lineage");
+            field("allowlist", allowlist.as_bytes());
+        }
         ClosureProof::DepInfo(allowlist) => {
             field("closure-proof", b"dep-info");
             field("allowlist", allowlist.as_bytes());
@@ -160,7 +161,7 @@ pub fn fields(input: &KeyInput, field: &mut dyn FnMut(&str, &[u8])) {
         field("unit-kind", b"executable");
         field("link-identity", link.identity.as_bytes());
         field("link-out-dir", link.out_dir.as_bytes());
-        field("link-flags", b"oso-prefix/target-root/v1");
+        field("link-flags", b"oso-prefix/target-root/v2");
     }
     match &input.driver {
         Some(DriverKey {
@@ -239,12 +240,11 @@ mod tests {
     fn input(out_dir: &str, extern_path: &str) -> KeyInput {
         KeyInput {
             toolchain: digest("toolchain"),
-            channel: Channel::Stable,
             sysroot: PathBuf::from("/sysroot"),
             target_spec: TargetSpec::Unspecified,
             roots: digest("roots"),
             path_mode: PathMode::Remapped,
-            proof: ClosureProof::Argv,
+            proof: ClosureProof::Argv(digest("allowlist")),
             opts: Vec::new(),
             input_path: OsString::from("app/src/main.rs"),
             externs: vec![ExternInput {
@@ -258,7 +258,6 @@ mod tests {
             env: Vec::new(),
             root_source: digest("source"),
             loader_override: None,
-            dylibs: Vec::new(),
             link: Some(LinkKey {
                 identity: digest("linker"),
                 out_dir: out_dir.into(),

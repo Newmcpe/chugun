@@ -1,10 +1,12 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::Refused;
+use super::{Refused, scan};
 use crate::depinfo::DepInfo;
+use crate::lineage::{Lineage, Verdict};
 use kiln_action::digest::{Digest, KeyHasher};
 use kiln_action::error::{Context, Result};
 use kiln_action::roots::absolute;
@@ -62,11 +64,20 @@ struct ProjectEntry {
 
 pub struct Allowlist {
     registry: Vec<Entry>,
-    base: Vec<(String, String)>,
+    /// Reviewed library versions, as `name-version`.
+    base: BTreeSet<String>,
     workspace: Vec<String>,
     project_root: Option<PathBuf>,
     cargo_home: Option<PathBuf>,
     identity: Digest,
+}
+
+/// A proc-macro dylib that a unit can load.
+pub struct Macro<'a> {
+    pub dylib: &'a Path,
+    pub digest: Digest,
+    pub cwd: &'a Path,
+    pub lineage: &'a Lineage,
 }
 
 /// A macro that passed the allowlist. `reader` names the manifest projection spec, if any.
@@ -91,7 +102,7 @@ impl Allowlist {
         let base = parsed
             .base
             .into_iter()
-            .map(|b| (b.name, b.version))
+            .map(|b| format!("{}-{}", b.name, b.version))
             .collect();
         let project = cwd
             .ancestors()
@@ -129,14 +140,14 @@ impl Allowlist {
         self.identity
     }
 
-    /// Resolves the identity of a proc-macro dylib and checks it against the lists.
-    /// Identity comes from the dep-info file that Cargo leaves next to the dylib.
-    /// A macro whose identity cannot be resolved is not attested.
+    /// Resolves the identity of a proc-macro dylib and checks it against the lists. Identity
+    /// comes from the dep-info file that Cargo leaves next to the dylib. A macro whose identity cannot be resolved is not attested.
     ///
     /// # Errors
     /// Returns the reason when the macro is not attested.
-    pub fn attest(&self, dylib: &Path, cwd: &Path) -> std::result::Result<Attested, Refused> {
-        let stem = dylib
+    pub fn attest(&self, m: &Macro<'_>) -> std::result::Result<Attested, Refused> {
+        let stem = m
+            .dylib
             .file_stem()
             .and_then(|s| s.to_str())
             .and_then(|s| s.strip_prefix("lib"))
@@ -144,15 +155,14 @@ impl Allowlist {
         let (name, _hash) = stem
             .rsplit_once('-')
             .ok_or_else(|| Refused::new("macro dylib name has no hash"))?;
-        let dep_file = dylib.with_file_name(format!("{stem}.d"));
-        let text = fs::read(&dep_file)
-            .map_err(|_| Refused::new(format!("no dep-info for macro {name}")))?;
-        let root = DepInfo::parse(&text)
-            .and_then(|d| root_source(d.files()).cloned())
-            .ok_or_else(|| Refused::new(format!("unreadable dep-info for macro {name}")))?;
-        let root = absolute(cwd, &root);
-        if let Some(pkg) = self.registry_package(&root) {
-            return self.attest_registry(&pkg, name, dylib, &root, cwd);
+        let root = fs::read(m.dylib.with_file_name(format!("{stem}.d")))
+            .ok()
+            .and_then(|text| DepInfo::parse(&text))
+            .and_then(|info| root_source(info.files()).cloned())
+            .ok_or_else(|| Refused::new(format!("no dep-info for macro {name}")))?;
+        let root = absolute(m.cwd, &root);
+        if let Some(pkg) = scan::registry_package(&root, self.cargo_home.as_deref()) {
+            return self.attest_registry(&pkg, name, m);
         }
         let in_project = self
             .project_root
@@ -161,51 +171,43 @@ impl Allowlist {
         if in_project && self.workspace.contains(&normalize(name)) {
             return Ok(Attested { reader: None });
         }
-        self.scan(&root, name, None, cwd)
-            .map_err(|why| Refused::new(format!("macro {name} is not on the allowlist, and {why}")))
+        self.scan(m)
+            .map_err(|why| why.context(format_args!("macro {name} is not on the allowlist, and ")))
     }
 
     /// The source check: a macro whose closure names no construct that reads the world needs
-    /// no list entry.
-    fn scan(
-        &self,
-        root: &Path,
-        crate_name: &str,
-        version: Option<&str>,
-        cwd: &Path,
-    ) -> std::result::Result<Attested, Refused> {
-        super::scan::pure(&super::scan::Inputs {
-            root,
-            crate_name,
-            version,
-            cwd,
+    /// no list entry. The answer depends only on the dylib, the check and the lists, so it holds
+    /// in each worktree, also when the sources of the first one are gone.
+    fn scan(&self, m: &Macro<'_>) -> std::result::Result<Attested, Refused> {
+        let answer = match m.lineage.verdict(&m.digest, &self.identity) {
+            Some(Verdict::Pure) => Ok(()),
+            Some(Verdict::Refused(why)) => Err(Refused::new(why)),
+            None => self.scan_sources(m),
+        };
+        answer.map(|()| Attested { reader: None })
+    }
+
+    fn scan_sources(&self, m: &Macro<'_>) -> std::result::Result<(), Refused> {
+        let inputs = scan::Inputs {
+            lineage: m.lineage,
             cargo_home: self.cargo_home.as_deref(),
             base: &self.base,
-        })
-        .map(|()| Attested { reader: None })
-    }
-
-    /// The `Cargo.lock` that the source check reads for a call in `cwd`.
-    #[must_use]
-    pub fn lock_file(&self, cwd: &Path) -> Option<PathBuf> {
-        super::scan::workspace_lock(cwd, self.cargo_home.as_deref())
-    }
-
-    fn registry_package(&self, source: &Path) -> Option<String> {
-        let base = self.cargo_home.as_ref()?.join("registry").join("src");
-        let rest = source.strip_prefix(base).ok()?;
-        let mut parts = rest.components();
-        parts.next()?;
-        Some(parts.next()?.as_os_str().to_str()?.to_owned())
+        };
+        let answer = scan::pure(&m.digest, &inputs);
+        let refused = answer.as_ref().err();
+        if refused.is_none_or(Refused::is_final) {
+            let verdict = refused.map_or(Verdict::Pure, |why| Verdict::Refused(why.to_string()));
+            // Best effort: without the entry the next unit runs the check again.
+            let _ = m.lineage.keep_verdict(&m.digest, &self.identity, &verdict);
+        }
+        answer
     }
 
     fn attest_registry(
         &self,
         pkg: &str,
         name: &str,
-        dylib: &Path,
-        root: &Path,
-        cwd: &Path,
+        m: &Macro<'_>,
     ) -> std::result::Result<Attested, Refused> {
         let (pkg_name, version) =
             split_package_dir(pkg).ok_or_else(|| Refused::new("registry package dir name"))?;
@@ -219,12 +221,12 @@ impl Allowlist {
             .iter()
             .find(|e| normalize(&e.name) == normalize(pkg_name) && e.version == version)
         else {
-            return self.scan(root, name, Some(version), cwd).map_err(|why| {
+            return self.scan(m).map_err(|why| {
                 Refused::new(format!("macro {pkg} is not on the allowlist, and {why}"))
             });
         };
         if !entry.forbid_literals.is_empty() {
-            let bytes = fs::read(dylib)
+            let bytes = fs::read(m.dylib)
                 .map_err(|e| Refused::new(format!("read macro dylib {name}: {e}")))?;
             if let Some(found) = entry
                 .forbid_literals

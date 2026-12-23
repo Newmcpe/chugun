@@ -1,26 +1,17 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
+use kiln_action::digest::Digest;
 use ra_ap_rustc_lexer::{FrontmatterAllowed, LiteralKind, TokenKind, tokenize};
-use serde::Deserialize;
 
 use super::Refused;
+use crate::lineage::{Lineage, Sources};
 
-/// Names that a pure macro never writes: std modules and items that read the file system,
-/// the environment, the clock, a process or the network, foreign code, and the span APIs that
-/// name a source file. A name matches as a whole identifier after comments and literals are
-/// gone, so an alias or a glob import still names it at the import.
+/// Names that a pure macro never writes: items that a glob import of a harmless module brings
+/// into scope, foreign code, and the span APIs that name a source file. A name matches as a
+/// whole identifier in any place.
 const DENIED: &[&str] = &[
-    "fs",
-    "env",
-    "process",
-    "net",
-    "os",
-    "arch",
-    "File",
-    "OpenOptions",
-    "absolute",
     "stdin",
     "Stdin",
     "StdinLock",
@@ -28,6 +19,37 @@ const DENIED: &[&str] = &[
     "Instant",
     "UNIX_EPOCH",
     "available_parallelism",
+    "absolute",
+    "Backtrace",
+    "asm",
+    "global_asm",
+    "naked_asm",
+    "concat_idents",
+    "include",
+    "local_file",
+    "source_file",
+    "SourceFile",
+    "tracked",
+    "tracked_path",
+    "tracked_env",
+];
+
+/// Modules and crates that read the world. A name reaches one only as a step of a path, in a
+/// `use`, or in an `extern crate`. In another place it is a name of the macro crate itself.
+const WORLD_MODULES: &[&str] = &[
+    "fs",
+    "env",
+    "process",
+    "net",
+    "os",
+    "arch",
+    "backtrace",
+    "libc",
+];
+
+/// Methods that read the file system or the terminal. A use names one after `::`, or after `.`
+/// with arguments. Without them, the name after `.` is a field.
+const WORLD_METHODS: &[&str] = &[
     "exists",
     "try_exists",
     "is_file",
@@ -39,20 +61,7 @@ const DENIED: &[&str] = &[
     "canonicalize",
     "read_dir",
     "read_link",
-    "Backtrace",
-    "backtrace",
-    "asm",
-    "global_asm",
-    "naked_asm",
-    "concat_idents",
-    "include",
-    "libc",
-    "local_file",
-    "source_file",
-    "SourceFile",
-    "tracked",
-    "tracked_path",
-    "tracked_env",
+    "file",
 ];
 
 /// Macros that run when the macro crate builds. The digest of the dylib covers their result.
@@ -62,11 +71,11 @@ const BUILD_TIME: &[&str] = &["env", "option_env", "include_str", "include_bytes
 enum Token {
     Ident(String),
     Punct(char),
-    Literal,
+    /// The text of the literal.
+    Literal(String),
 }
 
-/// The tokens of a Rust source with comments gone and every literal folded to one token. The
-/// lexer is the one of rustc, so no literal can hide a name from the check.
+/// The tokens of a Rust source with comments gone and every literal as one token. The lexer is the one of rustc, so no literal can hide a name from the check.
 ///
 /// Where the edition decides how rustc reads the text, the result holds the names of every
 /// reading. A raw C string is an error, because before 2021 its content can be code.
@@ -84,7 +93,7 @@ fn tokens(src: &str) -> Result<Vec<Token>, String> {
                 kind: LiteralKind::RawCStr { .. },
                 ..
             } => return Err("a raw C string".into()),
-            TokenKind::Literal { .. } => out.push(Token::Literal),
+            TokenKind::Literal { .. } => out.push(Token::Literal(text.to_owned())),
             TokenKind::GuardedStrPrefix => {
                 // One token in the 2024 edition only. Before, the string starts after the mark.
                 out.push(Token::Punct('#'));
@@ -113,382 +122,233 @@ fn words(text: &str, out: &mut Vec<Token>) {
     }
 }
 
-/// The first construct in `src` that a pure macro does not write, if any.
-fn first_denied(src: &str) -> Option<String> {
-    let toks = match tokens(src) {
-        Ok(toks) => toks,
-        Err(why) => return Some(why),
-    };
-    let punct = |k: usize, p: char| toks.get(k) == Some(&Token::Punct(p));
-    let mut attribute_depth: Option<usize> = None;
-    let mut depth = 0usize;
-    for (k, tok) in toks.iter().enumerate() {
-        match tok {
+/// What the check finds in the sources of a closure.
+#[derive(Default)]
+struct Findings {
+    /// The first construct that a pure macro does not write.
+    denied: Option<String>,
+    /// A name of a world module or method in a harmless place.
+    bare: Option<String>,
+    /// A `macro_rules` macro takes a step of a path or a method name from its caller. It can turn
+    /// a bare name into a use of it.
+    path_by_variable: bool,
+}
+
+impl Findings {
+    fn verdict(self) -> Option<String> {
+        self.denied.or_else(|| {
+            let bare = self.bare.filter(|_| self.path_by_variable)?;
+            Some(format!(
+                "{bare}, and a macro takes a path step from its caller"
+            ))
+        })
+    }
+
+    fn scan(&mut self, src: &str) {
+        let toks = match tokens(src) {
+            Ok(toks) => toks,
+            Err(why) => {
+                self.denied.get_or_insert(why);
+                return;
+            }
+        };
+        let mut place = Place::default();
+        for (k, tok) in toks.iter().enumerate() {
+            place.enter(&toks, k);
+            if let Token::Ident(word) = tok {
+                self.word(&toks, k, word, &place);
+            } else if *tok == Token::Punct('$') {
+                if punct(&toks, k + 1, '{') {
+                    self.deny("a metavariable expression");
+                }
+                self.path_by_variable |= after_path_step(&toks, k);
+            }
+        }
+    }
+
+    fn deny(&mut self, what: impl Into<String>) {
+        self.denied.get_or_insert(what.into());
+    }
+
+    fn word(&mut self, toks: &[Token], k: usize, word: &str, place: &Place) {
+        let invoked = punct(toks, k + 1, '!')
+            && matches!(toks.get(k + 2), Some(Token::Punct('(' | '[' | '{')));
+        if invoked && BUILD_TIME.contains(&word) {
+            return;
+        }
+        let quoted = || format!("`{word}`");
+        if DENIED.contains(&word) {
+            self.deny(quoted());
+        }
+        if WORLD_MODULES.contains(&word) {
+            let external = k > 0 && toks[k - 1] == Token::Ident("crate".into());
+            let step =
+                after_path_step(toks, k) || (punct(toks, k + 1, ':') && punct(toks, k + 2, ':'));
+            if step || external || place.in_use {
+                self.deny(quoted());
+            }
+            self.bare.get_or_insert_with(quoted);
+        }
+        if WORLD_METHODS.contains(&word) {
+            let field = punct(toks, k.wrapping_sub(1), '.')
+                && !['(', ':', '$'].iter().any(|p| punct(toks, k + 1, *p));
+            if after_path_step(toks, k) && !field {
+                self.deny(quoted());
+            }
+            self.bare.get_or_insert_with(quoted);
+        }
+        if word == "extern"
+            && matches!(toks.get(k + 1), Some(Token::Literal(_) | Token::Punct('{')))
+        {
+            self.deny("a foreign interface");
+        }
+        if place.in_attribute() && matches!(word, "path" | "link") {
+            let names_module = word == "path"
+                && punct(toks, k + 1, '=')
+                && matches!(toks.get(k + 2), Some(Token::Literal(l)) if l.ends_with(".rs\""));
+            if !names_module {
+                self.deny(format!("the attribute `{word}`"));
+            }
+        }
+    }
+}
+
+fn punct(toks: &[Token], k: usize, p: char) -> bool {
+    toks.get(k) == Some(&Token::Punct(p))
+}
+
+/// True when the token at `k` follows `.` or `::`. A range such as `0..n` is no path step.
+fn after_path_step(toks: &[Token], k: usize) -> bool {
+    let before = |n: usize, p: char| k >= n && punct(toks, k - n, p);
+    (before(1, '.') && !before(2, '.')) || (before(1, ':') && before(2, ':'))
+}
+
+/// Where a token sits: inside an attribute, or inside a `use` declaration.
+#[derive(Default)]
+struct Place {
+    brackets: usize,
+    attribute: Option<usize>,
+    in_use: bool,
+}
+
+impl Place {
+    fn in_attribute(&self) -> bool {
+        self.attribute.is_some()
+    }
+
+    fn enter(&mut self, toks: &[Token], k: usize) {
+        let marked = k > 0
+            && (punct(toks, k - 1, '#')
+                || (k > 1 && punct(toks, k - 1, '!') && punct(toks, k - 2, '#')));
+        match &toks[k] {
             Token::Punct('[') => {
-                depth += 1;
-                if k > 0 && (punct(k - 1, '#') || (k > 1 && punct(k - 1, '!') && punct(k - 2, '#')))
-                {
-                    attribute_depth.get_or_insert(depth);
+                self.brackets += 1;
+                if marked {
+                    self.attribute.get_or_insert(self.brackets);
                 }
             }
             Token::Punct(']') => {
-                if attribute_depth == Some(depth) {
-                    attribute_depth = None;
+                if self.attribute == Some(self.brackets) {
+                    self.attribute = None;
                 }
-                depth = depth.saturating_sub(1);
+                self.brackets = self.brackets.saturating_sub(1);
             }
-            Token::Punct('$') if punct(k + 1, '{') => {
-                return Some("a metavariable expression".into());
-            }
-            Token::Ident(word) => {
-                let invoked = punct(k + 1, '!')
-                    && matches!(toks.get(k + 2), Some(Token::Punct('(' | '[' | '{')));
-                if invoked && BUILD_TIME.contains(&word.as_str()) {
-                    continue;
-                }
-                if DENIED.contains(&word.as_str()) {
-                    return Some(format!("`{word}`"));
-                }
-                if word == "extern"
-                    && matches!(toks.get(k + 1), Some(Token::Literal | Token::Punct('{')))
-                {
-                    return Some("a foreign interface".into());
-                }
-                if attribute_depth.is_some() && matches!(word.as_str(), "path" | "link") {
-                    return Some(format!("the attribute `{word}`"));
-                }
-                if word == "file" && k > 0 && (punct(k - 1, '.') || punct(k - 1, ':')) {
-                    return Some("the span file API".into());
-                }
-            }
+            Token::Punct(';') => self.in_use = false,
+            Token::Ident(word) if word == "use" => self.in_use = true,
             _ => {}
         }
     }
-    None
 }
 
-#[derive(Deserialize)]
-struct Manifest {
-    package: Option<PackageTable>,
-    lib: Option<LibTable>,
-    #[serde(default)]
-    dependencies: toml::Table,
-    #[serde(default)]
-    target: toml::Table,
-}
-
-#[derive(Deserialize)]
-struct PackageTable {
-    name: String,
-    build: Option<toml::Value>,
-}
-
-#[derive(Deserialize)]
-struct LibTable {
-    name: Option<String>,
-    path: Option<String>,
-    #[serde(default, rename = "proc-macro")]
-    proc_macro: bool,
-}
-
-#[derive(Deserialize)]
-struct Lock {
-    #[serde(default)]
-    package: Vec<LockPackage>,
-}
-
-#[derive(Deserialize, Clone)]
-struct LockPackage {
-    name: String,
-    version: String,
-    source: Option<String>,
-    #[serde(default)]
-    dependencies: Vec<String>,
+/// A registry package, by the name of its source directory.
+#[must_use]
+pub fn registry_package(root: &Path, cargo_home: Option<&Path>) -> Option<String> {
+    let base = cargo_home?.join("registry").join("src");
+    let mut parts = root.strip_prefix(base).ok()?.components();
+    parts.next()?;
+    Some(parts.next()?.as_os_str().to_str()?.to_owned())
 }
 
 pub struct Inputs<'a> {
-    /// The root source file of the macro crate, from its dep-info.
-    pub root: &'a Path,
-    /// The crate name of the macro dylib. The manifest above the root must build this crate.
-    pub crate_name: &'a str,
-    /// The version of a registry macro, from the name of its package directory. `None` for
-    /// a path package, whose manifest can inherit its version from the workspace.
-    pub version: Option<&'a str>,
-    pub cwd: &'a Path,
+    pub lineage: &'a Lineage,
     pub cargo_home: Option<&'a Path>,
-    /// Reviewed library versions that the check skips, as `(name, version)`.
-    pub base: &'a [(String, String)],
+    /// Reviewed library versions that the check skips, as `name-version`.
+    pub base: &'a BTreeSet<String>,
 }
 
-/// The `Cargo.lock` of the workspace that runs the compile: the nearest one above `cwd`
-/// outside the Cargo home. A packaged crate in the registry can ship its own lock file, which
-/// does not describe the build.
-#[must_use]
-pub fn workspace_lock(cwd: &Path, cargo_home: Option<&Path>) -> Option<PathBuf> {
-    cwd.ancestors()
-        .filter(|d| cargo_home.is_none_or(|h| !d.starts_with(h)))
-        .map(|d| d.join("Cargo.lock"))
-        .find(|p| p.is_file())
-}
-
-/// Accepts a proc macro when no crate of its closure, except the reviewed base libraries,
-/// names a construct that reads the world.
+/// Accepts a proc macro when no crate that its dylib links, except the reviewed base
+/// libraries, names a construct that reads the world. The lineage names these crates and the
+/// files that rustc read for each one, with their digests. The check reads the same bytes.
 ///
 /// # Errors
 /// Returns the reason when the macro is not accepted.
-pub fn pure(inputs: &Inputs<'_>) -> Result<(), Refused> {
-    check(inputs).map_err(Refused::new)
-}
-
-fn check(inputs: &Inputs<'_>) -> Result<(), String> {
-    let root_dir = inputs
-        .root
-        .ancestors()
-        .skip(1)
-        .find(|d| d.join("Cargo.toml").is_file())
-        .ok_or("the macro has no manifest")?;
-    let manifest = read_manifest(root_dir)?;
-    let package = manifest
-        .package
-        .as_ref()
-        .ok_or("the macro manifest has no package")?;
-    if !manifest.lib.as_ref().is_some_and(|l| l.proc_macro) {
-        return Err("the macro manifest is not a proc-macro library".into());
-    }
-    let lib_name = manifest
-        .lib
-        .as_ref()
-        .and_then(|l| l.name.clone())
-        .unwrap_or_else(|| package.name.replace('-', "_"));
-    if lib_name != inputs.crate_name {
-        return Err(format!(
-            "the macro manifest builds {lib_name}, not {}",
-            inputs.crate_name
-        ));
-    }
-    check_package(root_dir, &manifest)?;
-    if !has_dependencies(&manifest) {
-        return Ok(());
-    }
-    let lock_path = workspace_lock(inputs.cwd, inputs.cargo_home)
-        .ok_or("no Cargo.lock above the working directory")?;
-    let lock_text =
-        fs::read_to_string(&lock_path).map_err(|e| format!("read {}: {e}", lock_path.display()))?;
-    let lock: Lock =
-        toml::from_str(&lock_text).map_err(|e| format!("parse {}: {e}", lock_path.display()))?;
-    let workspace = lock_path.parent().ok_or("lock file has no directory")?;
-    let root = lock
-        .package
-        .iter()
-        .filter(|p| p.name == package.name)
-        .filter(|p| match inputs.version {
-            Some(v) => {
-                p.version == v
-                    && p.source
-                        .as_deref()
-                        .is_some_and(|s| s.starts_with("registry+"))
-            }
-            None => p.source.is_none(),
-        })
-        .collect::<Vec<_>>();
-    let [root] = root.as_slice() else {
-        return Err(format!("{} is not one package of Cargo.lock", package.name));
-    };
-    let version = root.version.clone();
-    let closure = closure(&lock, &package.name, &version)?;
-    let mut members: Option<BTreeMap<String, Vec<PathBuf>>> = None;
-    for pkg in closure
-        .iter()
-        .filter(|p| !(p.name == package.name && p.version == version))
-    {
-        if inputs
-            .base
-            .iter()
-            .any(|(n, v)| *n == pkg.name && *v == pkg.version)
-        {
+pub fn pure(dylib: &Digest, inputs: &Inputs<'_>) -> Result<(), Refused> {
+    let mut findings = Findings::default();
+    let mut pending = vec![(*dylib, "the macro".to_owned())];
+    let mut seen = BTreeSet::new();
+    while let Some((library, name)) = pending.pop() {
+        if !seen.insert(library) {
             continue;
         }
-        let dirs = match &pkg.source {
-            None => {
-                let found = members.get_or_insert_with(|| path_packages(workspace));
-                match found.get(&pkg.name).map(Vec::as_slice) {
-                    Some([dir]) => vec![dir.clone()],
-                    _ => return Err(format!("no single directory for path package {}", pkg.name)),
-                }
-            }
-            Some(source) if source.starts_with("registry+") => {
-                registry_dirs(inputs.cargo_home, &pkg.name, &pkg.version)
-            }
-            Some(_) => {
-                return Err(format!(
-                    "{} comes from a source that kiln does not read",
-                    pkg.name
-                ));
-            }
-        };
-        if dirs.is_empty() {
-            return Err(format!("no sources for {}-{}", pkg.name, pkg.version));
+        let unknown = || Refused::unknown(format!("kiln did not see the compile of {name}"));
+        let sources = inputs.lineage.sources(&library).ok_or_else(unknown)?;
+        let (root, _) = sources
+            .0
+            .iter()
+            .find(|(path, _)| path.extension().is_some_and(|e| e == "rs"))
+            .ok_or_else(unknown)?;
+        let package = registry_package(root, inputs.cargo_home);
+        if package.is_none_or(|p| !inputs.base.contains(&p)) {
+            check_sources(&sources, &name, &mut findings)?;
         }
-        for dir in dirs {
-            let m = read_manifest(&dir)?;
-            if m.lib.as_ref().is_some_and(|l| l.proc_macro) {
-                return Err(format!(
-                    "{} is a second proc-macro crate in the closure",
-                    pkg.name
-                ));
+        for dependency in inputs.lineage.dependencies(&library).ok_or_else(unknown)? {
+            if dependency.is_macro() {
+                return Err(Refused::new(format!(
+                    "{} is a second proc macro in the closure",
+                    dependency.file
+                )));
             }
-            check_package(&dir, &m).map_err(|e| format!("{}-{}: {e}", pkg.name, pkg.version))?;
+            pending.push((dependency.digest, dependency.file));
+        }
+    }
+    findings.verdict().map_or(Ok(()), |found| {
+        Err(Refused::new(format!("its closure names {found}")))
+    })
+}
+
+/// Checks each Rust file that rustc read for a crate. A file that `include_str!` or
+/// `include_bytes!` names holds no code. `include!` and a module path outside `.rs` files are
+/// refused, so no other file can.
+fn check_sources(sources: &Sources, name: &str, findings: &mut Findings) -> Result<(), Refused> {
+    for (path, digest) in &sources.0 {
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let bytes = fs::read(path)
+            .map_err(|e| Refused::unknown(format!("read {}: {e}", path.display())))?;
+        if Digest::of(&bytes) != *digest {
+            return Err(Refused::unknown(format!(
+                "{} changed after the compile of {name}",
+                path.display()
+            )));
+        }
+        findings.scan(&String::from_utf8_lossy(&bytes));
+        if let Some(found) = &findings.denied {
+            return Err(Refused::new(format!("{} names {found}", path.display())));
         }
     }
     Ok(())
-}
-
-fn read_manifest(dir: &Path) -> Result<Manifest, String> {
-    let path = dir.join("Cargo.toml");
-    let text = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    toml::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))
-}
-
-fn has_dependencies(m: &Manifest) -> bool {
-    !m.dependencies.is_empty()
-        || m.target.values().any(|t| {
-            t.as_table()
-                .and_then(|t| t.get("dependencies"))
-                .and_then(toml::Value::as_table)
-                .is_some_and(|d| !d.is_empty())
-        })
-}
-
-/// Checks every Rust source of the package that can be part of its library.
-fn check_package(dir: &Path, m: &Manifest) -> Result<(), String> {
-    if let Some(path) = m.lib.as_ref().and_then(|l| l.path.as_deref()) {
-        let inside = Path::new(path)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-        if !inside {
-            return Err(format!("the library path {path} leaves the package"));
-        }
-    }
-    let build: Option<PathBuf> = match m.package.as_ref().and_then(|p| p.build.as_ref()) {
-        Some(toml::Value::String(p)) => Some(dir.join(p)),
-        Some(toml::Value::Boolean(false)) => None,
-        _ => Some(dir.join("build.rs")),
-    };
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(current) = stack.pop() {
-        let entries =
-            fs::read_dir(&current).map_err(|e| format!("read {}: {e}", current.display()))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| format!("read {}: {e}", current.display()))?;
-            let path = entry.path();
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let kind = entry
-                .file_type()
-                .map_err(|e| format!("stat {}: {e}", path.display()))?;
-            if kind.is_symlink() {
-                return Err(format!(
-                    "the package holds the symbolic link {}",
-                    path.display()
-                ));
-            }
-            if kind.is_dir() {
-                let top = current == dir;
-                let skipped = name.starts_with('.')
-                    || name == "target"
-                    || (top && matches!(name.as_ref(), "tests" | "benches" | "examples"))
-                    || path.join("Cargo.toml").is_file();
-                if !skipped {
-                    stack.push(path);
-                }
-            } else if path.extension().is_some_and(|e| e == "rs")
-                && build.as_deref() != Some(path.as_path())
-            {
-                let text = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-                let text = String::from_utf8_lossy(&text);
-                if let Some(found) = first_denied(&text) {
-                    let rel = path.strip_prefix(dir).unwrap_or(&path);
-                    return Err(format!("{} names {found}", rel.display()));
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-fn closure(lock: &Lock, name: &str, version: &str) -> Result<Vec<LockPackage>, String> {
-    let find = |dep: &str| -> Result<&LockPackage, String> {
-        let mut parts = dep.split(' ');
-        let name = parts.next().unwrap_or_default();
-        let version = parts.next();
-        let mut found = lock
-            .package
-            .iter()
-            .filter(|p| p.name == name && version.is_none_or(|v| p.version == v));
-        let first = found
-            .next()
-            .ok_or_else(|| format!("{dep} is not in Cargo.lock"))?;
-        if found.next().is_some() {
-            return Err(format!("{dep} is ambiguous in Cargo.lock"));
-        }
-        Ok(first)
-    };
-    let root = find(&format!("{name} {version}"))?;
-    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut out = Vec::new();
-    let mut stack = vec![root];
-    while let Some(pkg) = stack.pop() {
-        if !seen.insert((pkg.name.clone(), pkg.version.clone())) {
-            continue;
-        }
-        for dep in &pkg.dependencies {
-            stack.push(find(dep)?);
-        }
-        out.push(pkg.clone());
-    }
-    Ok(out)
-}
-
-fn registry_dirs(cargo_home: Option<&Path>, name: &str, version: &str) -> Vec<PathBuf> {
-    let Some(home) = cargo_home else {
-        return Vec::new();
-    };
-    fs::read_dir(home.join("registry").join("src"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|index| index.path().join(format!("{name}-{version}")))
-        .filter(|d| d.join("Cargo.toml").is_file())
-        .collect()
-}
-
-/// The directories of the packages under the workspace, by package name.
-fn path_packages(workspace: &Path) -> BTreeMap<String, Vec<PathBuf>> {
-    let mut out: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
-    let mut stack = vec![workspace.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        if let Ok(m) = read_manifest(&dir)
-            && let Some(p) = &m.package
-        {
-            out.entry(p.name.clone()).or_default().push(dir.clone());
-        }
-        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if entry.file_type().is_ok_and(|t| t.is_dir())
-                && !name.starts_with('.')
-                && name != "target"
-            {
-                stack.push(entry.path());
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::first_denied;
+    use super::Findings;
+
+    fn first_denied(src: &str) -> Option<String> {
+        let mut findings = Findings::default();
+        findings.scan(src);
+        findings.verdict()
+    }
 
     #[test]
     fn the_check_finds_each_way_to_reach_the_world() {
@@ -507,9 +367,10 @@ mod tests {
             ),
             ("extern \"C\" { fn getenv(); }", "a foreign interface"),
             ("extern { fn getenv(); }", "a foreign interface"),
-            ("#[path = \"x.rs\"] mod m;", "the attribute `path`"),
+            ("#[path = \"x.txt\"] mod m;", "the attribute `path`"),
+            ("#[path = $p] mod m;", "the attribute `path`"),
             (
-                "#[cfg_attr(unix, path = \"x.rs\")] mod m;",
+                "#[cfg_attr(unix, path = \"x.inc\")] mod m;",
                 "the attribute `path`",
             ),
             ("include!(\"gen.rs\");", "`include`"),
@@ -517,16 +378,26 @@ mod tests {
                 "macro_rules! m { ($a:ident) => { ${concat($a, s)} } }",
                 "a metavariable expression",
             ),
-            ("fn f(s: Span) { s.file(); }", "the span file API"),
+            ("fn f(s: Span) { s.file(); }", "`file`"),
+            ("use std::{io, env as e};", "`env`"),
+            ("extern crate libc as c;", "`libc`"),
+            ("fn f(p: &Path) { Path::metadata(p); }", "`metadata`"),
+            ("fn f(p: &Path) { q.map(Path::exists) }", "`exists`"),
+            ("macro_rules! m { ($a:tt) => { p.exists $a } }", "`exists`"),
             ("fn f(s: Span) { s.local_file(); }", "`local_file`"),
         ];
         for (src, want) in denied {
             assert_eq!(first_denied(src).as_deref(), Some(want), "{src}");
         }
         let allowed = [
+            "#[path = \"x.rs\"] mod m;",
+            "#[cfg_attr(unix, path = \"x.rs\")] mod m;",
             "#![doc = include_str!(\"../README.md\")]",
             "const V: &str = env!(\"CARGO_PKG_VERSION\");",
             "extern crate proc_macro;",
+            "let FatPtr { metadata, .. } = p; let env = 1; f(env, 0..file);",
+            "fn f(s: S) -> u8 { s.metadata + s.file }",
+            "mod env; fn process(os: u8) -> u8 { os }",
             "// std::fs::read\nfn f() {}",
             "/* std::env /* nested */ */ fn f() {}",
             "const S: &str = \"std::fs::read\";",
@@ -541,6 +412,19 @@ mod tests {
     }
 
     #[test]
+    fn a_macro_that_builds_a_path_from_its_arguments_makes_a_bare_name_count() {
+        let maker = "macro_rules! m { ($p:ident, $m:ident) => { $p.$m() } }";
+        let maker_of_paths = "macro_rules! m { ($m:ident) => { std::$m::var(\"X\") } }";
+        assert_eq!(first_denied(maker), None);
+        for (maker, call) in [(maker, "m!(p, exists)"), (maker_of_paths, "m!(env)")] {
+            let mut findings = Findings::default();
+            findings.scan(call);
+            findings.scan(maker);
+            assert!(findings.verdict().is_some(), "{maker} {call}");
+        }
+    }
+
+    #[test]
     fn no_literal_hides_code() {
         for src in [
             r#"match c { '\''|'"' => { std::fs::read("x"); } _ => {} }"#,
@@ -550,7 +434,7 @@ mod tests {
             r#"m!('a'r#"b"); std::fs::read("x");"#,
             r#"m!('r#"b"); std::fs::read("x");"#,
             r##"m!(#"b"#); std::fs::read("x");"##,
-            r"m!('r#fs);",
+            r"m!('r#fs::read);",
             "/* /* */ \" */ std::fs::read(1);",
         ] {
             assert_eq!(first_denied(src).as_deref(), Some("`fs`"), "{src}");

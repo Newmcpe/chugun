@@ -12,12 +12,13 @@ Answer: yes, with a source check, for a macro that does no I/O. Configuration st
 
 - A macro reads the world only through a named API. Examples are `std::fs`, `std::env`, `std::process`, `std::net`, the clock, a `Path` method such as `exists`, a foreign function, inline assembly, and the span file APIs of `proc_macro`.
 - kiln reads the sources of each crate in the closure of the macro and rejects the macro when one source names such an API. The list of names is in `crates/kiln-rustc/src/macros/scan.rs`.
-- The closure comes from `Cargo.lock`: the macro package and all packages that its lock entry reaches. This is a superset of the linked crates, so the check can only reject more.
+- The closure comes from the lineage of the dylib: the libraries that it links, and the files that rustc read for each one (`docs/WRAPPER.md`, "Lineage"). A file whose digest moved since the compile stops the check. A macro that kiln did not compile has no lineage, and the check then rejects it until it is compiled again.
+- Some names are harmless in most places. `env` can be a variable and `metadata` can be a field. The check rejects a module name such as `fs` or `env` only as a step of a path, in a `use` or in an `extern crate`, and a method name such as `exists` only in a call or a path. When a `macro_rules` macro of the closure takes a step of a path from its caller (`$a.$b()`, `std::$m`), such a name counts in each place.
 - `syn`, `quote`, `proc-macro2` and `unicode-ident` name such APIs for their callers. The global list names reviewed versions of them as base libraries, and the check skips them. A caller that uses their file APIs names the API, and the check of the caller rejects it.
 - Compile-time macros of the macro crate (`env!`, `include_str!`) are allowed. They run when the macro builds, and the digest of the dylib covers their result.
 - The check reads the sources with the lexer that rustc uses (`ra-ap-rustc_lexer`), so no literal and no comment can hide a name. A raw C string is rejected, because its extent depends on the edition.
-- The check rejects `include!`, `#[path]`, `extern` with an ABI, `#[link]`, metavariable expressions, and a second proc-macro crate in the closure. Each can hide a name from a scan of the text.
-- The result is kept under the store, keyed by the digest of the dylib and of `Cargo.lock` and by the producer identity, which holds the source of the check. A change of the check gives new keys, so a record that an older check let in cannot hit.
+- The check rejects `include!`, a `#[path]` that does not name a `.rs` file, `extern` with an ABI, `#[link]`, metavariable expressions, and a second proc-macro crate in the closure. Each can hide a name from a scan of the text.
+- The result is kept under the store, keyed by the digest of the dylib, the lists and the producer identity, which holds the source of the check. A change of the check gives new keys, so a record that an older check let in cannot hit.
 
 Limit: the check is a deny list. It is sound only if the list holds every std API that reads the world. A Seatbelt or seccomp fence could observe file reads, but neither can observe a read of the environment or the clock, so a fence alone is not enough. `KILN_AUDIT=1` checks the result on real builds.
 

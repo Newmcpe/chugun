@@ -327,11 +327,20 @@ fn macro_source(answer: u32) -> String {
     )
 }
 
+/// A macro that reads the environment, so only a list entry can attest it.
+fn impure_macro_source(answer: u32) -> String {
+    macro_source(answer).replace("{ \"", "{ let _ = std::env::var_os(\"PM\"); \"")
+}
+
 fn macro_chain(lab: &Lab) {
-    lab.write("pm/src/lib.rs", &macro_source(42));
+    chain(lab, &macro_source(42));
+}
+
+fn chain(lab: &Lab, source: &str) {
+    lab.write("pm/src/lib.rs", source);
     lab.write("re/src/lib.rs", "pub use pm::forty_two;\n");
     lab.write("app/src/lib.rs", "pub fn f() -> u32 { re::forty_two!() }\n");
-    lab.unit("pm").proc_macro().build_plain();
+    lab.unit("pm").proc_macro().run();
     lab.unit("re").externs("pm", "pm", "dylib").run();
 }
 
@@ -340,12 +349,71 @@ fn app_unit(lab: &Lab) -> lab::Unit<'_> {
 }
 
 #[test]
-fn proc_macro_closure_is_uncached_on_stable() {
+fn a_pure_macro_is_cached_on_stable_and_an_impure_one_is_not() {
     let lab = stable_lab();
     macro_chain(&lab);
-    let ran = app_unit(&lab).run();
-    assert_eq!(ran.event, "passthrough");
-    assert!(ran.detail.contains("stable"), "{}", ran.detail);
+    let first = app_unit(&lab).run();
+    assert_eq!(first.event, "miss-published", "{}", first.detail);
+    assert_eq!(app_unit(&lab).run().event, "hit");
+
+    chain(&lab, &macro_source(43));
+    assert_eq!(app_unit(&lab).run().event, "miss-published");
+
+    chain(&lab, &impure_macro_source(44));
+    let denied = app_unit(&lab).run();
+    assert_eq!(denied.event, "miss-unpublished");
+    assert!(denied.detail.contains("names `env`"), "{}", denied.detail);
+}
+
+#[test]
+fn a_macro_that_plain_rustc_built_is_not_attested_by_the_source_check() {
+    let lab = stable_lab();
+    lab.write("pm/src/lib.rs", &macro_source(42));
+    lab.write("app/src/lib.rs", "pub fn f() -> u32 { pm::forty_two!() }\n");
+    lab.unit("pm").proc_macro().build_plain();
+    let unit = lab.unit("app").externs("pm", "pm", "dylib");
+    let unseen = unit.run();
+    assert_eq!(unseen.event, "miss-unpublished");
+    assert!(unseen.detail.contains("did not see"), "{}", unseen.detail);
+
+    lab.unit("pm").proc_macro().run();
+    assert_eq!(unit.run().event, "miss-published");
+}
+
+#[test]
+fn a_file_that_rustc_cannot_load_stays_out_of_the_key_on_stable() {
+    let lab = stable_lab();
+    for (name, text) in [
+        ("base", "pub fn one() -> u32 { 1 }\n"),
+        ("mid", "pub fn two() -> u32 { base::one() + 1 }\n"),
+        ("app", "pub fn f() -> u32 { mid::two() }\n"),
+        ("other", "pub fn g() {}\n"),
+    ] {
+        lab.write(&format!("{name}/src/lib.rs"), text);
+    }
+    let deps = lab.work().join("target/debug/deps");
+    let unit = |name: &str, externs: &[&str]| {
+        let mut unit = lab.unit(name).out(&deps);
+        for dep in externs {
+            let file = deps.join(format!("lib{dep}-{dep}.rmeta"));
+            unit = unit.args(&["--extern", &format!("{dep}={}", file.display())]);
+        }
+        unit.args(&["-L", &format!("dependency={}", deps.display())])
+    };
+    unit("base", &[]).run();
+    unit("mid", &["base"]).run();
+    assert_eq!(unit("app", &["mid"]).run().event, "miss-published");
+    unit("other", &[]).run();
+    assert_eq!(
+        unit("app", &["mid"]).run().event,
+        "hit",
+        "an unrelated file"
+    );
+
+    lab.write("base/src/lib.rs", "pub fn one() -> u32 { 2 }\n");
+    unit("base", &[]).run();
+    let after = unit("app", &["mid"]).run();
+    assert_ne!(after.event, "hit", "a file of the closure changed");
 }
 
 #[test]
@@ -354,7 +422,7 @@ fn proc_macro_closure_needs_an_allowlist_entry_on_nightly() {
         return;
     };
     let lab = Lab::new(nightly);
-    macro_chain(&lab);
+    chain(&lab, &impure_macro_source(42));
     let denied = app_unit(&lab).run();
     assert_eq!(denied.event, "miss-unpublished");
     assert!(
@@ -376,8 +444,8 @@ fn proc_macro_closure_needs_an_allowlist_entry_on_nightly() {
     assert_eq!(app_unit(&lab).run().event, "miss-published");
     assert_eq!(app_unit(&lab).run().event, "hit");
 
-    lab.write("pm/src/lib.rs", &macro_source(43));
-    lab.unit("pm").proc_macro().build_plain();
+    lab.write("pm/src/lib.rs", &impure_macro_source(43));
+    lab.unit("pm").proc_macro().run();
     assert_ne!(app_unit(&lab).run().event, "hit", "macro change must miss");
 }
 
@@ -402,7 +470,7 @@ fn a_macro_that_names_no_world_api_needs_no_entry() {
          pub fn forty_two(_: TokenStream) -> TokenStream { \
          std::env::var(\"ANSWER\").map_or(42, |_| 43).to_string().parse().unwrap() }\n",
     );
-    lab.unit("pm").proc_macro().build_plain();
+    lab.unit("pm").proc_macro().run();
     lab.unit("re").externs("pm", "pm", "dylib").run();
     let denied = app_unit(&lab).run();
     assert_eq!(denied.event, "miss-unpublished");
@@ -434,7 +502,7 @@ pub fn forty_two(_: TokenStream) -> TokenStream {{
         ),
     );
     lab.write("app/src/lib.rs", "pub fn f() -> u32 { pm::forty_two!() }\n");
-    lab.unit("pm").proc_macro().build_plain();
+    lab.unit("pm").proc_macro().run();
     let unit = lab.unit("app").externs("pm", "pm", "dylib");
     let first = unit.run();
     assert_eq!(first.event, "miss-unpublished", "{}", first.detail);
@@ -457,7 +525,7 @@ fn the_source_check_finds_the_crate_root_after_the_inputs_of_a_driver() {
     lab.write("pm/src/lib.rs", &macro_source(42));
     lab.write("re/src/lib.rs", "pub use pm::forty_two;\n");
     lab.write("app/src/lib.rs", "pub fn f() -> u32 { re::forty_two!() }\n");
-    lab.unit("pm").proc_macro().build_plain();
+    lab.unit("pm").proc_macro().run();
     let dep_info = lab.out("pm").join("pm-pm.d");
     let text = fs::read_to_string(&dep_info).unwrap();
     let config = lab.work().join("clippy.toml");
@@ -473,21 +541,6 @@ fn the_source_check_finds_the_crate_root_after_the_inputs_of_a_driver() {
     assert_eq!(re.event, "miss-published", "{}", re.detail);
     let first = app_unit(&lab).run();
     assert_eq!(first.event, "miss-published", "{}", first.detail);
-
-    lab.write(
-        "pm/Cargo.toml",
-        "[package]\nname = \"other\"\nversion = \"0.1.0\"\n\n[lib]\nproc-macro = true\n",
-    );
-    lab.write("pm/src/lib.rs", &macro_source(43));
-    lab.unit("pm").proc_macro().build_plain();
-    lab.unit("re").externs("pm", "pm", "dylib").run();
-    let foreign = app_unit(&lab).run();
-    assert_eq!(foreign.event, "miss-unpublished", "{}", foreign.detail);
-    assert!(
-        foreign.detail.contains("builds other, not pm"),
-        "{}",
-        foreign.detail
-    );
 }
 
 #[test]
@@ -516,13 +569,13 @@ fn a_loader_path_that_no_macro_dependency_reaches_stays_out_of_the_key() {
 fn registry_chain(lab: &Lab) {
     let pm = lab.registry_package("pm", "1.0.0");
     fs::create_dir_all(pm.join("src")).unwrap();
-    fs::write(pm.join("src/lib.rs"), macro_source(42)).unwrap();
+    fs::write(pm.join("src/lib.rs"), impure_macro_source(42)).unwrap();
     lab.write("re/src/lib.rs", "pub use pm::forty_two;\n");
     lab.write("app/src/lib.rs", "pub fn f() -> u32 { re::forty_two!() }\n");
     lab.unit("pm")
         .proc_macro()
         .source(&pm.join("src/lib.rs"))
-        .build_plain();
+        .run();
     lab.unit("re").externs("pm", "pm", "dylib").run();
 }
 
@@ -922,7 +975,7 @@ fn proc_macro_dylib_is_the_same_in_two_target_directories() {
             .out(&out_a)
             .run()
             .event,
-        "passthrough"
+        "miss-published"
     );
     assert_eq!(
         lab.unit("pm")
@@ -931,7 +984,7 @@ fn proc_macro_dylib_is_the_same_in_two_target_directories() {
             .out(&out_b)
             .run()
             .event,
-        "passthrough"
+        "hit"
     );
     assert_eq!(dylib(&out_a), dylib(&out_b));
 }

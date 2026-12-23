@@ -6,6 +6,7 @@ mod call;
 mod depinfo;
 mod gather;
 mod key;
+mod lineage;
 mod link;
 mod link_report;
 mod loader;

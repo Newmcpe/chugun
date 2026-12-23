@@ -13,6 +13,7 @@ use crate::key::{
     ClosureProof, DriverKey, DriverKind, EnvInput, ExternInput, KeyInput, LinkDirInput, LinkKey,
     SearchFile, TargetSpec,
 };
+use crate::lineage::{self, Dependency, is_dylib};
 use crate::link::LinkInput;
 use crate::loader;
 use crate::path_mode::PathMode;
@@ -70,6 +71,10 @@ pub struct Gathered {
     pub input: KeyInput,
     pub known_files: Vec<(PathBuf, Digest)>,
     pub stamps: Stamps,
+    /// The `--extern` files.
+    pub dependencies: Vec<Dependency>,
+    /// The dynamic libraries that rustc can load, from the arguments and the search directories.
+    pub dylibs: BTreeSet<PathBuf>,
 }
 
 /// # Errors
@@ -81,11 +86,17 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
     let root_source = hash_file(&root_path).context("root source")?;
     let mut known_files = vec![(root_path, root_source)];
     let externs = externs(g, &mut known_files, &mut stamps)?;
-    let proof = match g.toolchain.channel {
-        Channel::Stable => ClosureProof::Argv,
-        Channel::Unstable => ClosureProof::DepInfo(g.allowlist.identity()),
+    let closure = match g.toolchain.channel {
+        Channel::Stable => lineage::closure(g.unit, g.cwd, g.services),
+        Channel::Unstable => None,
     };
-    let (search_files, mut dylibs) = search_files(g, &proof, &mut known_files, &mut stamps)?;
+    let proof = match g.toolchain.channel {
+        Channel::Unstable => ClosureProof::DepInfo(g.allowlist.identity()),
+        Channel::Stable if closure.is_some() => ClosureProof::Lineage(g.allowlist.identity()),
+        Channel::Stable => ClosureProof::Argv(g.allowlist.identity()),
+    };
+    let (search_files, mut dylibs) =
+        search_files(g, closure.as_ref(), &mut known_files, &mut stamps)?;
     dylibs.extend(
         g.unit
             .externs
@@ -110,7 +121,6 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
                 &g.services.root.join("toolchain-identity"),
             )
             .context("toolchain identity")?,
-        channel: g.toolchain.channel,
         sysroot: g.toolchain.sysroot.clone(),
         target_spec: target_spec(g)?,
         roots: g.roots.digest_of(roots_pinned),
@@ -125,7 +135,6 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
         root_source,
         loader_override: loader_override(),
         driver: g.driver,
-        dylibs: dylibs.into_iter().collect(),
         link: g.link.map(|link| LinkKey {
             identity: link.identity,
             out_dir: g
@@ -136,8 +145,10 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
     };
     Ok(Gathered {
         input,
+        dependencies: lineage::dependencies(g.unit, g.cwd, &known_files),
         known_files,
         stamps,
+        dylibs,
     })
 }
 
@@ -210,8 +221,9 @@ fn externs(
         .collect()
 }
 
-/// With the argv proof, every library file in a Rust search directory can be loaded by rustc,
-/// so its content is a key input. With the dep-info proof, only the files that rustc loaded
+/// On stable, a library file in a Rust search directory that rustc can load is a key input.
+/// `closure` names the stems of these files. Without it, each file there is one. With the
+/// dep-info proof, only the files that rustc loaded
 /// matter, and the record reads them. Static archives in native search directories stay key
 /// inputs in both cases, because rustc bundles them into an rlib. The key holds the digest of a
 /// static archive without the dates of its members, and the declared inputs hold its bytes. A
@@ -221,14 +233,14 @@ fn externs(
 /// there the rlib stays.
 fn search_files(
     g: &Gather<'_>,
-    proof: &ClosureProof,
+    closure: Option<&BTreeSet<String>>,
     known: &mut Vec<(PathBuf, Digest)>,
     stamps: &mut Stamps,
 ) -> Result<(Vec<SearchFile>, BTreeSet<PathBuf>)> {
     let mut found = Vec::new();
     let mut dylibs = BTreeSet::new();
     for dir in g.unit.link_dirs.iter().filter(|d| {
-        d.is_native_dir() || (d.is_rust_search_dir() && matches!(proof, ClosureProof::Argv))
+        d.is_native_dir() || (d.is_rust_search_dir() && g.toolchain.channel == Channel::Stable)
     }) {
         let Ok(listing) = fs::read_dir(absolute(g.cwd, &dir.path)) else {
             continue;
@@ -249,6 +261,7 @@ fn search_files(
                 ext == "a" || (g.link.is_some() && matches!(ext, "dylib" | "tbd"))
             } else {
                 matches!(ext, "rmeta" | "rlib" | "dylib" | "so")
+                    && closure.is_none_or(|c| lineage::stem(&file).is_some_and(|s| c.contains(&s)))
             };
             if !wanted || shadowed || !file.is_file() {
                 continue;
@@ -271,13 +284,6 @@ fn search_files(
         }
     }
     Ok((found, dylibs))
-}
-
-pub fn is_dylib(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(OsStr::to_str),
-        Some("dylib" | "so")
-    )
 }
 
 /// A `CARGO_*` value with a path in it may only differ by the working directory. The key

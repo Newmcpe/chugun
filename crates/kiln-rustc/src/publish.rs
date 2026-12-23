@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
@@ -5,13 +6,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::allowlist::Allowlist;
+use crate::allowlist::{Allowlist, Macro};
 use crate::args::{self, Emit, Opt, UnitKind};
 use crate::clippy;
 use crate::depinfo::{self, ChecksumFault, DepInfo};
 use crate::key;
+use crate::lineage::{self, Dependency, Lineage, Sources};
 use crate::link_report::LinkReport;
-use crate::macros::Refused;
 use crate::manifest;
 use crate::path_mode::PathMode;
 use crate::policy::RustcPolicy;
@@ -39,6 +40,10 @@ pub struct Miss<'a> {
     pub stamps: &'a Stamps,
     pub run: &'a Run,
     pub run_start: Nanos,
+    /// The libraries that Cargo passed with `--extern`.
+    pub dependencies: &'a [Dependency],
+    /// The dynamic libraries that rustc could load. Only the stable gate uses them.
+    pub dylibs: &'a BTreeSet<PathBuf>,
     /// The file that `ld -dependency_info` wrote. Set for executables.
     pub link_report: Option<&'a Path>,
     /// The answer of the clippy configuration lookup before the run. Set for clippy calls.
@@ -88,6 +93,8 @@ pub enum Unpublished {
     ClippyUnfenced,
     /// A diagnostic names a file that rustc wrote under the target directory.
     DiagnosticFile,
+    /// The strip tool failed. rustc gives only a warning and keeps the file as it is.
+    NotStripped,
 }
 
 impl fmt::Display for Unpublished {
@@ -138,6 +145,7 @@ impl fmt::Display for Unpublished {
             Self::DiagnosticFile => {
                 f.write_str("a diagnostic names a file under the target directory")
             }
+            Self::NotStripped => f.write_str("the strip tool failed"),
         }
     }
 }
@@ -227,6 +235,7 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     };
     let dep_info = rustc_dep_info.as_ref().unwrap_or(&shown);
     let (mut reads, read_digests) = file_reads(s, m, dep_info)?;
+    record_lineage(s, m, dep_info, &read_digests)?;
     link_reads(s, m, &mut reads)?;
     let readers = macro_readers(s, m, dep_info, &read_digests)?;
     reads.extend(twin_absence(s, dep_info));
@@ -238,6 +247,9 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     recheck_absent(s, &reads)?;
     if !readers.is_empty() {
         reads.extend(manifest_facts(s, &readers)?);
+    }
+    if s.unit.is_linked() && reports_failed_strip(stderr) {
+        return Err(Unpublished::NotStripped.into());
     }
     let (mut outputs, paths) = store_outputs(s, m)?;
     let template = shown.template(s.roots).ok_or(Unpublished::TokenSeparator)?;
@@ -284,6 +296,19 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
             .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)),
         group: exe_group(s),
     })
+}
+
+/// rustc names the tool in its warning. A source line in a diagnostic can hold the same text,
+/// and the result then only stays out of the store.
+fn reports_failed_strip(stderr: &[u8]) -> bool {
+    [
+        &b"rust-objcopy"[..],
+        b"/usr/bin/strip",
+        b"stripping debug info",
+        b"`strip`",
+    ]
+    .iter()
+    .any(|name| memchr::memmem::find(stderr, name).is_some())
 }
 
 fn settle(m: &Miss<'_>) -> Gate<()> {
@@ -448,6 +473,39 @@ fn file_reads(
     Ok((reads, digests))
 }
 
+/// Keeps what the libraries of this run were compiled from. It comes before the gates that can
+/// refuse the result, because each dependent needs it, also when this unit stays out of the
+/// store.
+fn record_lineage(
+    s: &Session<'_>,
+    m: &Miss<'_>,
+    info: &DepInfo,
+    read_digests: &HashMap<PathBuf, Digest>,
+) -> Gate<()> {
+    let sources: Vec<(PathBuf, Digest)> = info
+        .files()
+        .iter()
+        .filter(|f| !is_library(f))
+        .map(|f| absolute(s.cwd, f))
+        .filter_map(|f| read_digests.get(&f).map(|d| (f, *d)))
+        .collect();
+    let sources = Sources(sources);
+    let lineage = Lineage::new(s.services);
+    for (_, name) in s.unit.output_names() {
+        let path = s.out_dir.join(name);
+        if !is_library(&path) {
+            continue;
+        }
+        if let Answer::Have(digest) = s.services.digests.answer(&path) {
+            lineage
+                .record_dependencies(&digest, m.dependencies)
+                .and_then(|()| lineage.record_sources(&digest, &sources))
+                .map_err(Error::from)?;
+        }
+    }
+    Ok(())
+}
+
 /// Every file that the linker opened is a `file` read, and every path that it probed without
 /// finding a file is an `absent` read. A path that the dep-info already lists stays one read.
 /// The object files in the output directory are the objects of this run: they derive from the
@@ -510,8 +568,9 @@ fn link_reads(s: &Session<'_>, m: &Miss<'_>, reads: &mut Vec<Read>) -> Gate<()> 
     Ok(())
 }
 
-/// With the dep-info proof, the loaded dynamic libraries are the proc macros that ran.
-/// Each must pass the allowlist, or the result stays out of the store.
+/// With the dep-info proof, the loaded dynamic libraries are the proc macros that ran. On
+/// stable, each dynamic library that rustc could load counts as one. Each must pass the
+/// allowlist, or the result stays out of the store.
 /// A dep-info with no library file at all shows that `-Zbinary-dep-depinfo` had no effect.
 /// An `--extern` file that rustc never loaded is not listed. It stays a key input.
 fn macro_readers(
@@ -521,19 +580,33 @@ fn macro_readers(
     read_digests: &HashMap<PathBuf, Digest>,
 ) -> Gate<BTreeSet<String>> {
     let mut readers = BTreeSet::new();
+    let mut listed: BTreeSet<PathBuf> = info.files().iter().map(|f| absolute(s.cwd, f)).collect();
+    let mut digests: Cow<'_, HashMap<PathBuf, Digest>> = Cow::Borrowed(read_digests);
     if s.toolchain.channel == Channel::Stable {
-        return Ok(readers);
+        listed.extend(m.dylibs.iter().cloned());
+        let loadable = m.declared.iter().filter(|(p, _)| is_library(p)).cloned();
+        listed.extend(loadable.clone().map(|(path, _)| path));
+        digests.to_mut().extend(loadable);
     }
-    let listed: BTreeSet<PathBuf> = info.files().iter().map(|f| absolute(s.cwd, f)).collect();
+    let lineage = Lineage::new(s.services);
     let lists_libraries = listed.iter().any(|p| is_library(p));
     if !lists_libraries && let Some(ext) = s.unit.externs.iter().find_map(|e| e.path.as_ref()) {
         return Err(Unpublished::ExternNotListed(absolute(s.cwd, ext)).into());
     }
     for dylib in listed
         .iter()
-        .filter(|p| crate::gather::is_dylib(p) && !p.starts_with(&s.toolchain.sysroot))
+        .filter(|p| lineage::is_dylib(p) && !p.starts_with(&s.toolchain.sysroot))
     {
-        match attest(s, m, dylib, read_digests) {
+        let Some(digest) = digests.get(dylib).copied() else {
+            return Err(Unpublished::FileUnreadable(dylib.clone()).into());
+        };
+        let loaded = Macro {
+            dylib,
+            digest,
+            cwd: s.cwd,
+            lineage: &lineage,
+        };
+        match m.allowlist.attest(&loaded) {
             Ok(attested) if attested.reader.as_deref() == Some(manifest::PACKAGE) => {
                 let direct = s.unit.externs.iter().any(|e| {
                     e.path
@@ -543,7 +616,7 @@ fn macro_readers(
                 if direct {
                     readers.insert(manifest::PACKAGE.to_owned());
                 } else {
-                    let digest = |p: &Path| read_digests.get(p).copied();
+                    let digest = |p: &Path| digests.get(p).copied();
                     reach::unreachable(
                         s.cwd,
                         &s.toolchain.sysroot,
@@ -566,65 +639,6 @@ fn macro_readers(
         }
     }
     Ok(readers)
-}
-
-/// The allowlist answer for a macro, kept under the store when it attests the macro. The
-/// answer depends only on the allowlist, the working directory and the dylib, whose bytes
-/// name its sources.
-fn attest(
-    s: &Session<'_>,
-    m: &Miss<'_>,
-    dylib: &Path,
-    read_digests: &HashMap<PathBuf, Digest>,
-) -> std::result::Result<crate::allowlist::Attested, Refused> {
-    let answer = read_digests
-        .get(dylib)
-        .map_or_else(|| s.services.digests.answer(dylib), |d| Answer::Have(*d));
-    let entry = match answer {
-        Answer::Have(digest) => {
-            let mut h = KeyHasher::new("attest/v3");
-            h.str("producer", key::PRODUCER);
-            h.digest("allowlist", &m.allowlist.identity());
-            h.digest("dylib", &digest);
-            h.str("cwd", &s.cwd.to_string_lossy());
-            match m
-                .allowlist
-                .lock_file(s.cwd)
-                .map(|l| s.services.digests.answer(&l))
-            {
-                Some(Answer::Have(lock)) => h.digest("lock", &lock),
-                Some(Answer::Absent) | None => h.str("lock", "none"),
-                Some(Answer::Refused(_)) => h.str("lock", "refused"),
-            }
-            Some(s.services.root.join("attest").join(h.finish().to_hex()))
-        }
-        Answer::Absent | Answer::Refused(_) => None,
-    };
-    if let Some(text) = entry.as_ref().and_then(|e| fs::read_to_string(e).ok()) {
-        if let Some(why) = text.strip_prefix("reject=") {
-            return Err(Refused::from_memo(why));
-        }
-        return Ok(crate::allowlist::Attested {
-            reader: text.strip_prefix("reader=").map(str::to_owned),
-        });
-    }
-    let attested = m.allowlist.attest(dylib, s.cwd);
-    if let Some(entry) = entry {
-        let text = match &attested {
-            Ok(a) => a
-                .reader
-                .as_ref()
-                .map_or_else(|| "none".to_owned(), |r| format!("reader={r}")),
-            Err(why) => format!("reject={why}"),
-        };
-        let tmp = entry.with_extension(format!("tmp{}", std::process::id()));
-        let _ = fs::create_dir_all(s.services.root.join("attest"));
-        if fs::write(&tmp, text).is_ok() {
-            // Best effort: without the memo the next unit runs the check again.
-            let _ = fs::rename(&tmp, &entry);
-        }
-    }
-    attested
 }
 
 /// Rustc fails when two files of one crate match in two search directories. A copy of a
@@ -708,11 +722,11 @@ fn manifest_facts(s: &Session<'_>, readers: &BTreeSet<String>) -> Gate<Vec<Read>
         .collect())
 }
 
-/// The rlib and the executable of this run become clones of their blobs, so the worktree and
+/// The rlib, the macro and the executable of this run become clones of their blobs, so the worktree and
 /// the store hold one copy. A failure leaves the plain file, which is still correct.
 fn share_outputs(s: &Session<'_>, record: &Record) {
     for output in &record.outputs {
-        if matches!(output.role.as_str(), "rlib" | "exe") {
+        if matches!(output.role.as_str(), "rlib" | "exe" | "macro") {
             // Best effort: a failure leaves the plain file, which is still correct.
             let _ = swap::adopt(
                 &s.services.store,
@@ -735,6 +749,9 @@ fn store_outputs(s: &Session<'_>, m: &Miss<'_>) -> Gate<Stored> {
             Emit::Link if s.unit.is_executable() => {
                 names.push((Role::new("exe"), Exposure::Implementation, name));
             }
+            Emit::Link if s.unit.kind == UnitKind::ProcMacro => {
+                names.push((Role::new("macro"), Exposure::Interface, name));
+            }
             Emit::Link => names.push((Role::new("rlib"), rlib_exposure(s), name)),
             Emit::Metadata => names.push((Role::new("rmeta"), Exposure::Interface, name)),
         }
@@ -754,7 +771,6 @@ fn store_outputs(s: &Session<'_>, m: &Miss<'_>) -> Gate<Stored> {
         }
         let key = s.services.store.publish(&path)?;
         let meta = fs::metadata(&path).context(path.display())?;
-        let linked = s.unit.is_executable();
         outputs.push(Output {
             role,
             exposure,
@@ -762,8 +778,8 @@ fn store_outputs(s: &Session<'_>, m: &Miss<'_>) -> Gate<Stored> {
             name,
             blob: BlobKey(key),
             size: meta.len(),
-            executable: linked && meta.permissions().mode() & 0o111 != 0,
-            keep: linked,
+            executable: s.unit.is_linked() && meta.permissions().mode() & 0o111 != 0,
+            keep: s.unit.is_executable(),
         });
         paths.push(path);
     }

@@ -193,7 +193,11 @@ impl Unit<'_> {
             .args([
                 "--crate-type",
                 self.crate_type,
-                "--emit=dep-info,metadata,link",
+                if self.crate_type == "proc-macro" {
+                    "--emit=dep-info,link"
+                } else {
+                    "--emit=dep-info,metadata,link"
+                },
             ])
             .args(["-C", &format!("metadata={name}"), "-C"])
             .arg(format!("extra-filename=-{name}"))

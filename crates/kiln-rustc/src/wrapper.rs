@@ -16,15 +16,16 @@ use kiln_action::record::{Record, SpecId};
 use kiln_action::roots::{RootName, Roots, absolute};
 use kiln_action::run;
 use kiln_action::services::Services;
-use kiln_action::snapshot::{Nanos, Snapshot, Stamps};
+use kiln_action::snapshot::{Answer, Nanos, Snapshot};
 use kiln_action::worktree::Manifests;
 
 use crate::allowlist::Allowlist;
-use crate::args;
+use crate::args::{self, Emit, UnitKind};
 use crate::clippy;
 use crate::depinfo::expand_template;
-use crate::gather::{self, Gather};
+use crate::gather::{self, Gather, Gathered};
 use crate::key::{self, DriverKey, DriverKind};
+use crate::lineage::{Dependency, Lineage};
 use crate::link::{self, LinkInput};
 use crate::link_report::Scratch;
 use crate::manifest;
@@ -133,11 +134,8 @@ fn file_name_starts_with(path: &OsString, prefix: &str) -> bool {
         .is_some_and(|n| n.starts_with(prefix))
 }
 
-/// A proc-macro dylib is not cached, but libraries that load it key on its digest. The
-/// dylib holds the working directory through debuginfo and source locations, the target
-/// directory and, on macOS, the output path as its install name. The wrapper removes these
-/// paths from the build, and runs the front end on one thread, so the same macro source gives
-/// the same dylib in every worktree.
+/// The arguments of a proc-macro compile that kiln does not cache. Libraries that load the
+/// dylib key on its digest, so it gets the same flags as a cached one.
 fn proc_macro_args(rustc: &OsString, rest: &[OsString]) -> Option<Vec<OsString>> {
     let call = args::proc_macro_call(rest)?;
     let services = Services::open().ok()?;
@@ -148,12 +146,14 @@ fn proc_macro_args(rustc: &OsString, rest: &[OsString]) -> Option<Vec<OsString>>
     let out_dir = absolute(&cwd, &call.out_dir);
     let mut spellings = vec![cwd.clone()];
     spellings.extend(pwd_alias(&cwd));
-    let mut flags = mode.flags(&spellings, target_root(&out_dir).as_deref());
+    let target = target_root(&out_dir);
+    let mut flags = mode.flags(&spellings, target.as_deref());
     if toolchain.host.ends_with("-apple-darwin") {
-        flags.push(oso_prefix(&out_dir));
-        if toolchain.channel == Channel::Unstable {
-            flags.push("-Zosx-rpath-install-name".into());
-        }
+        let file = call.file_name()?;
+        flags.extend(macro_link_flags(
+            target.as_deref().unwrap_or(&out_dir),
+            &file,
+        ));
     }
     flags.extend(rest.iter().cloned());
     Some(flags)
@@ -259,8 +259,7 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
         audited,
         k1,
         allowlist: &allowlist,
-        known_files: gathered.known_files,
-        stamps: gathered.stamps,
+        gathered,
         driver: call.driver,
         clippy_conf: setup.clippy_conf,
         workspace_driver: setup.declared.is_some(),
@@ -292,8 +291,7 @@ struct Prepared<'a> {
     audited: Option<Record>,
     k1: kiln_action::digest::K1,
     allowlist: &'a Allowlist,
-    known_files: Vec<(PathBuf, Digest)>,
-    stamps: Stamps,
+    gathered: Gathered,
     driver: Option<&'a OsString>,
     clippy_conf: Option<Digest>,
     workspace_driver: bool,
@@ -305,10 +303,24 @@ fn injected_args(s: &Session<'_>) -> Vec<OsString> {
     spellings.extend(pwd_alias(s.cwd));
     let target = s.roots.root(&RootName::new(session::TARGET));
     let mut flags = s.path_mode.flags(&spellings, target);
-    if let (true, Some(target)) = (s.unit.is_executable(), target) {
-        flags.push(oso_prefix(target));
+    match (s.unit.kind, target) {
+        (UnitKind::Executable { .. }, Some(target)) => flags.push(oso_prefix(target)),
+        (UnitKind::ProcMacro, Some(target)) => {
+            flags.extend(macro_link_flags(target, &s.unit.link_name()));
+        }
+        _ => {}
     }
     flags
+}
+
+/// The linker writes the output path into a dylib as its install name and the path of each
+/// object into the debug map. Without these flags, the same macro differs between worktrees.
+/// rustc loads a macro by path, so the install name has no other use.
+fn macro_link_flags(target: &Path, file: &str) -> [OsString; 2] {
+    [
+        oso_prefix(target),
+        format!("-Clink-arg=-Wl,-install_name,@rpath/{file}").into(),
+    ]
 }
 
 /// The debug map of an executable names each object by path. Without the prefix, the map
@@ -396,7 +408,7 @@ fn link_input(
     out_dir: &Path,
     services: &Services,
 ) -> std::result::Result<Option<LinkInput>, Fallback> {
-    if !unit.is_executable() {
+    if !unit.is_linked() {
         return Ok(None);
     }
     link::identify(
@@ -580,14 +592,14 @@ fn run_and_publish(
     p: &Prepared<'_>,
 ) -> Result<Outcome> {
     let mut snapshot = Snapshot::default();
-    for (file, _) in &p.known_files {
+    for (file, _) in &p.gathered.known_files {
         snapshot.record(file);
     }
     let mut run_args: Vec<OsString> = p.driver.map(|_| rustc.clone()).into_iter().collect();
     run_args.extend(injected_args(s));
     let scratch = s
         .unit
-        .is_executable()
+        .is_linked()
         .then(|| Scratch::create(&s.services.root))
         .transpose()?;
     run_args.extend(scratch.iter().map(Scratch::flag));
@@ -597,31 +609,31 @@ fn run_and_publish(
     let program = p.driver.unwrap_or(rustc);
     let clippy = p.driver.filter(|_| !p.workspace_driver);
     let fence = clippy
-        .filter(|_| !s.unit.is_executable())
+        .filter(|_| !s.unit.is_linked())
         .and_then(|d| sandbox::wrap(d, &run_args));
     let mut unpublished =
         (clippy.is_some() && fence.is_none()).then_some(Unpublished::ClippyUnfenced);
-    let run = match &fence {
-        Some((program, args)) => {
-            let run = run::capture(program, args, stdin_of(p)?, p.slot.handover()?)
-                .context("start clippy-driver")?;
-            if run.code.is_some() {
-                forward_captured(&run);
-                run
-            } else {
-                unpublished = Some(Unpublished::ClippyForked);
-                run::tee(
-                    p.driver.unwrap_or(rustc),
-                    &run_args,
-                    stdin_of(p)?,
-                    p.slot.handover()?,
-                )
-                .context("start rustc")?
-            }
+    let before_line = |line: &[u8]| keep_dependencies(s, line, &p.gathered.dependencies);
+    let run = if let Some((program, args)) = &fence {
+        let run = run::capture(program, args, stdin_of(p)?, p.slot.handover()?)
+            .context("start clippy-driver")?;
+        if run.code.is_some() {
+            forward_captured(&run);
+            run
+        } else {
+            unpublished = Some(Unpublished::ClippyForked);
+            run::tee(
+                p.driver.unwrap_or(rustc),
+                &run_args,
+                stdin_of(p)?,
+                p.slot.handover()?,
+                &before_line,
+            )
+            .context("start rustc")?
         }
-        None => {
-            run::tee(program, &run_args, stdin_of(p)?, p.slot.handover()?).context("start rustc")?
-        }
+    } else {
+        let (stdin, slot) = (stdin_of(p)?, p.slot.handover()?);
+        run::tee(program, &run_args, stdin, slot, &before_line).context("start rustc")?
     };
     let exit = if run.code == Some(0) { "ok" } else { "fail" };
     coord::trace::event(format_args!("exit {exit}"));
@@ -641,7 +653,15 @@ fn run_and_publish(
         SpoolOutcome::Failed
     };
     let stderr = run.stderr.as_deref().unwrap_or_default();
-    record_call(s, rest, &p.k1, &p.known_files, outcome, Some(code), stderr);
+    record_call(
+        s,
+        rest,
+        &p.k1,
+        &p.gathered.known_files,
+        outcome,
+        Some(code),
+        stderr,
+    );
     if let Some(record) = &p.audited {
         return audit(s, record, code, status).map_err(|e| e.at(Stage::Lookup));
     }
@@ -656,15 +676,34 @@ fn run_and_publish(
     let miss = Miss {
         allowlist: p.allowlist,
         snapshot: &snapshot,
-        declared: &p.known_files,
-        stamps: &p.stamps,
+        declared: &p.gathered.known_files,
+        stamps: &p.gathered.stamps,
         run: &run,
         run_start,
+        dependencies: &p.gathered.dependencies,
+        dylibs: &p.gathered.dylibs,
         link_report: scratch.as_ref().map(Scratch::path),
         clippy_conf: p.clippy_conf,
         rustc_dep_info: rustc_dep_info.as_deref(),
     };
     Ok(publish_miss(s, p, &miss, status))
+}
+
+/// Cargo starts the dependents of a library when it reads the notice of its metadata, while the
+/// compile still runs. The notice waits until the dependencies of the metadata are known.
+fn keep_dependencies(s: &Session<'_>, line: &[u8], found: &[Dependency]) {
+    let is_notice = line.starts_with(b"{\"$message_type\":\"artifact\"")
+        && line.ends_with(b"\"emit\":\"metadata\"}");
+    if !is_notice {
+        return;
+    }
+    let metadata = s.unit.output_names().into_iter();
+    for (_, name) in metadata.filter(|(emit, _)| *emit == Emit::Metadata) {
+        if let Answer::Have(digest) = s.services.digests.answer(&s.out_dir.join(name)) {
+            // Best effort: without the entry a dependent keys on every library file it can see.
+            let _ = Lineage::new(s.services).record_dependencies(&digest, found);
+        }
+    }
 }
 
 fn publish_miss(s: &Session<'_>, p: &Prepared<'_>, miss: &Miss<'_>, status: Status) -> Outcome {

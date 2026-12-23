@@ -92,7 +92,7 @@ proptest! {
     /// Only an executable that emits metadata and no link output becomes a library unit.
     #[test]
     fn a_check_only_executable_is_a_library_unit_and_a_linked_one_is_not(
-        harness in any::<bool>(),
+        kind in proptest::sample::select(vec!["--test", "--crate-type=bin", "--crate-type=proc-macro"]),
         metadata in any::<bool>(),
         link in any::<bool>(),
     ) {
@@ -102,12 +102,20 @@ proptest! {
         let mut argv: Vec<OsString> = ["--crate-name=a", "--out-dir=o", "m.rs"]
             .iter().map(OsString::from).collect();
         argv.push(format!("--emit={}", emit.join(",")).into());
-        argv.push(if harness { "--test".into() } else { "--crate-type=bin".into() });
+        argv.push(kind.into());
+        let is_macro = kind == "--crate-type=proc-macro";
         let unit = args::classify(&argv);
         match (metadata, link) {
             (true, false) => prop_assert_eq!(unit.unwrap().kind, args::UnitKind::Library),
             (_, true) if metadata => prop_assert!(unit.is_err()),
-            (false, true) => prop_assert!(unit.unwrap().is_executable()),
+            (false, true) => {
+                let unit = unit.unwrap();
+                prop_assert!(unit.is_linked());
+                prop_assert_eq!(unit.is_executable(), !is_macro);
+                let names = unit.output_names();
+                let dylib = unit.link_name();
+                prop_assert_eq!(names.iter().any(|(_, name)| *name == dylib), is_macro);
+            }
             _ => prop_assert!(unit.is_err()),
         }
     }

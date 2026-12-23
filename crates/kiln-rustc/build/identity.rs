@@ -18,6 +18,7 @@ pub const SOURCES: &[&str] = &[
     "kiln-rustc/src/depinfo.rs",
     "kiln-rustc/src/gather.rs",
     "kiln-rustc/src/key.rs",
+    "kiln-rustc/src/lineage.rs",
     "kiln-rustc/src/link.rs",
     "kiln-rustc/src/link_report.rs",
     "kiln-rustc/src/loader.rs",
