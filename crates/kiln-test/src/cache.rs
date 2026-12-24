@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kiln_action::digest::Digest;
+use kiln_action::files::present;
 use kiln_store::{ContentKey, Store, Verify};
 use serde::{Deserialize, Serialize};
 
@@ -172,10 +173,7 @@ impl Cache {
     /// # Errors
     /// Returns an error when the result exists and cannot be removed.
     pub fn remove(&self, kind: Kind, key: &Digest) -> io::Result<()> {
-        match fs::remove_file(self.path(kind, key)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
+        present(fs::remove_file(self.path(kind, key))).map(|_| ())
     }
 
     #[must_use]

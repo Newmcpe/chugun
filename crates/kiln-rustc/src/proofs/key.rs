@@ -66,10 +66,11 @@ fn normalize(input: &KeyInput) -> Normal {
         roots: d(&input.roots),
         sysroot: input.sysroot.as_os_str().as_bytes().to_vec(),
         path_mode: s(&input.path_mode.key_marker()),
-        proof: match &input.proof {
-            ClosureProof::Argv(a) => (s("argv"), d(a)),
-            ClosureProof::Lineage(a) => (s("lineage"), d(a)),
-            ClosureProof::DepInfo(a) => (s("dep-info"), d(a)),
+        // Its own names, so that two variants with one name in the key fail the test.
+        proof: match input.proof {
+            ClosureProof::Argv => (s("argv"), d(&input.allowlist)),
+            ClosureProof::Lineage => (s("lineage"), d(&input.allowlist)),
+            ClosureProof::DepInfo => (s("dep-info"), d(&input.allowlist)),
         },
         target: match &input.target_spec {
             TargetSpec::Unspecified => ("none".into(), Vec::new()),
@@ -237,11 +238,14 @@ fn key_input() -> impl Strategy<Value = KeyInput> {
         digest(),
         text(),
         prop_oneof![Just(PathMode::Remapped), Just(PathMode::Pinned)],
-        (0..3u8, digest()).prop_map(|(kind, lists)| match kind {
-            0 => ClosureProof::Argv(lists),
-            1 => ClosureProof::Lineage(lists),
-            _ => ClosureProof::DepInfo(lists),
-        }),
+        (
+            prop_oneof![
+                Just(ClosureProof::Argv),
+                Just(ClosureProof::Lineage),
+                Just(ClosureProof::DepInfo),
+            ],
+            digest(),
+        ),
         prop_oneof![
             LazyJust::new(|| TargetSpec::Unspecified),
             text().prop_map(TargetSpec::Builtin),
@@ -268,7 +272,7 @@ fn key_input() -> impl Strategy<Value = KeyInput> {
     );
     (head, tail).prop_map(
         |(
-            (toolchain, sysroot, path_mode, proof, target_spec, link, opts, input),
+            (toolchain, sysroot, path_mode, (proof, allowlist), target_spec, link, opts, input),
             (externs, link_dirs, search_files, env, roots, root_source, driver),
         )| KeyInput {
             toolchain,
@@ -277,6 +281,7 @@ fn key_input() -> impl Strategy<Value = KeyInput> {
             roots,
             path_mode,
             proof,
+            allowlist,
             opts,
             input_path: OsString::from(input),
             externs: externs

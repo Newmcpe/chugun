@@ -14,6 +14,7 @@ use kiln_action::record::{Read, Record};
 use kiln_action::services::Services;
 
 use crate::lineage::{Lineage, stem};
+use crate::macros::observe;
 
 const EVENTS: usize = 8;
 const CHANGES: usize = 12;
@@ -205,11 +206,14 @@ fn reads(record: &Record) -> BTreeMap<String, String> {
 }
 
 fn derived(spec: &str) -> String {
-    match spec.split_once(':') {
-        Some(("macro-stat/1", path)) => format!("The kind of {path}"),
-        Some(("macro-list/1", path)) => format!("The list of files in {path}"),
-        Some(("macro-real/1", path)) => format!("The target of the link {path}"),
-        Some(("macro-details/1", path)) => format!("The size or the time of {path}"),
-        _ => format!("The derived input {spec}"),
-    }
+    let phrases = [
+        (observe::KIND, "The kind of"),
+        (observe::LIST, "The list of files in"),
+        (observe::REAL, "The target of the link"),
+        (observe::DETAILS, "The size or the time of"),
+    ];
+    phrases
+        .into_iter()
+        .find_map(|(kind, phrase)| Some(format!("{phrase} {}", spec.strip_prefix(kind)?)))
+        .unwrap_or_else(|| format!("The derived input {spec}"))
 }

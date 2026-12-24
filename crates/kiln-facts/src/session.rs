@@ -243,7 +243,7 @@ pub fn ingest(services: &Services, ws: &Workspace) -> Result<Ingest> {
         }
         for input in &facts.inputs {
             let abs = index::canonical(cwd, Path::new(&input.path));
-            if let Some(d) = Digest::from_hex(&hex(&input.digest)) {
+            if let Some(d) = Digest::from_hex(&kiln_store::hex(&input.digest)) {
                 reads.push(Read::File {
                     path: roots.tokenize_path(&abs),
                     digest: d,
@@ -282,14 +282,6 @@ pub fn ingest(services: &Services, ws: &Workspace) -> Result<Ingest> {
     }
     ws.save_units(&units)?;
     Ok(report)
-}
-
-fn hex(bytes: &[u8; 32]) -> String {
-    use std::fmt::Write as _;
-    bytes.iter().fold(String::new(), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
 }
 
 fn now_ns() -> u64 {

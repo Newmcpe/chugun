@@ -91,9 +91,9 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
         Channel::Unstable => None,
     };
     let proof = match g.toolchain.channel {
-        Channel::Unstable => ClosureProof::DepInfo(g.allowlist.identity()),
-        Channel::Stable if closure.is_some() => ClosureProof::Lineage(g.allowlist.identity()),
-        Channel::Stable => ClosureProof::Argv(g.allowlist.identity()),
+        Channel::Unstable => ClosureProof::DepInfo,
+        Channel::Stable if closure.is_some() => ClosureProof::Lineage,
+        Channel::Stable => ClosureProof::Argv,
     };
     let (search_files, mut dylibs) =
         search_files(g, closure.as_ref(), &mut known_files, &mut stamps)?;
@@ -126,6 +126,7 @@ pub fn gather(g: &Gather<'_>) -> Result<Gathered> {
         roots: g.roots.digest_of(roots_pinned),
         path_mode: g.path_mode,
         proof,
+        allowlist: g.allowlist.identity(),
         opts: args::split_rendering(&g.unit.opts).keyed,
         input_path: g.unit.input.clone().into_os_string(),
         externs,
@@ -260,7 +261,7 @@ fn search_files(
             let wanted = if dir.is_native_dir() {
                 ext == "a" || (g.link.is_some() && matches!(ext, "dylib" | "tbd"))
             } else {
-                matches!(ext, "rmeta" | "rlib" | "dylib" | "so")
+                lineage::is_library(&file)
                     && closure.is_none_or(|c| lineage::stem(&file).is_some_and(|s| c.contains(&s)))
             };
             if !wanted || shadowed || !file.is_file() {

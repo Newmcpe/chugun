@@ -35,13 +35,6 @@ impl Refused {
     pub fn is_final(&self) -> bool {
         !self.unknown
     }
-
-    fn context(self, what: impl fmt::Display) -> Self {
-        Self {
-            why: format!("{what}{}", self.why),
-            unknown: self.unknown,
-        }
-    }
 }
 
 impl fmt::Display for Refused {

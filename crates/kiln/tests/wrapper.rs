@@ -386,6 +386,20 @@ fn an_incremental_unit_is_published_once_and_edits_stay_in_the_worktree() {
     assert_ne!(rlib("one"), rlib("two"));
 }
 
+/// Runs a command of kiln on the store of the lab and returns its output.
+fn kiln(lab: &Lab, args: &[&str], env: &[(&str, &str)]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(args)
+        .env("KILN_STORE", lab.store())
+        .env("KILN_LOG_FILE", lab.log_path())
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{errors}");
+    String::from_utf8(out.stdout).unwrap()
+}
+
 #[test]
 fn a_collection_keeps_the_units_that_a_target_directory_has() {
     let lab = stable_lab();
@@ -402,18 +416,11 @@ fn a_collection_keeps_the_units_that_a_target_directory_has() {
         lab.unit("p").out(&target.join("debug/deps")).run().event
     };
     let collect = || {
-        let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
-            .args(["gc", "--delete", "--yes"])
-            .env("KILN_STORE", lab.store())
-            .env("KILN_CONFIG", &config)
-            .env("KILN_STORE_FLOOR_GB", "0")
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        let env = [
+            ("KILN_CONFIG", config.to_str().unwrap()),
+            ("KILN_STORE_FLOOR_GB", "0"),
+        ];
+        kiln(&lab, &["gc", "--delete", "--yes"], &env);
     };
     assert_eq!(build("one", 1), "miss-published");
     assert_eq!(build("two", 1), "hit");
@@ -458,20 +465,7 @@ fn explain_names_the_inputs_that_changed() {
         assert!(ran.ok, "{}", ran.stderr);
         ran.event
     };
-    let explain = |name: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
-            .args(["explain", name])
-            .env("KILN_STORE", lab.store())
-            .env("KILN_LOG_FILE", lab.log_path())
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap()
-    };
+    let explain = |name: &str| kiln(&lab, &["explain", name], &[]);
     fs::create_dir_all(lab.store()).unwrap();
     assert_eq!(build(1, "//\n"), "miss-published");
     assert_eq!(build(1, "// more\n"), "miss-published");
@@ -812,23 +806,12 @@ fn a_macro_that_names_no_world_api_needs_no_entry() {
         return;
     };
     let lab = Lab::new(nightly).unwatched();
-    lab.write(
-        "pm/Cargo.toml",
-        "[package]\nname = \"pm\"\nversion = \"0.1.0\"\n\n[lib]\nproc-macro = true\n",
-    );
     macro_chain(&lab);
     let first = app_unit(&lab).run();
     assert_eq!(first.event, "miss-published", "{}", first.detail);
     assert_eq!(app_unit(&lab).run().event, "hit");
 
-    lab.write(
-        "pm/src/lib.rs",
-        "extern crate proc_macro;\nuse proc_macro::TokenStream;\n#[proc_macro]\n\
-         pub fn forty_two(_: TokenStream) -> TokenStream { \
-         std::env::var(\"ANSWER\").map_or(42, |_| 43).to_string().parse().unwrap() }\n",
-    );
-    lab.unit("pm").proc_macro().run();
-    lab.unit("re").externs("pm", "pm", "dylib").run();
+    chain(&lab, &impure_macro_source(43));
     let denied = app_unit(&lab).run();
     assert_eq!(denied.event, "miss-unpublished");
     assert!(denied.detail.contains("names `env`"), "{}", denied.detail);
@@ -840,10 +823,6 @@ fn a_char_literal_does_not_hide_the_read_of_a_macro() {
         return;
     };
     let lab = Lab::new(nightly).unwatched();
-    lab.write(
-        "pm/Cargo.toml",
-        "[package]\nname = \"pm\"\nversion = \"0.1.0\"\n\n[lib]\nproc-macro = true\n",
-    );
     lab.write("world.txt", "1");
     lab.write(
         "pm/src/lib.rs",
@@ -874,10 +853,6 @@ fn the_source_check_finds_the_crate_root_after_the_inputs_of_a_driver() {
         return;
     };
     let lab = Lab::new(nightly).unwatched();
-    lab.write(
-        "pm/Cargo.toml",
-        "[package]\nname = \"pm\"\nversion = \"0.1.0\"\n\n[lib]\nproc-macro = true\n",
-    );
     lab.write("clippy.toml", "");
     lab.write("pm/src/lib.rs", &macro_source(42));
     lab.write("re/src/lib.rs", "pub use pm::forty_two;\n");
@@ -909,10 +884,6 @@ fn a_loader_path_that_no_macro_dependency_reaches_stays_out_of_the_key() {
         return;
     }
     let lab = Lab::new(nightly);
-    lab.write(
-        "pm/Cargo.toml",
-        "[package]\nname = \"pm\"\nversion = \"0.1.0\"\n\n[lib]\nproc-macro = true\n",
-    );
     macro_chain(&lab);
     let first = app_unit(&lab).run();
     assert_eq!(first.event, "miss-published", "{}", first.detail);

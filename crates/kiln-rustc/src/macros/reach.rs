@@ -1,13 +1,14 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use kiln_action::digest::{Digest, KeyHasher};
+use kiln_action::files::read_if_present;
 use kiln_action::roots::absolute;
 use kiln_action::services::Services;
 
 use crate::depinfo::DepInfo;
+use crate::lineage::is_library;
 
 /// Proves that the code of a unit cannot invoke the proc macro `dylib`, which rustc only
 /// loaded as a dependency of a dependency.
@@ -126,11 +127,6 @@ fn library_name(dylib: &Path) -> Option<String> {
     Some(stem.rsplit_once('-')?.0.to_owned())
 }
 
-fn is_library(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|e| matches!(e.to_str(), Some("rlib" | "rmeta" | "dylib" | "so")))
-}
-
 fn modified(path: &Path) -> Option<std::time::SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
@@ -157,10 +153,8 @@ fn renames(root: &Path, lib: &str) -> Option<BTreeSet<String>> {
     let mut found = BTreeSet::new();
     for dir in root.ancestors().skip(1) {
         let manifest = dir.join("Cargo.toml");
-        let text = match fs::read_to_string(&manifest) {
-            Ok(text) => text,
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(_) => return None,
+        let Some(text) = read_if_present(&manifest).ok()? else {
+            continue;
         };
         if !text.contains(lib) && !text.contains(&dashed) {
             continue;

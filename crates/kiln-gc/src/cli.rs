@@ -62,7 +62,8 @@ pub fn main(args: &[String]) -> ExitCode {
     };
     let options = Options {
         apply: delete,
-        ..report_only(&config)
+        keep: config.keep(),
+        cap: config.cap(),
     };
     let result = store_root().and_then(|root| collect(&root, options));
     match result {
@@ -78,15 +79,6 @@ pub fn main(args: &[String]) -> ExitCode {
             eprintln!("kiln gc: {e}");
             ExitCode::FAILURE
         }
-    }
-}
-
-/// The limits of the user, for a run that only reports.
-fn report_only(config: &Config) -> Options {
-    Options {
-        apply: false,
-        keep: config.keep(),
-        cap: config.cap(),
     }
 }
 
@@ -114,7 +106,8 @@ fn auto() -> ExitCode {
 fn run_logged(root: &Path, config: &Config) -> Result<(), String> {
     let options = Options {
         apply: true,
-        ..report_only(config)
+        keep: config.keep(),
+        cap: config.cap(),
     };
     let report = collect(root, options).map_err(|e| e.to_string())?;
     let blobs = report.reclaimed_total();

@@ -25,16 +25,27 @@ pub fn kind() -> ActionKind {
 }
 
 /// How the wrapper proves which proc macros ran.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum ClosureProof {
     /// Stable, when the lineage of a library is not known: K1 holds every library file in the
-    /// search directories. The digest names the allowlist that judged the macros among them.
-    Argv(Digest),
+    /// search directories.
+    Argv,
     /// Stable: K1 holds the library files that rustc can load, by the lineage of each one.
-    Lineage(Digest),
+    Lineage,
     /// Unstable: binary dep-info lists the files that rustc loaded. They become reads of the
-    /// record. The digest names the allowlist that judged the macros of the record.
-    DepInfo(Digest),
+    /// record.
+    DepInfo,
+}
+
+impl ClosureProof {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Argv => "argv",
+            Self::Lineage => "lineage",
+            Self::DepInfo => "dep-info",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -89,6 +100,8 @@ pub struct KeyInput {
     pub roots: Digest,
     pub path_mode: PathMode,
     pub proof: ClosureProof,
+    /// The lists that judged the macros.
+    pub allowlist: Digest,
     pub opts: Vec<Opt>,
     pub input_path: OsString,
     pub externs: Vec<ExternInput>,
@@ -142,20 +155,8 @@ pub fn fields(input: &KeyInput, field: &mut dyn FnMut(&str, &[u8])) {
     field("roots", input.roots.as_bytes());
     field("sysroot", input.sysroot.as_os_str().as_bytes());
     field("path-mode", input.path_mode.key_marker().as_bytes());
-    match &input.proof {
-        ClosureProof::Argv(allowlist) => {
-            field("closure-proof", b"argv");
-            field("allowlist", allowlist.as_bytes());
-        }
-        ClosureProof::Lineage(allowlist) => {
-            field("closure-proof", b"lineage");
-            field("allowlist", allowlist.as_bytes());
-        }
-        ClosureProof::DepInfo(allowlist) => {
-            field("closure-proof", b"dep-info");
-            field("allowlist", allowlist.as_bytes());
-        }
-    }
+    field("closure-proof", input.proof.name().as_bytes());
+    field("allowlist", input.allowlist.as_bytes());
     match &input.target_spec {
         TargetSpec::Unspecified => field("target", b""),
         TargetSpec::Builtin(t) | TargetSpec::Ambiguous(t) => field("target-builtin", t.as_bytes()),
@@ -248,7 +249,8 @@ mod tests {
             target_spec: TargetSpec::Unspecified,
             roots: digest("roots"),
             path_mode: PathMode::Remapped,
-            proof: ClosureProof::Argv(digest("allowlist")),
+            proof: ClosureProof::Argv,
+            allowlist: digest("allowlist"),
             opts: Vec::new(),
             input_path: OsString::from("app/src/main.rs"),
             externs: vec![ExternInput {

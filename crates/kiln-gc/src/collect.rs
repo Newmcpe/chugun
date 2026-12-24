@@ -163,7 +163,7 @@ impl Run {
             .collect();
         self.sweep_exec(&execs, &exec_leased, &live)?;
         if options.apply {
-            clean_stale(self.store.root(), &mut self.report)?;
+            clean_stale(self.store.root(), now, &mut self.report)?;
             for manifest in &manifests {
                 manifest.compact(now, options.keep)?;
             }
@@ -307,21 +307,12 @@ impl Run {
             "statcache/batch",
             "statcache-archive",
         ] {
-            let entries = fs::read_dir(self.store.root().join(dir));
-            for entry in entries.into_iter().flatten().flatten() {
-                let name = entry.file_name();
-                let library = name.to_string_lossy();
-                let library = library.split('.').next().unwrap_or_default();
-                // Another process can remove the entry after the listing.
-                let meta = present(entry.metadata()).context(entry.path().display())?;
-                let Some(meta) = meta else {
-                    continue;
-                };
-                let old = meta.modified().is_ok_and(|at| older(at, now, FACT));
+            for (path, meta) in aged(&self.store.root().join(dir), now, FACT)? {
+                // The name starts with the digest of the library.
+                let library = path.file_prefix().unwrap_or_default().to_string_lossy();
                 if meta.is_file()
-                    && old
-                    && !(dir == "lineage" && delivered.contains(library))
-                    && fs::remove_file(entry.path()).is_ok()
+                    && !(dir == "lineage" && delivered.contains(&*library))
+                    && fs::remove_file(path).is_ok()
                 {
                     self.report.stale.add(Size::of(&meta));
                 }
@@ -464,34 +455,30 @@ fn join(keys: &BTreeSet<K1>) -> String {
         .join(" ")
 }
 
-fn clean_stale(root: &Path, report: &mut Report) -> Result<()> {
-    for dir in ["staging", "tmp"] {
-        let Ok(entries) = fs::read_dir(root.join(dir)) else {
+/// The entries of `dir` that are at least `age` old.
+fn aged(dir: &Path, now: SystemTime, age: Duration) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        // Another process can remove the entry after the listing.
+        let Some(meta) = present(entry.metadata()).context(path.display())? else {
             continue;
         };
-        for entry in entries.flatten() {
-            // The owner can remove its staging entry after the listing.
-            let meta = present(entry.metadata()).context(entry.path().display())?;
-            let Some(meta) = meta else {
-                continue;
-            };
-            let old = meta
-                .modified()
-                .ok()
-                .and_then(|t| SystemTime::now().duration_since(t).ok())
-                .is_some_and(|age| age >= STALE);
-            if !old {
-                continue;
-            }
-            let size = if meta.is_dir() {
-                size::tree(&entry.path()).context(entry.path().display())?
+        if meta.modified().is_ok_and(|at| older(at, now, age)) {
+            found.push((path, meta));
+        }
+    }
+    Ok(found)
+}
+
+fn clean_stale(root: &Path, now: SystemTime, report: &mut Report) -> Result<()> {
+    for dir in ["staging", "tmp"] {
+        for (path, meta) in aged(&root.join(dir), now, STALE)? {
+            let (size, gone) = if meta.is_dir() {
+                let size = size::tree(&path).context(path.display())?;
+                (size, fs::remove_dir_all(&path))
             } else {
-                Size::of(&meta)
-            };
-            let gone = if meta.is_dir() {
-                fs::remove_dir_all(entry.path())
-            } else {
-                fs::remove_file(entry.path())
+                (Size::of(&meta), fs::remove_file(&path))
             };
             if gone.is_ok() {
                 report.stale.add(size);

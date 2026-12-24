@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use kiln_action::files::present;
 use kiln_action::roots::absolute;
 
 use crate::args::Unit;
@@ -65,10 +66,8 @@ impl State {
 /// that did not end has the suffix `working`, and rustc never reads it. A directory that cannot
 /// be listed counts as state.
 fn has_session(dir: &Path) -> bool {
-    let list = |dir: &Path| match fs::read_dir(dir) {
-        Ok(entries) => entries.collect::<io::Result<Vec<_>>>(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e),
+    let list = |dir: &Path| -> io::Result<Vec<fs::DirEntry>> {
+        present(fs::read_dir(dir))?.into_iter().flatten().collect()
     };
     let Ok(crates) = list(dir) else {
         return true;

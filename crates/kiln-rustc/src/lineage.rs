@@ -49,13 +49,6 @@ impl Sources {
     }
 }
 
-/// The answer of the source check for a macro.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Verdict {
-    Pure,
-    Refused(String),
-}
-
 pub struct Lineage {
     dir: PathBuf,
 }
@@ -90,10 +83,10 @@ impl Lineage {
         self.write(&self.file(library, "sources"), found)
     }
 
-    /// The answer of an earlier source check of a macro. `lists` names the lists that the
+    /// The answer of an earlier source check of a macro: why it is refused, if it is. `lists` names the lists that the
     /// answer rests on.
     #[must_use]
-    pub fn verdict(&self, dylib: &Digest, lists: &Digest) -> Option<Verdict> {
+    pub fn verdict(&self, dylib: &Digest, lists: &Digest) -> Option<Result<(), String>> {
         read(&self.file(dylib, &verdict_part(lists)))
     }
 
@@ -103,7 +96,7 @@ impl Lineage {
         &self,
         dylib: &Digest,
         lists: &Digest,
-        verdict: &Verdict,
+        verdict: &Result<(), String>,
     ) -> io::Result<()> {
         self.write(&self.file(dylib, &verdict_part(lists)), verdict)
     }
@@ -211,11 +204,7 @@ fn libraries(unit: &Unit, cwd: &Path) -> BTreeMap<String, Vec<PathBuf>> {
             .flatten()
         {
             let path = entry.path();
-            let library = matches!(
-                path.extension().and_then(OsStr::to_str),
-                Some("rmeta" | "rlib" | "dylib" | "so")
-            );
-            if let (true, Some(stem)) = (library, stem(&path)) {
+            if let (true, Some(stem)) = (is_library(&path), stem(&path)) {
                 here.entry(stem).or_default().push(path);
             }
         }
@@ -228,6 +217,13 @@ fn libraries(unit: &Unit, cwd: &Path) -> BTreeMap<String, Vec<PathBuf>> {
         }
     }
     found
+}
+
+/// A file that rustc can load as a crate.
+#[must_use]
+pub fn is_library(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| matches!(e.to_str(), Some("rlib" | "rmeta" | "dylib" | "so")))
 }
 
 #[must_use]

@@ -223,13 +223,16 @@ fn gc_deletes_only_what_nothing_holds() {
 
 /// The stamp of a record file is the time of its last use.
 fn age(f: &Fixture, name: &str, days: u64) {
-    let hex = k1(name).0.to_hex();
-    let dir = f.root().join("actions").join(&hex[..2]).join(&hex[2..]);
+    let (shard, rest) = k1(name).0.shard();
+    let dir = f.root().join("actions").join(shard).join(rest);
     for file in fs::read_dir(dir).unwrap() {
-        let file = File::options().write(true).open(file.unwrap().path());
-        let at = SystemTime::now() - Duration::from_hours(24 * days);
-        file.unwrap().set_modified(at).unwrap();
+        set_age(&file.unwrap().path(), Duration::from_hours(24 * days));
     }
+}
+
+fn set_age(file: &Path, age: Duration) {
+    let file = File::options().write(true).open(file).unwrap();
+    file.set_modified(SystemTime::now() - age).unwrap();
 }
 
 #[test]
@@ -299,11 +302,7 @@ fn a_build_collects_in_the_background_and_the_log_tells_so() {
 
     let coord = Coord::open(&f.root()).unwrap();
     assert!(!coord.claim_collection(), "a new store waits");
-    let stamp = File::options()
-        .write(true)
-        .open(f.root().join("coord/gc.stamp"));
-    let old = SystemTime::now() - Duration::from_hours(2);
-    stamp.unwrap().set_modified(old).unwrap();
+    set_age(&f.root().join("coord/gc.stamp"), Duration::from_hours(2));
     assert!(coord.claim_collection() && !coord.claim_collection());
 }
 
@@ -358,13 +357,7 @@ fn a_file_that_is_not_a_record_holds_the_blobs_it_names() {
     assert!(report.contains("1 files are not records"), "{report}");
     assert!(file.exists() && f.store.contains(&named) && !f.store.contains(&orphan));
 
-    let old = SystemTime::now() - Duration::from_hours(15 * 24);
-    fs::File::options()
-        .write(true)
-        .open(&file)
-        .unwrap()
-        .set_modified(old)
-        .unwrap();
+    set_age(&file, Duration::from_hours(15 * 24));
     f.gc(&["--delete", "--yes"], None);
     assert!(!file.exists() && !f.store.contains(&named));
 }

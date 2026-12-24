@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::{Refused, scan};
 use crate::depinfo::DepInfo;
-use crate::lineage::{Lineage, Verdict};
+use crate::lineage::Lineage;
 use kiln_action::digest::{Digest, KeyHasher};
 use kiln_action::error::{Context, Result};
 use kiln_action::roots::absolute;
@@ -179,7 +179,7 @@ impl Allowlist {
             return Ok(Attested { reader: None });
         }
         self.scan(m)
-            .map_err(|why| why.context(format_args!("macro {name} is not on the allowlist, and ")))
+            .map_err(|why| Refused::new(format!("macro {name} is not on the allowlist, and {why}")))
     }
 
     /// True for a macro of class `located` whose reviewed packages are the ones it links.
@@ -203,8 +203,7 @@ impl Allowlist {
     /// in each worktree, also when the sources of the first one are gone.
     fn scan(&self, m: &Macro<'_>) -> std::result::Result<Attested, Refused> {
         let answer = match m.lineage.verdict(&m.digest, &self.identity) {
-            Some(Verdict::Pure) => Ok(()),
-            Some(Verdict::Refused(why)) => Err(Refused::new(why)),
+            Some(kept) => kept.map_err(Refused::new),
             None => self.scan_sources(m),
         };
         answer.map(|()| Attested { reader: None })
@@ -217,9 +216,8 @@ impl Allowlist {
             base: &self.base,
         };
         let answer = scan::pure(&m.digest, &inputs);
-        let refused = answer.as_ref().err();
-        if refused.is_none_or(Refused::is_final) {
-            let verdict = refused.map_or(Verdict::Pure, |why| Verdict::Refused(why.to_string()));
+        if answer.as_ref().err().is_none_or(Refused::is_final) {
+            let verdict = answer.clone().map_err(|why| why.to_string());
             // Best effort: without the entry the next unit runs the check again.
             let _ = m.lineage.keep_verdict(&m.digest, &self.identity, &verdict);
         }

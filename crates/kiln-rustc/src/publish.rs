@@ -11,7 +11,7 @@ use crate::args::{self, Emit, Opt, UnitKind};
 use crate::clippy;
 use crate::depinfo::{self, ChecksumFault, DepInfo};
 use crate::key;
-use crate::lineage::{self, Dependency, Lineage, Sources};
+use crate::lineage::{self, Dependency, Lineage, Sources, is_library};
 use crate::link_report::LinkReport;
 use crate::macros::observe::{self, Fault};
 use crate::macros::scan;
@@ -411,11 +411,6 @@ impl<'a> AddedLibraries<'a> {
             || self.externs.contains(&path)
             || path.parent().is_some_and(|dir| self.dirs.contains(dir))
     }
-}
-
-fn is_library(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|e| matches!(e.to_str(), Some("rlib" | "rmeta" | "dylib" | "so")))
 }
 
 pub fn dep_info_name(s: &Session<'_>) -> String {

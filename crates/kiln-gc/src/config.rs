@@ -1,9 +1,10 @@
 //! The user settings of the store.
 
+use std::env;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::{env, fs, io};
 
+use kiln_action::files::read_if_present;
 use serde::Deserialize;
 
 use crate::plan::Cap;
@@ -76,11 +77,8 @@ impl Config {
 }
 
 fn read(path: &Path) -> Result<Config, String> {
-    match fs::read_to_string(path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Config::default()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
+    let text = read_if_present(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    toml::from_str(&text.unwrap_or_default()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn file() -> Option<PathBuf> {

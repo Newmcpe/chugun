@@ -1,6 +1,5 @@
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io::ErrorKind;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -9,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::{Coord, open_lock_file, trace};
 use crate::digest::K1;
 use crate::error::{Context, Result};
+use crate::files::{present, read_if_present};
 
 /// A session lease. The session holds the exclusive lock until it exits, and the body
 /// lists the keys that the session read. A collector treats a key of a locked lease as live.
@@ -51,30 +51,25 @@ impl Coord {
     pub fn scan_leases(&self) -> Result<LeaseScan> {
         let dir = self.root.join("leases");
         let mut scan = LeaseScan::default();
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(scan),
-            Err(e) => return Err(e).context(dir.display()),
+        let Some(entries) = present(fs::read_dir(&dir)).context(dir.display())? else {
+            return Ok(scan);
         };
         for entry in entries {
             let entry = entry.context(dir.display())?;
             // A lease that is not there any more was removed by its owner after the listing.
-            let file = match File::open(entry.path()) {
-                Ok(file) => file,
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                Err(e) => return Err(e).context(entry.path().display()),
+            let path = entry.path();
+            let Some(file) = present(File::open(&path)).context(path.display())? else {
+                continue;
             };
             if file.try_lock().is_ok() {
                 // Best effort: a lease with a free lock holds nothing, also when its file stays.
-                let _ = fs::remove_file(entry.path());
+                let _ = fs::remove_file(&path);
                 scan.reaped += 1;
                 continue;
             }
             scan.live += 1;
-            let body = match fs::read_to_string(entry.path()) {
-                Ok(body) => body,
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                Err(e) => return Err(e).context(entry.path().display()),
+            let Some(body) = read_if_present(&path).context(path.display())? else {
+                continue;
             };
             let complete = body.rsplit_once('\n').map_or("", |(lines, _)| lines);
             for line in complete.lines() {

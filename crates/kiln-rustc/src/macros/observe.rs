@@ -14,13 +14,13 @@ use kiln_action::snapshot::Answer;
 use kiln_watch::{Access, Event};
 
 /// The kind of a path: a file, a directory, or nothing.
-const KIND: &str = "macro-stat/1:";
+pub(crate) const KIND: &str = "macro-stat/1:";
 /// The names in a directory and the kind of each one.
-const LIST: &str = "macro-list/1:";
+pub(crate) const LIST: &str = "macro-list/1:";
 /// The path that the links of a path lead to.
-const REAL: &str = "macro-real/1:";
+pub(crate) const REAL: &str = "macro-real/1:";
 /// The size, the mode and the time of a path.
-const DETAILS: &str = "macro-details/1:";
+pub(crate) const DETAILS: &str = "macro-details/1:";
 
 /// Why the calls of the macros give no reads.
 #[derive(Debug)]
