@@ -441,6 +441,57 @@ fn a_collection_keeps_the_units_that_a_target_directory_has() {
 }
 
 #[test]
+fn explain_names_the_inputs_that_changed() {
+    let lab = stable_lab();
+    let build = |dep: u32, app: &str| {
+        lab.write(
+            "dep/src/lib.rs",
+            &format!("pub fn n() -> u32 {{ {dep} }}\n"),
+        );
+        lab.write(
+            "my_app/src/lib.rs",
+            "mod a;\npub fn f() -> u32 { dep::n() }\n",
+        );
+        lab.write("my_app/src/a.rs", app);
+        lab.unit("dep").run();
+        let ran = lab.unit("my_app").externs("dep", "dep", "rmeta").run();
+        assert!(ran.ok, "{}", ran.stderr);
+        ran.event
+    };
+    let explain = |name: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .args(["explain", name])
+            .env("KILN_STORE", lab.store())
+            .env("KILN_LOG_FILE", lab.log_path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    fs::create_dir_all(lab.store()).unwrap();
+    assert_eq!(build(1, "//\n"), "miss-published");
+    assert_eq!(build(1, "// more\n"), "miss-published");
+    let text = explain("my-app");
+    assert!(text.contains("my_app-my_app: 2 records"), "{text}");
+    assert!(text.contains("a.rs changed."), "{text}");
+    assert!(!text.contains("The dependency"), "{text}");
+    assert_eq!(text.matches("ago: miss-published").count(), 2, "{text}");
+    assert_eq!(build(2, "// more\n"), "miss-published");
+    let text = explain("my_app");
+    assert_eq!(
+        text.matches("The dependency dep changed.").count(),
+        1,
+        "{text}"
+    );
+    assert_eq!(text.matches("a.rs changed.").count(), 1, "{text}");
+    assert!(explain("nothing").contains("no compile of nothing"));
+}
+
+#[test]
 fn policy_decisions_stay_non_fatal_in_strict_mode() {
     let lab = stable_lab();
     lab.write("p/src/lib.rs", "pub fn f() {}\n");

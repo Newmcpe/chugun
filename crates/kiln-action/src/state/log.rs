@@ -63,6 +63,13 @@ impl Log {
         }
     }
 
+    /// The lines so far. Empty when nothing was logged.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let read = self.path.as_ref().and_then(|path| fs::read(path).ok());
+        String::from_utf8_lossy(&read.unwrap_or_default()).into_owned()
+    }
+
     pub fn event(&self, event: Event, label: &str, detail: &dyn fmt::Display) {
         let Some(path) = &self.path else {
             return;

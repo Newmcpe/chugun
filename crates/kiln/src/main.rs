@@ -13,6 +13,7 @@ Commands:
   status     Print hit and miss counts, slot use and waits
   check      Run cargo check with kiln as the rustc wrapper
   clippy     Run cargo clippy with kiln as the rustc wrapper
+  explain    Tell why a crate was compiled: kiln explain <crate>
   spool      Print the entries of a KILN_SPOOL directory
   spec       Cancel speculative pre-runs: kiln spec cancel [--all]
   sweep      Remove superseded unit versions from target dirs
@@ -42,6 +43,7 @@ fn main() -> ExitCode {
         }
         Some("status") => kiln_action::coord::status::main(),
         Some(sub @ ("check" | "clippy")) => cargo_cmd::run(sub, &args[1..]),
+        Some("explain") => kiln_rustc::explain_main(&args[1..]),
         Some("spool") => kiln_rustc::spool_main(&args[1..]),
         Some("spec") => kiln_spec::main(&args[1..]),
         Some("sweep") => kiln_sweep::main(&args[1..]),

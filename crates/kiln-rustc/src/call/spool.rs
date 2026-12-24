@@ -6,6 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -84,8 +85,11 @@ pub fn dir_from_env() -> Option<PathBuf> {
 pub fn write(dir: &Path, entry: &Entry) -> io::Result<()> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     fs::create_dir_all(dir)?;
+    let at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
     let stem = format!(
-        "{}-{}",
+        "{at:020}-{}-{}",
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     );
@@ -96,7 +100,7 @@ pub fn write(dir: &Path, entry: &Entry) -> io::Result<()> {
     fs::rename(&temp, dir.join(format!("{stem}.json")))
 }
 
-/// Every entry of the directory that parses, oldest name first.
+/// Every entry of the directory that parses, oldest first. A name starts with the time.
 #[must_use]
 pub fn read_dir(dir: &Path) -> Vec<Entry> {
     let Ok(listing) = fs::read_dir(dir) else {

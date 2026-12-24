@@ -19,8 +19,9 @@ mod proofs;
 mod publish;
 mod wrapper;
 
-use call::{clippy, members, sandbox, session, spool, toolchain, workspace};
+use call::{clippy, explain, members, sandbox, session, spool, toolchain, workspace};
 use macros::{allowlist, manifest, reach};
 
+pub use explain::main as explain_main;
 pub use spool::main as spool_main;
 pub use wrapper::{is_wrapper_invocation, main as wrapper_main};

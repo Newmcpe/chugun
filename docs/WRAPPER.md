@@ -17,6 +17,8 @@ cargo build
 - `KILN_ALLOWLIST=<file>` replaces the global proc-macro allowlist.
 - Cargo can run the wrapper with `CARGO_INCREMENTAL=0` or without it. See "Incremental compilation".
 
+`kiln explain <crate>` prints the last log lines of a crate. For each unit it also compares each record with the one before it, and names the files, the variables and the dependencies that differ.
+
 The log has one line per wrapper decision: `<ms> pid=<pid> <event> label=<name> <detail>`.
 
 | Event | Meaning |
@@ -28,6 +30,7 @@ The log has one line per wrapper decision: `<ms> pid=<pid> <event> label=<name> 
 | `miss-error` | rustc ran. A store write failed. The build result is valid, unless `KILN_STRICT=1`. |
 | `passthrough` | Policy: the call is not cacheable. Detail has `reason=policy:<name>`. |
 | `audit-ok` | `KILN_AUDIT=1`: rustc ran and its outputs equal the cached ones. |
+| `collected` | A collection ran in the background. Detail is what it deleted, or why it failed. |
 | `audit-failure` | `KILN_AUDIT=1`: an output differs. Detail names the first file and byte. |
 | `fallback` | An internal error happened before rustc started. kiln ran plain rustc. Detail has `reason=internal:<stage>`. |
 

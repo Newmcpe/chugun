@@ -10,6 +10,15 @@ Status: early development.
 export RUSTC_WRAPPER=<path>/kiln
 cargo build
 kiln status
+kiln explain <crate>   # why a crate was compiled
+```
+
+The store collects itself after builds. Optional settings are in `~/.config/kiln/config.toml`, see `docs/STORE_GC.md`:
+
+```toml
+keep_days = 3    # days that an unused or replaced record stays
+cap_gb = 100     # size limit of the store
+floor_gb = 20    # free space that the disk keeps
 ```
 
 `docs/WRAPPER.md` states what the wrapper caches and which calls pass through to plain rustc. `kiln help` lists the commands.
