@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
+use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::{ExitCode, Stdio};
+use std::process::{Command, ExitCode, Stdio};
 
 use kiln_action::coord::stats::{Stat, Stats};
 use kiln_action::coord::{self, Coord, Lease, Owner, Resolved};
-use kiln_action::digest::{Digest, K1};
+use kiln_action::digest::{Digest, K1, K2};
 use kiln_action::error::{AtStage, Context, Error, Result, Stage};
 use kiln_action::failopen::{Outcome, Status, drive};
 use kiln_action::fallback::Fallback;
@@ -227,7 +228,7 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
     let stats = Stats::new(&services.root);
     let reserve =
         coord::reserve(&coord, coord::Priority::from_env()).map_err(internal(Stage::Setup))?;
-    let _lease = take_lease(&coord, &services, &cwd, &k1).map_err(internal(Stage::Setup))?;
+    let _lease = take_lease(&coord, &k1).map_err(internal(Stage::Setup))?;
     let _interest = coord.interest(&k1).map_err(internal(Stage::Setup))?;
     let mut audited = None;
     let flight = if audit_enabled() {
@@ -235,12 +236,19 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
         None
     } else {
         let flight = coord.flight(&k1).map_err(internal(Stage::Setup))?;
-        let mut lookup =
-            || Ok(with_lookup(&session, |l| hit::try_hit(l, &k1).at(Stage::Lookup))? == Probe::Hit);
+        let mut used = None;
+        let mut lookup = || {
+            let probe = with_lookup(&session, |l| hit::try_hit(l, &k1).at(Stage::Lookup))?;
+            if let Probe::Hit(record) = probe {
+                used = Some(record);
+            }
+            Ok(probe != Probe::Miss)
+        };
         match coord::resolve(flight, &stats, &mut lookup).map_err(Fallback::Internal)? {
             Resolved::Hit => {
                 stats.add(Stat::Hit);
                 report_hit(&session, rest, &k1, &gathered.known_files);
+                root_unit(&session, &coord, used.as_ref());
                 return Ok(Outcome::Done(Status(0)));
             }
             Resolved::Compile(owner) => Some(owner),
@@ -248,6 +256,7 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
     };
     let slot = coord::admit(&coord, &stats, reserve).map_err(internal(Stage::Setup))?;
     let prepared = Prepared {
+        coord: &coord,
         owner: flight.as_ref(),
         slot: &slot,
         audited,
@@ -274,12 +283,42 @@ fn report_hit(s: &Session<'_>, rest: &[OsString], k1: &K1, known: &[(PathBuf, Di
     s.services.log().event(Event::Hit, &label, k1);
 }
 
-fn take_lease(coord: &Coord, services: &Services, cwd: &Path, k1: &K1) -> Result<Lease> {
+fn take_lease(coord: &Coord, k1: &K1) -> Result<Lease> {
     let _store = coord.gc_shared()?;
     let mut lease = coord.lease()?;
     lease.hold(k1)?;
-    Manifests::new(&services.root).record(cwd, k1)?;
     Ok(lease)
+}
+
+/// The target directory holds `record` from now on, and no longer the record that the unit came
+/// from before. The lease of this call holds the key until the line is written.
+fn root_unit(s: &Session<'_>, coord: &Coord, record: Option<&K2>) {
+    let dep_info = s.out_dir.join(publish::dep_info_name(s));
+    let written = coord
+        .gc_shared()
+        .and_then(|_store| Manifests::new(&s.services.root).record(&dep_info, record));
+    // Best effort: without the line, the record stays for the time that an unused record has.
+    let _ = written;
+}
+
+/// Starts a collection in the background when the last one is old. Only a publish makes the
+/// store larger, so only a publish asks.
+fn start_collection(coord: &Coord) {
+    if !coord.claim_collection() {
+        return;
+    }
+    // Best effort: without a path to itself, kiln tries again after the next interval.
+    let Ok(kiln) = std::env::current_exe() else {
+        return;
+    };
+    // korsai-ignore[silent-error]: a collection that does not start now starts after the next interval
+    let _ = Command::new(kiln)
+        .args(["gc", "--auto"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn();
 }
 
 /// The slot goes first, then the flight lock with the live lock.
@@ -290,6 +329,7 @@ fn release(slot: coord::Admitted, flight: Option<Owner>) {
 }
 
 struct Prepared<'a> {
+    coord: &'a Coord,
     owner: Option<&'a Owner>,
     slot: &'a coord::Admitted,
     audited: Option<Record>,
@@ -668,6 +708,7 @@ fn run_and_publish(
         stderr,
     );
     if let Some(record) = &p.audited {
+        root_unit(s, p.coord, Some(&record.k2));
         return audit(s, record, code, status).map_err(|e| e.at(Stage::Lookup));
     }
     if code != 0 {
@@ -676,6 +717,7 @@ fn run_and_publish(
     }
     if let Some(why) = unpublished {
         log_unpublished(&log, &label, &why);
+        root_unit(s, p.coord, None);
         return Ok(Outcome::Done(status));
     }
     let miss = Miss {
@@ -744,12 +786,15 @@ fn publish_miss(s: &Session<'_>, p: &Prepared<'_>, miss: &Miss<'_>, status: Stat
     let label = s.unit.crate_name.to_string();
     let result = panic::catch_unwind(AssertUnwindSafe(|| publish::publish(s, &p.k1, miss)));
     match result {
-        Ok(Ok(Published::Yes)) => {
+        Ok(Ok(Published::Yes(record))) => {
+            root_unit(s, p.coord, Some(&record));
+            start_collection(p.coord);
             coord::trace::event(format_args!("publish"));
             log.event(Event::MissPublished, &label, &"");
             Outcome::Done(status)
         }
         Ok(Ok(Published::Skipped(why))) => {
+            root_unit(s, p.coord, None);
             log_unpublished(&log, &label, &why);
             Outcome::Done(status)
         }

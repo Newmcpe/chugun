@@ -1,16 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kiln_action::coord::{Coord, trace};
 use kiln_action::digest::{Digest, K1};
 use kiln_action::error::{Context, Result};
 use kiln_action::record::{ActionCache, Record, Scan};
-use kiln_action::worktree::{Manifest, Manifests};
+use kiln_action::worktree::{Held, Manifests, older};
 use kiln_store::{ContentKey, Store, Verify};
 
-use crate::plan::{self, Cap, Entry, Holder, Inputs, LastUse, Reason};
+use crate::plan::{self, Cap, Entry, Holder, Inputs, LastUse, Need, Reason};
 use crate::report::{CapReport, Kind, Report};
 use crate::size::{self, Size};
 
@@ -18,10 +18,19 @@ use crate::size::{self, Size};
 /// that does not hold the store lock.
 const STALE: Duration = Duration::from_secs(3600);
 
+/// A file that is not a record can belong to another version of kiln, so it stays at least this
+/// long.
+const FOREIGN: Duration = Duration::from_hours(14 * 24);
+
+/// A fact about a file outside the store stays this long after kiln wrote it. A lost fact only
+/// costs a new read of the file, or a key that shares less.
+const FACT: Duration = Duration::from_hours(30 * 24);
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Options {
     pub apply: bool,
-    pub evict_expired: bool,
+    /// How long a record stays that nothing uses.
+    pub keep: Duration,
     pub cap: Cap,
 }
 
@@ -40,7 +49,7 @@ pub(crate) fn collect(root: &Path, options: Options) -> Result<Report> {
         None
     };
     let mut run = Run {
-        report: Report::new(options.apply, options.evict_expired),
+        report: Report::new(options.apply),
         store,
         actions: ActionCache::new(root.join("actions")),
         trace: options.apply,
@@ -87,7 +96,16 @@ impl Run {
             let names: Vec<String> = blobs.iter().map(ContentKey::to_hex).collect();
             self.say(format_args!("rec {k1} {}", names.join(" ")));
         }
-        let held = plan::rooted(&scan.records, &manifests, now);
+        let mut roots = Held::default();
+        for manifest in &manifests {
+            manifest.hold(now, options.keep, &mut roots);
+        }
+        let held: BTreeSet<K1> = scan
+            .records
+            .iter()
+            .filter(|r| plan::protects(&roots, r))
+            .map(|r| r.k1)
+            .collect();
         let exec_leased_names: Vec<&str> = exec_leased.iter().map(|e| e.as_str()).collect();
         self.say(format_args!(
             "scan1 {} | {} | {}",
@@ -97,8 +115,7 @@ impl Run {
         ));
         self.report.leased = leased.len();
         self.report.rooted = held.len();
-        self.report.manifests_expired = manifests.iter().filter(|m| plan::expired(m, now)).count();
-        self.report.manifests_live = manifests.len() - self.report.manifests_expired;
+        self.report.targets = manifests.iter().filter(|m| !m.present.is_empty()).count();
         self.report.unreadable_records = scan.unreadable;
         self.report.opaque_records = scan.opaque.len();
 
@@ -110,35 +127,33 @@ impl Run {
             .collect();
         let mut doomed: Vec<(Entry, Reason)> = plan::plan(&Inputs {
             records: &scan.records,
-            manifests: &manifests,
+            stamps: &scan.stamps,
+            held: &roots,
             leased: &leased,
             now,
-            evict_expired: options.evict_expired,
+            keep: options.keep,
         })
         .into_iter()
-        .filter_map(|(_, k2, reason)| Some((Entry::Record(*by_k2.get(&k2)?), reason)))
+        .filter_map(|(k2, reason)| Some((Entry::Record(*by_k2.get(&k2)?), reason)))
         .collect();
-        if options.evict_expired {
-            doomed.extend(
-                scan.opaque
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, o)| {
-                        o.k1.is_some_and(|k| !held.contains(&k) && !leased.contains(&k))
-                            && now
-                                .duration_since(o.modified)
-                                .is_ok_and(|age| age >= plan::ROOT_TTL)
-                    })
-                    .map(|(i, _)| (Entry::Opaque(i), Reason::Expired)),
-            );
-        }
+        doomed.extend(
+            scan.opaque
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| {
+                    o.k1.is_some_and(|k| !leased.contains(&k))
+                        && older(o.modified, now, options.keep.max(FOREIGN))
+                })
+                .map(|(i, _)| (Entry::Opaque(i), Reason::Expired)),
+        );
         let sizes = if scan.unreadable == 0 {
             Some(self.blob_sizes()?)
         } else {
             None
         };
         if let Some(sizes) = &sizes {
-            let evicted = self.plan_eviction(&scan, &doomed, sizes, &leased, options.cap, now)?;
+            let evicted =
+                self.plan_eviction(&scan, &doomed, sizes, &leased, &roots, options.cap)?;
             doomed.extend(evicted.into_iter().map(|e| (e, Reason::Evicted)));
         }
         let kept = self.delete_entries(&scan, &doomed)?;
@@ -149,13 +164,16 @@ impl Run {
         let live: BTreeSet<ContentKey> = kept
             .records
             .iter()
-            .filter(|r| held.contains(&r.k1) || leased.contains(&r.k1))
+            .filter(|r| plan::protects(&roots, r) || leased.contains(&r.k1))
             .flat_map(blobs_of)
             .collect();
         self.sweep_exec(&execs, &exec_leased, &live)?;
         if options.apply {
             clean_stale(self.store.root(), &mut self.report);
-            retire_manifests(&manifests, &kept.records, &leased, now)?;
+            for manifest in &manifests {
+                manifest.compact(now, options.keep)?;
+            }
+            self.prune_facts(&kept, now);
         }
         Ok(())
     }
@@ -180,11 +198,11 @@ impl Run {
         doomed: &[(Entry, Reason)],
         sizes: &BTreeMap<ContentKey, u64>,
         leased: &BTreeSet<K1>,
+        roots: &Held,
         cap: Cap,
-        now: SystemTime,
     ) -> Result<Vec<Entry>> {
         let gone: BTreeSet<Entry> = doomed.iter().map(|(e, _)| *e).collect();
-        let holders: Vec<Holder> = holders(scan, now)
+        let holders: Vec<Holder> = holders(scan, roots)
             .into_iter()
             .filter(|h| !gone.contains(&h.id))
             .collect();
@@ -196,18 +214,16 @@ impl Run {
             .sum();
         let usage = self.report.store_before.physical.saturating_sub(unnamed);
         let free = free_bytes(self.store.root())?.saturating_add(unnamed);
-        let need = usage
-            .saturating_sub(cap.store)
-            .max(cap.floor.saturating_sub(free));
+        let need = Need {
+            cap: usage.saturating_sub(cap.store),
+            floor: cap.floor.saturating_sub(free),
+        };
         self.report.cap = Some(CapReport {
             cap,
             usage,
             free,
-            need,
+            need: need.cap.max(need.floor),
         });
-        if need == 0 {
-            return Ok(Vec::new());
-        }
         Ok(plan::evict(&holders, sizes, leased, need))
     }
 
@@ -300,6 +316,41 @@ impl Run {
         Ok(())
     }
 
+    /// Removes the old stat entries, and the old lineage of libraries that no record delivers.
+    fn prune_facts(&mut self, kept: &Kept, now: SystemTime) {
+        let delivered: BTreeSet<String> = kept
+            .records
+            .iter()
+            .flat_map(blobs_of)
+            .map(|blob| blob.to_hex())
+            .collect();
+        for dir in [
+            "lineage",
+            "statcache",
+            "statcache/batch",
+            "statcache-archive",
+        ] {
+            let entries = fs::read_dir(self.store.root().join(dir));
+            for entry in entries.into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                let library = name.to_string_lossy();
+                let library = library.split('.').next().unwrap_or_default();
+                // korsai-ignore[silent-error]: another collection removed the entry after the listing
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                let old = meta.modified().is_ok_and(|at| older(at, now, FACT));
+                if meta.is_file()
+                    && old
+                    && !(dir == "lineage" && delivered.contains(library))
+                    && fs::remove_file(entry.path()).is_ok()
+                {
+                    self.report.stale.add(Size::of(&meta));
+                }
+            }
+        }
+    }
+
     fn sweep_blobs(
         &mut self,
         scan: &Scan,
@@ -368,17 +419,19 @@ fn k1_of(scan: &Scan, entry: Entry) -> Option<K1> {
     }
 }
 
-fn holders(scan: &Scan, now: SystemTime) -> Vec<Holder> {
+fn holders(scan: &Scan, roots: &Held) -> Vec<Holder> {
     let records = scan.records.iter().enumerate().map(|(i, r)| Holder {
         id: Entry::Record(i),
         k1: Some(r.k1),
         blobs: blobs_of(r),
-        last_use: LastUse::of(r, scan.stamps.get(&r.k2).copied().unwrap_or(now)),
+        in_use: roots.current.contains(&r.k2),
+        last_use: LastUse::of(r, scan.stamps.get(&r.k2).copied().unwrap_or(UNIX_EPOCH)),
     });
     let opaque = scan.opaque.iter().enumerate().map(|(i, o)| Holder {
         id: Entry::Opaque(i),
         k1: o.k1,
         blobs: o.blobs.iter().copied().collect(),
+        in_use: false,
         last_use: LastUse::Created(o.modified),
     });
     records.chain(opaque).collect()
@@ -480,38 +533,4 @@ fn clean_stale(root: &Path, report: &mut Report) {
             }
         }
     }
-}
-
-fn retire_manifests(
-    manifests: &[Manifest],
-    kept: &[Record],
-    leased: &BTreeSet<K1>,
-    now: SystemTime,
-) -> Result<()> {
-    let alive: BTreeSet<K1> = kept
-        .iter()
-        .map(|r| r.k1)
-        .chain(leased.iter().copied())
-        .collect();
-    for manifest in manifests {
-        if plan::expired(manifest, now) {
-            // Best effort: an expired manifest holds nothing, and the next collection tries
-            // again.
-            let _ = fs::remove_file(&manifest.file);
-            continue;
-        }
-        let mut seen = BTreeSet::new();
-        let mut keys: Vec<K1> = manifest
-            .keys
-            .iter()
-            .rev()
-            .filter(|k| alive.contains(k) && seen.insert(**k))
-            .copied()
-            .collect();
-        keys.reverse();
-        if keys.len() != manifest.keys.len() {
-            Manifests::rewrite(manifest, &keys)?;
-        }
-    }
-    Ok(())
 }

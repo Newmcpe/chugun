@@ -387,6 +387,60 @@ fn an_incremental_unit_is_published_once_and_edits_stay_in_the_worktree() {
 }
 
 #[test]
+fn a_collection_keeps_the_units_that_a_target_directory_has() {
+    let lab = stable_lab();
+    let config = lab.work().join("config.toml");
+    fs::write(&config, "keep_days = 0\n").unwrap();
+    let build = |tree: &str, answer: u32| {
+        lab.write(
+            "p/src/lib.rs",
+            &format!("pub fn f() -> u32 {{ {answer} }}\n"),
+        );
+        let target = lab.work().join(tree).join("target");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("CACHEDIR.TAG"), "").unwrap();
+        lab.unit("p").out(&target.join("debug/deps")).run().event
+    };
+    let collect = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .args(["gc", "--delete", "--yes"])
+            .env("KILN_STORE", lab.store())
+            .env("KILN_CONFIG", &config)
+            .env("KILN_STORE_FLOOR_GB", "0")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    assert_eq!(build("one", 1), "miss-published");
+    assert_eq!(build("two", 1), "hit");
+    assert_eq!(build("one", 2), "miss-published");
+    collect();
+    assert_eq!(
+        build("three", 1),
+        "hit",
+        "the second worktree has version 1"
+    );
+    assert_eq!(build("two", 2), "hit");
+    assert_eq!(build("three", 2), "hit");
+    collect();
+    assert_eq!(build("four", 2), "hit");
+    assert_eq!(
+        build("four", 1),
+        "miss-published",
+        "no worktree has version 1"
+    );
+    for tree in ["one", "two", "three", "four"] {
+        fs::remove_dir_all(lab.work().join(tree)).unwrap();
+    }
+    collect();
+    assert_eq!(build("five", 2), "miss-published", "each worktree is gone");
+}
+
+#[test]
 fn policy_decisions_stay_non_fatal_in_strict_mode() {
     let lab = stable_lab();
     lab.write("p/src/lib.rs", "pub fn f() {}\n");

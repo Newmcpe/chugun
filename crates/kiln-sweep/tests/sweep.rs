@@ -12,6 +12,9 @@ use tempfile::TempDir;
 // with no spawn in flight.
 static SPAWN_VS_SWEEP: RwLock<()> = RwLock::new(());
 
+/// Makes this Cargo keep the outputs of all units in one `deps` directory, as before 1.100.
+const OLD_LAYOUT: &[(&str, &str)] = &[("__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT", "1")];
+
 fn write(root: &Path, rel: &str, text: &str) {
     let path = root.join(rel);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -53,8 +56,13 @@ fn workspace() -> TempDir {
 }
 
 fn cargo(root: &Path, args: &[&str]) -> Vec<Value> {
+    cargo_with(&[], root, args)
+}
+
+fn cargo_with(env: &[(&str, &str)], root: &Path, args: &[&str]) -> Vec<Value> {
     let spawning = SPAWN_VS_SWEEP.read().unwrap();
     let out = Command::new("cargo")
+        .envs(env.iter().copied())
         .args(args)
         .args(["--message-format=json"])
         .current_dir(root)
@@ -187,6 +195,77 @@ fn superseded_versions_go_and_kept_units_stay_fresh() {
     assert!(!profile.join(".kiln-trash").exists());
     assert_fresh(root, &["build"]);
     assert_fresh(root, &["test", "--no-run"]);
+}
+
+#[test]
+fn the_older_layout_loses_only_superseded_units() {
+    let ws = workspace();
+    let root = ws.path();
+    let build = || {
+        for args in [&["build"][..], &["test", "--no-run"]] {
+            cargo_with(OLD_LAYOUT, root, args);
+        }
+    };
+    build();
+    bump_dep(root);
+    build();
+    // The other layout goes into the same profile.
+    build_all(root);
+    let profile = root.join("target/debug");
+    let names = |dir: &str| -> Vec<String> {
+        let entries = fs::read_dir(profile.join(dir)).unwrap();
+        entries
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let count = |dir: &str, start: &str, end: &str| {
+        let is = |n: &&String| n.starts_with(start) && n.ends_with(end);
+        names(dir).iter().filter(is).count()
+    };
+    let shape = || {
+        [
+            count(".fingerprint", "dep-", ""),
+            count("deps", "libdep-", ".rlib"),
+            count("deps", "it-", ".d"),
+            count("build", "app-", ""),
+        ]
+    };
+    assert_eq!(shape(), [4, 2, 2, 4], "two versions of each unit");
+    let state = |hash: &str| profile.join("incremental").join(format!("app-{hash}"));
+    let unit = names(".fingerprint")
+        .into_iter()
+        .find(|n| n.starts_with("app-"))
+        .unwrap();
+    let kept = state(unit.rsplit('-').next().unwrap());
+    let abandoned = state("0123456789abcdef");
+    let foreign = state("2v8xk1p0qzj3m");
+    for dir in [&kept, &abandoned, &foreign] {
+        fs::create_dir_all(dir.join("s-1")).unwrap();
+        fs::write(dir.join("s-1/dep-graph.bin"), "state").unwrap();
+    }
+
+    let young = sweep(&["--delete", "--yes", "--min-age", "1h", &target(root)]);
+    assert_eq!(young["total_deleted"]["versions"], 0);
+    assert!(abandoned.exists());
+    let swept = sweep(&["--delete", "--yes", "--min-age", "0", &target(root)]);
+    assert_eq!(swept["targets"][0]["profiles"][0]["error"], Value::Null);
+    assert!(swept["total_deleted"]["versions"].as_u64().unwrap() > 0);
+    assert_eq!(shape(), [2, 1, 1, 2], "{swept}");
+    assert!(!abandoned.exists() && foreign.exists());
+    let units = names(".fingerprint");
+    assert_eq!(
+        kept.exists(),
+        units.contains(&unit),
+        "the state goes with its unit"
+    );
+    for args in [&["build"][..], &["test", "--no-run"]] {
+        let artifacts = cargo_with(OLD_LAYOUT, root, args);
+        assert!(
+            artifacts.iter().all(|a| a["fresh"] == true),
+            "{artifacts:?}"
+        );
+        assert_fresh(root, args);
+    }
 }
 
 #[test]

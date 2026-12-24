@@ -59,6 +59,8 @@ pub(crate) struct ProfileReport {
     pub(crate) pinned: Bucket,
     pub(crate) too_young: Bucket,
     pub(crate) unclassified: Bucket,
+    /// Incremental states whose unit is gone.
+    pub(crate) abandoned: Bucket,
     pub(crate) unit_locked: Bucket,
     pub(crate) deleted: Bucket,
     pub(crate) categories: Breakdown,
@@ -76,6 +78,7 @@ impl ProfileReport {
             pinned: Bucket::default(),
             too_young: Bucket::default(),
             unclassified: Bucket::default(),
+            abandoned: Bucket::default(),
             unit_locked: Bucket::default(),
             deleted: Bucket::default(),
             categories: Breakdown::new(),
@@ -103,6 +106,7 @@ impl ProfileReport {
             "pinned": self.pinned.to_json(),
             "too_young": self.too_young.to_json(),
             "unclassified": self.unclassified.to_json(),
+            "abandoned_incremental": self.abandoned.to_json(),
             "unit_locked": self.unit_locked.to_json(),
             "deleted": self.deleted.to_json(),
             "categories": categories,
@@ -114,7 +118,6 @@ impl ProfileReport {
 pub(crate) struct TargetReport {
     pub(crate) path: PathBuf,
     pub(crate) profiles: Vec<ProfileReport>,
-    pub(crate) legacy_profiles: Vec<PathBuf>,
     pub(crate) skipped_locked: bool,
     pub(crate) error: Option<String>,
 }
@@ -151,7 +154,6 @@ impl TargetReport {
             "path": self.path,
             "reclaimable": self.reclaim().to_json(),
             "deleted": self.deleted().to_json(),
-            "legacy_profiles": self.legacy_profiles,
             "skipped_locked": self.skipped_locked,
             "profiles": self.profiles.iter().map(ProfileReport::to_json).collect::<Vec<_>>(),
             "error": self.error,
@@ -243,9 +245,6 @@ fn render_target(out: &mut String, t: &TargetReport) {
     for p in &t.profiles {
         render_profile(out, p);
     }
-    for legacy in &t.legacy_profiles {
-        let _ = writeln!(out, "  skipped legacy layout: {}", legacy.display());
-    }
 }
 
 fn render_profile(out: &mut String, p: &ProfileReport) {
@@ -261,6 +260,14 @@ fn render_profile(out: &mut String, p: &ProfileReport) {
         p.too_young.versions,
         p.unclassified.versions
     );
+    if p.abandoned.versions > 0 {
+        let _ = writeln!(
+            out,
+            "    {} incremental states without a unit, {}",
+            p.abandoned.versions,
+            both(p.abandoned.size)
+        );
+    }
     if p.deleted.versions > 0 || p.unit_locked.versions > 0 {
         let _ = writeln!(
             out,

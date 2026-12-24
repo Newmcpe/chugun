@@ -72,7 +72,7 @@ A failed run is never stored, so a record has no exit status.
 ```
 <store>/objects/sha256/<2 hex>/<62 hex>   blobs, mode 0444
 <store>/actions/...                        records
-<store>/worktrees/                       worktree manifests, the roots of store collection
+<store>/targets/                         target directory manifests, the roots of store collection
 <store>/coord/gc.lock                      store lock
 <store>/statcache/                         stat fingerprint to digest cache
 <store>/probe/                             rustc probe results

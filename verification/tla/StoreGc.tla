@@ -10,6 +10,10 @@
 (* its whole run. Each wrapper takes the shared store lock for the step    *)
 (* that writes its lease and for a whole publish.                          *)
 (*                                                                         *)
+(* A session writes its root line after the load or the publish, and its   *)
+(* lease holds the key until then. The model gives the root at the lease,  *)
+(* and ExpireRoot can take it away at any time, so it covers both orders.  *)
+(*                                                                         *)
 (* Above the size cap of the store, the collector evicts records that no   *)
 (* lease holds, also when a root holds them. A load needs the record, so a *)
 (* session that comes after an eviction misses and does not load.          *)
@@ -32,7 +36,7 @@ CONSTANTS
   Tracing,      \* TRUE: collector steps match Trace
   Trace,        \* sequence of collector events
   GuardLease,   \* a record is deleted only when no lease scanned at the start holds its key
-  GuardRoot,    \* a record is deleted only when no unexpired root holds its key
+  GuardRoot,    \* a record is deleted only when no root holds its key
   GuardEvictLease, \* a record is evicted only when no lease scanned at the start holds its key
   GuardExec,    \* an exec clone is deleted only when no lease holds it
   GuardExecRoot, \* an exec clone is deleted only when no held record names its blob
@@ -49,7 +53,7 @@ DefBlobsOf == [r \in Recs |-> IF r = "r1" THEN {"b1"} ELSE {"b1", "b2"}]
 VARIABLES
   blobs,      \* blobs in the store
   recs,       \* records in the store
-  roots,      \* keys that an unexpired worktree root holds
+  roots,      \* keys that a target directory holds: a unit in it came from the record, or did a short time ago
   lease,      \* lease[s]: the key that session s leases
   held,       \* held[s]: the record that session s loaded
   pst,        \* pst[p]: "idle", "begun" or "blobbed"
@@ -59,7 +63,7 @@ VARIABLES
   snap1,      \* keys leased when the collector scanned the first time
   snapR,      \* keys that roots held at that scan
   deletedLeased,  \* ghost: a record was deleted while a session leased its key
-  deletedRooted,  \* ghost: a record was deleted while an unexpired root held its key
+  deletedRooted,  \* ghost: a record was deleted while a root held its key
   ex,         \* blobs that have a private exec clone
   xl,         \* xl[s]: the blob whose exec clone session s leases
   snapX,      \* blobs whose exec clone a lease held at the scan
@@ -249,7 +253,7 @@ HeldHasBlobs == \A s \in Sess : held[s] # None => BlobsOf[held[s]] \subseteq blo
 \* The collector never deletes or evicts a record whose key a session leases.
 NoLeasedDelete == ~deletedLeased
 
-\* The collector never deletes a record whose key an unexpired root holds, except by eviction.
+\* The collector never deletes a record whose key a root holds, except by eviction.
 NoRootedDelete == ~deletedRooted
 
 \* The collector never deletes an exec clone that a live session leases.

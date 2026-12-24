@@ -22,7 +22,7 @@ use crate::reach;
 use crate::session::{self, Session};
 use crate::toolchain::Channel;
 use kiln_action::coord::Coord;
-use kiln_action::digest::{Digest, EnvName, K1, KeyHasher};
+use kiln_action::digest::{Digest, EnvName, K1, K2, KeyHasher};
 use kiln_action::error::{Context, Error, Result};
 use kiln_action::hit;
 use kiln_action::record::{
@@ -58,7 +58,7 @@ pub struct Miss<'a> {
 }
 
 pub enum Published {
-    Yes,
+    Yes(K2),
     Skipped(Unpublished),
 }
 
@@ -231,7 +231,7 @@ pub fn publish(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Result<Published> {
         Ok(record) => {
             s.services.actions.publish(&record)?;
             share_outputs(s, &record);
-            Ok(Published::Yes)
+            Ok(Published::Yes(record.k2))
         }
         Err(Stop::Skip(reason)) => Ok(Published::Skipped(reason)),
         Err(Stop::Fail(e)) => Err(e),
@@ -418,7 +418,7 @@ fn is_library(path: &Path) -> bool {
         .is_some_and(|e| matches!(e.to_str(), Some("rlib" | "rmeta" | "dylib" | "so")))
 }
 
-fn dep_info_name(s: &Session<'_>) -> String {
+pub fn dep_info_name(s: &Session<'_>) -> String {
     format!("{}{}.d", s.unit.crate_name, s.unit.extra_filename)
 }
 

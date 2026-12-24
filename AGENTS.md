@@ -9,7 +9,7 @@ Guidance for coding agents working in `kiln` (`PfauLabs/kiln`).
 - `crates/kiln-rustc` is the rustc and Cargo adapter: argument policy, keys, publish gates and the wrapper entry point.
 - `crates/kiln-action` is the compiler-agnostic action cache: records, reads, hit delivery, leases and the coordinator. `crates/kiln-store` is the content-addressed blob store.
 - `crates/kiln-watch` observes what proc macros read inside rustc, with a C library that kiln inserts on macOS.
-- `crates/kiln-gc` collects the store. `crates/kiln-sweep` removes superseded units from target directories.
+- `crates/kiln-gc` collects the store, also by itself after a build. `crates/kiln-sweep` removes superseded units from target directories.
 - `crates/kiln-test`, `kiln-fence` and `kiln-seccomp` run and cache tests. `crates/kiln-spec` starts speculative pre-runs.
 - `crates/kiln-facts` and `crates/kiln-rx` answer `kiln q`. `kiln-rx` is its own Cargo workspace, because it needs `rustc-dev`.
 - `docs/WRAPPER.md` is the entry point to the design. `docs/VERIFICATION.md` lists each critical property and its evidence.

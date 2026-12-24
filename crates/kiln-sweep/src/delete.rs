@@ -11,7 +11,10 @@ pub(crate) fn remove_version(profile: &Path, version: &Version) -> io::Result<()
     let trash = profile.join(TRASH);
     fs::create_dir_all(&trash)?;
     let dest = trash.join(format!("{}-{}", version.pkg, version.hash));
-    fs::rename(&version.dir, &dest)?;
+    fs::create_dir_all(&dest)?;
+    for (i, path) in version.paths.iter().enumerate() {
+        fs::rename(path, dest.join(i.to_string()))?;
+    }
     fs::remove_dir_all(dest)
 }
 

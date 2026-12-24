@@ -10,6 +10,8 @@ All notable changes to `kiln` are documented here. The format follows
 
 - On macOS, kiln watches what each proc macro reads during a compile and keys the unit on it. Macros need no list entry any more, and a macro that reads files or variables no longer stops the cache for every crate above it. `KILN_WATCH=off` turns this off.
 - Units with `-l static` are cached.
+- kiln collects its store by itself, at most once per hour after a build. A record stays while a target directory has a unit that came from it, and 3 days after its last use. `~/.config/kiln/config.toml` sets `auto`, `keep_days`, `cap_gb` and `floor_gb`.
+- `kiln sweep` reads the target layout of Cargo before 1.100, and removes the incremental state of units that are gone.
 - Units with `-C incremental` are cached. Cargo sets the option for each workspace crate by default. The first compile of a unit in a target directory is published, and an edit stays incremental and adds nothing to the store.
 - Units that load a proc macro are cached on a stable toolchain, when the macro is on the list or passes the source check.
 - Proc-macro crates are cached on macOS.
@@ -17,11 +19,15 @@ All notable changes to `kiln` are documented here. The format follows
 
 ### Changed
 
+- `kiln gc --delete` removes each record that nothing used for `keep_days`. The option `--evict-expired` is gone.
+- The free-space limit of the store evicts only records that no target directory uses. The others are clones, so their delete gave no space, and a full disk emptied the store.
 - On stable, the key of a unit holds only the libraries that rustc can load. With Cargo before 1.100, all libraries share one directory, and almost no unit hit in another worktree.
 - The source check of a macro reads the files that rustc compiled, not the whole package, and needs no `Cargo.lock`. It accepts a field or a variable that has the name of a world API, such as `metadata` or `env`.
 
 ### Fixed
 
+- A collection knew only the package directory of a registry crate, not the target directory that used it. The records of a live worktree could go after 14 days, and the records of a removed worktree stayed.
+- An edit that stayed out of the store kept the record of the version before it for as long as the worktree was in use.
 - A proc macro could hide a file or environment read from the source check behind a quote in a char literal, such as `'\''|'"'`, or behind a literal suffix. A unit that used the macro then hit after the file changed. The check now uses the lexer of rustc, and records of older versions no longer hit.
 - `kiln gc` and `kiln sweep --delete` stop when a lease cannot be read. Before, an unreadable lease counted as no lease, so a collection could delete records that a live build held.
 - `kiln test` runs a test plain when a directory that the test can read cannot be read by kiln. Before, such a directory counted as absent, so a later run could replay a result of other content.

@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
 use std::time::SystemTime;
 
-use crate::digest::{Digest, K1};
+use crate::digest::{Digest, K1, K2};
 use crate::error::{AtStage, Context, Error, Result, Stage};
 use crate::record::{Form, Output, Record, SpecId, Verifier};
 use crate::roots::Roots;
@@ -28,7 +28,8 @@ pub struct Lookup<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Probe {
-    Hit,
+    /// The record that was delivered.
+    Hit(K2),
     Miss,
 }
 
@@ -42,7 +43,7 @@ pub fn try_hit(l: &Lookup<'_>, k1: &K1) -> Result<Probe> {
         Some(record) => {
             deliver(l, &record).at(Stage::Deliver)?;
             l.services.actions.touch(&record);
-            Ok(Probe::Hit)
+            Ok(Probe::Hit(record.k2))
         }
         None => Ok(Probe::Miss),
     }

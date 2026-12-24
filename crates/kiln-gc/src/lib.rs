@@ -3,6 +3,7 @@
 
 mod cli;
 mod collect;
+mod config;
 mod plan;
 mod report;
 mod size;

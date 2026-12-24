@@ -5,20 +5,38 @@
 ## Command
 
 - `kiln gc` prints a report and deletes nothing.
-- `kiln gc --delete --yes` deletes. The command never runs by itself.
-- `--evict-expired` also deletes old records that nothing holds. Without it, only superseded records go.
+- `kiln gc --delete --yes` deletes.
 - `--json` prints the report as JSON.
-- `KILN_STORE_CAP_GB` sets the cap of the store in GiB. The default is 100.
-- `KILN_STORE_FLOOR_GB` sets the floor of free space on the volume of the store in GiB. The default is 20.
 
 The report shows apparent and physical bytes of the store before and after, and the bytes of each deleted blob kind (`exe`, `rlib`, `rmeta`, `obj`, `diagnostics`, `orphan`). Physical bytes are `st_blocks` times 512. A worktree file that clones a deleted blob keeps the extents alive, so the physical gain can be lower than the report.
 
+## Collection by itself
+
+After a publish, the wrapper reads the time of `<store>/coord/gc.stamp`. When it is one hour old, the wrapper sets it to now and starts `kiln gc --auto` in the background. A new store waits one hour. The collection writes one line `collected label=gc blobs=<n> bytes=<n>` to the log of the store, or the reason why it failed.
+
+A collection holds the store lock, so a build waits for it. The collection of a store with 288 records takes 0.05 s.
+
+## Settings
+
+The file is `$XDG_CONFIG_HOME/kiln/config.toml`, or `~/.config/kiln/config.toml`. `KILN_CONFIG` names another file. Each field is optional.
+
+| Field | Default | Meaning |
+|---|---|---|
+| `auto` | `true` | Collect in the background after builds. |
+| `keep_days` | `3` | Days that a record stays after its last use, or after an edit replaced it. |
+| `cap_gb` | `100` | The size limit of the store in GiB. `KILN_STORE_CAP_GB` replaces it. |
+| `floor_gb` | `20` | The free space of the volume in GiB. `KILN_STORE_FLOOR_GB` replaces it. |
+
+An unknown field or a bad value is an error, and nothing is collected.
+
 ## Roots and leases
 
-- A manifest is one file per worktree in `<store>/worktrees/`. The wrapper appends the key of each call to it.
-- A manifest expires when its last write is 14 days old. An expired manifest holds nothing, and a collection removes it.
-- Within one manifest, a key of an executable group is held only if no later line of the same group exists.
-- A lease is a live session lease of the coordinator (`docs/COORDINATOR.md`). A leased key is always held.
+- A manifest is one file per target directory in `<store>/targets/`. A target directory is the nearest directory with the file `CACHEDIR.TAG` of Cargo.
+- After a hit or a publish, the wrapper appends a line with the time, the `K2` of the record, and the dep-info file of the unit. A unit that stays out of the store, such as an edit of an incremental unit, gets a line without a record.
+- The last line of a unit holds its record while the dep-info file exists. So a removed worktree, `cargo clean` and `kiln sweep` release the records.
+- The line before it holds its record for `keep_days` after the change. A switch back to the earlier source then hits. This does not apply to an executable, because no other compile reads one.
+- A collection drops the lines that hold nothing any more.
+- A lease is a live session lease of the coordinator (`docs/COORDINATOR.md`). A leased key is always held. The lease ends after the manifest line is written.
 - A session can also lease a path with `Lease::hold_path`. A collection and `kiln sweep --delete` leave a leased path, and everything under it, alone.
 
 ## Cap and eviction
@@ -32,21 +50,25 @@ After the plan of superseded and expired records, the collector computes two num
 
 If the usage is above the cap, or the free space is below the floor, the collector evicts records until both limits hold. The order is this:
 
-1. Records that no hit used, oldest creation first. A record counts as hit when its file time is at least 60 s later than its creation.
-2. Records that a hit used, oldest hit first.
+1. Records that no unit in a target directory came from. In this part, the records that no hit used go first, oldest creation first. Then come the others, oldest hit first. A record counts as hit when its file time is at least 60 s later than its creation.
+2. The other records in the same order, and only for the cap. The target directory has clones of their blobs, so a delete gives the disk no space. Without this rule, a disk that is almost full would empty the store again and again.
 
-Eviction ignores the worktree manifests. A live lease always holds its key. A file in the record directory whose key is not known is never evicted.
+A live lease always holds its key. A file in the record directory whose key is not known is never evicted.
 
 An evicted record is a later miss. The wrapper then compiles again and publishes a new record. A hit never delivers an evicted record, because a lookup needs the record file and all its blobs.
 
 Physical bytes of a blob count in full, also when a worktree file clones it. So the bytes that eviction frees on disk can be lower than the plan.
+
+## Facts about files
+
+`<store>/lineage/` and `<store>/statcache/` hold facts about files outside the store. A collection removes an entry 30 days after kiln wrote it, but not the lineage of a library that a record delivers. A lost entry costs a new read of the file, or a key that shares less.
 
 ## Files that are not records
 
 A file in the record directory can fail to read as a record of this format. Examples are a record of an older shape and a record of a newer version. No lookup of this build delivers such a file.
 
 - The collector holds every blob whose content key, `sha256:<64 hex digits>`, occurs in the text of the file.
-- With `--evict-expired`, the collector deletes the file when it is older than 14 days and no lease and no unexpired manifest holds its key.
+- The collector deletes the file when it is older than 14 days and than `keep_days`, and no lease holds its key.
 - Eviction treats the file as a record that no hit used, with its modification time as its creation.
 
 If the bytes of a record file cannot be read, the blob sweep and the eviction do not run.
@@ -64,8 +86,8 @@ The report counts the removed directories as kind `exec`.
 
 ## Rules
 
-1. A record is deleted only if it is superseded, or expired with `--evict-expired`, and no lease and no unexpired manifest holds its key.
-2. A record is expired when it is older than 14 days.
+1. A record is deleted only if it is superseded or expired, and no lease and no target directory holds it.
+2. A record is expired when its last use is `keep_days` old.
 3. A record is evicted only if the store is above its cap or the volume is below its floor, and no lease holds its key.
 4. A blob is deleted only if no remaining record and no remaining file that is not a record names it.
 5. If the bytes of one record file cannot be read, the blob sweep and the eviction are skipped.
@@ -73,7 +95,7 @@ The report counts the removed directories as kind `exec`.
 
 ## Store lock
 
-`<store>/coord/gc.lock` is a `flock`. A wrapper holds it shared while it creates its lease and manifest line, and during a whole publish. The collector holds it exclusive for the whole run. So the collector never sees a half publish or a new lease, and a publish that shares a blob with a deleted record cannot lose the blob. The kernel releases the lock when a process dies.
+`<store>/coord/gc.lock` is a `flock`. A wrapper holds it shared while it creates its lease, while it writes a manifest line, and during a whole publish. The collector holds it exclusive for the whole run. So the collector never sees a half publish or a new lease, and a publish that shares a blob with a deleted record cannot lose the blob. The kernel releases the lock when a process dies.
 
 ## Trace log
 
@@ -97,5 +119,10 @@ With `KILN_TRACE=<file>`, a collection writes these lines.
 ## Known windows
 
 - The model starts a trace in the state that the log describes. It does not check that the scan found every live lease.
+- A process that dies between a publish and its manifest line leaves a record that nothing holds. The record stays for `keep_days`.
 - A key is the unit of the model. Two records of one key are one record there.
 - The model does not contain files that are not records. Rule 4 for them has an example test.
+
+## Target directories
+
+`kiln sweep <target-dir>...` reports the superseded units of target directories, and `--delete` removes them. It never runs by itself, because a target directory can hold files that Cargo did not make. It reads both layouts of Cargo: `build/<package>/<hash>/`, and the older `.fingerprint/<package>-<hash>/` with the outputs in `deps`, `examples` and `build`. The incremental state that kiln keeps for a unit goes with the unit. A state whose unit is gone goes too. The state directories that rustc names itself stay, because their names do not tell the unit.

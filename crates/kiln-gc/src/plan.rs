@@ -4,11 +4,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use kiln_action::digest::{K1, K2};
 use kiln_action::record::Record;
 use kiln_action::retention::superseded;
-use kiln_action::worktree::Manifest;
+use kiln_action::worktree::{Held, older};
 use kiln_store::ContentKey;
-
-/// A worktree with no kiln build for this long stops holding records.
-pub(crate) const ROOT_TTL: Duration = Duration::from_hours(14 * 24);
 
 /// A record file whose stamp is this much later than its creation was hit at least once. A
 /// publish writes the file within this time of the creation of the record.
@@ -49,6 +46,13 @@ impl LastUse {
             Self::Created(created)
         }
     }
+
+    #[must_use]
+    pub fn time(self) -> SystemTime {
+        match self {
+            Self::Created(at) | Self::Hit(at) => at,
+        }
+    }
 }
 
 /// One file of the record directory, by its place in the scan.
@@ -64,18 +68,32 @@ pub(crate) struct Holder {
     /// `None` when the key is not known. Such a holder is never evicted.
     pub k1: Option<K1>,
     pub blobs: Vec<ContentKey>,
+    /// A unit in a target directory came from the holder.
+    pub in_use: bool,
     pub last_use: LastUse,
 }
 
-/// The holders to evict, least recently used first, until the blobs that no remaining holder
-/// names add up to `need` bytes. A holder whose key a lease holds stays. A root does not keep
-/// a holder.
+/// The bytes that an eviction has to free.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Need {
+    /// Bytes of the store above its cap.
+    pub cap: u64,
+    /// Free bytes that the volume lacks.
+    pub floor: u64,
+}
+
+/// The holders to evict, until the blobs that no remaining holder names add up to the need.
+/// The holders that no target directory uses go first, and in each part the least recently used
+/// ones. A holder whose key a lease holds stays.
+///
+/// A target directory has clones of the blobs of its holders, so the disk gets no space from
+/// them. Only the cap evicts such a holder, never the floor.
 #[must_use]
 pub(crate) fn evict(
     holders: &[Holder],
     sizes: &BTreeMap<ContentKey, u64>,
     leased: &BTreeSet<K1>,
-    need: u64,
+    need: Need,
 ) -> Vec<Entry> {
     let mut refs: BTreeMap<ContentKey, usize> = BTreeMap::new();
     for blob in holders.iter().flat_map(|h| &h.blobs) {
@@ -85,12 +103,17 @@ pub(crate) fn evict(
         .iter()
         .filter(|h| h.k1.is_some_and(|k| !leased.contains(&k)))
         .collect();
-    order.sort_by_key(|h| h.last_use);
+    order.sort_by_key(|h| (h.in_use, h.last_use));
     let mut freed = 0u64;
     let mut out = Vec::new();
     for holder in order {
-        if freed >= need {
-            break;
+        let wanted = if holder.in_use {
+            need.cap
+        } else {
+            need.cap.max(need.floor)
+        };
+        if freed >= wanted {
+            continue;
         }
         for blob in &holder.blobs {
             if let Some(count) = refs.get_mut(blob) {
@@ -107,71 +130,41 @@ pub(crate) fn evict(
 
 pub(crate) struct Inputs<'a> {
     pub records: &'a [Record],
-    pub manifests: &'a [Manifest],
+    pub stamps: &'a BTreeMap<K2, SystemTime>,
+    pub held: &'a Held,
     pub leased: &'a BTreeSet<K1>,
     pub now: SystemTime,
-    pub evict_expired: bool,
+    pub keep: Duration,
 }
 
+/// True when a target directory protects the record. An executable that a newer one replaces
+/// goes at once, because no other compile reads it.
 #[must_use]
-pub(crate) fn expired(manifest: &Manifest, now: SystemTime) -> bool {
-    now.duration_since(manifest.modified)
-        .is_ok_and(|age| age >= ROOT_TTL)
+pub(crate) fn protects(held: &Held, record: &Record) -> bool {
+    held.current.contains(&record.k2) || record.group.is_none() && held.recent.contains(&record.k2)
 }
 
-/// The keys that the unexpired manifests hold. Within one manifest a key of a group that a
-/// later line of the same group replaced is not held.
+/// The records to delete among those that no lease and no target directory protects: the
+/// superseded ones, and the ones that nothing used for `keep`.
 #[must_use]
-pub(crate) fn rooted(records: &[Record], manifests: &[Manifest], now: SystemTime) -> BTreeSet<K1> {
-    let mut groups: BTreeMap<K1, &str> = BTreeMap::new();
-    for record in records {
-        if let Some(group) = &record.group {
-            groups.insert(record.k1, group);
-        }
-    }
-    let mut held = BTreeSet::new();
-    for manifest in manifests.iter().filter(|m| !expired(m, now)) {
-        let mut newest: BTreeMap<&str, K1> = BTreeMap::new();
-        for key in &manifest.keys {
-            match groups.get(key) {
-                Some(group) => {
-                    newest.insert(group, *key);
-                }
-                None => {
-                    held.insert(*key);
-                }
-            }
-        }
-        held.extend(newest.into_values());
-    }
-    held
-}
-
-/// The records to delete: the superseded ones that nothing holds, and with `evict_expired`
-/// also the ones that no unexpired manifest and no lease holds and that are older than the
-/// root lifetime.
-#[must_use]
-pub(crate) fn plan(inputs: &Inputs<'_>) -> Vec<(K1, K2, Reason)> {
-    let held = rooted(inputs.records, inputs.manifests, inputs.now);
-    let live = |r: &Record| held.contains(&r.k1) || inputs.leased.contains(&r.k1);
-    let mut out: Vec<(K1, K2, Reason)> = superseded(inputs.records, live)
+pub(crate) fn plan(inputs: &Inputs<'_>) -> Vec<(K2, Reason)> {
+    let live = |r: &Record| protects(inputs.held, r) || inputs.leased.contains(&r.k1);
+    let mut out: Vec<(K2, Reason)> = superseded(inputs.records, live)
         .into_iter()
-        .map(|(k1, k2)| (k1, k2, Reason::Superseded))
+        .map(|(_, k2)| (k2, Reason::Superseded))
         .collect();
-    if inputs.evict_expired {
-        let gone: BTreeSet<K2> = out.iter().map(|(_, k2, _)| *k2).collect();
-        out.extend(
-            inputs
-                .records
-                .iter()
-                .filter(|r| !live(r) && !gone.contains(&r.k2) && old_enough(r, inputs.now))
-                .map(|r| (r.k1, r.k2, Reason::Expired)),
-        );
-    }
+    let gone: BTreeSet<K2> = out.iter().map(|(k2, _)| *k2).collect();
+    let unused = |r: &&Record| {
+        let stamp = inputs.stamps.get(&r.k2).copied().unwrap_or(inputs.now);
+        older(LastUse::of(r, stamp).time(), inputs.now, inputs.keep)
+    };
+    out.extend(
+        inputs
+            .records
+            .iter()
+            .filter(|r| !live(r) && !gone.contains(&r.k2))
+            .filter(unused)
+            .map(|r| (r.k2, Reason::Expired)),
+    );
     out
-}
-
-fn old_enough(record: &Record, now: SystemTime) -> bool {
-    let created = UNIX_EPOCH + Duration::from_nanos(record.created_ns);
-    now.duration_since(created).is_ok_and(|age| age >= ROOT_TTL)
 }

@@ -1,8 +1,9 @@
 //! Removes superseded unit versions from Cargo `build-dir` trees.
 //!
-//! A unit version is a `build/<pkg>/<hash>/` directory. Versions that differ
-//! only in dependency state form one group. The newest version of each group
-//! stays. Anything that cannot be classified stays.
+//! A unit version is a `build/<pkg>/<hash>/` directory. Cargo before 1.100 spreads it over
+//! `.fingerprint`, `deps`, `examples` and `build`, and each name carries the hash. Versions that
+//! differ only in dependency state form one group. The newest version of each group stays.
+//! Anything that cannot be classified stays.
 
 mod cli;
 mod delete;

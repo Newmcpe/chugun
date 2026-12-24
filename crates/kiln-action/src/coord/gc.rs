@@ -1,4 +1,6 @@
-use std::fs::File;
+use std::fs::{self, File};
+use std::io::ErrorKind;
+use std::time::{Duration, SystemTime};
 
 use super::{Coord, open_lock_file};
 use crate::error::{Context, Result};
@@ -10,7 +12,35 @@ pub struct GcGuard {
     _file: File,
 }
 
+/// The time between two collections that kiln starts by itself.
+const INTERVAL: Duration = Duration::from_hours(1);
+
 impl Coord {
+    /// True when the last claim is old. The caller then starts a collection. A new store waits
+    /// one interval. Two callers can both get true, and the store lock then runs their
+    /// collections one after the other.
+    #[must_use]
+    pub fn claim_collection(&self) -> bool {
+        let stamp = self.root.join("gc.stamp");
+        let now = SystemTime::now();
+        match fs::metadata(&stamp).and_then(|m| m.modified()) {
+            Ok(last) => {
+                now.duration_since(last).is_ok_and(|age| age >= INTERVAL)
+                    && File::options()
+                        .write(true)
+                        .open(&stamp)
+                        .and_then(|file| file.set_modified(now))
+                        .is_ok()
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                // Best effort: without the stamp, the next publish tries again.
+                let _ = File::create(&stamp);
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
     /// Blocks while the collector runs.
     ///
     /// # Errors

@@ -21,6 +21,7 @@ pub enum Event {
     SpecRun,
     SpecSkip,
     SpecCancel,
+    Collected,
 }
 
 impl Event {
@@ -38,6 +39,7 @@ impl Event {
             Self::SpecRun => "spec-run",
             Self::SpecSkip => "spec-skip",
             Self::SpecCancel => "spec-cancel",
+            Self::Collected => "collected",
         }
     }
 }

@@ -1,61 +1,93 @@
-//! Worktree manifests: the roots of store collection. A manifest is one file per worktree
-//! under `<store>/worktrees/`. Each line is a key that a build in that worktree hit or
-//! published, oldest first. The modification time of the file is the time of the last build.
+//! The roots of store collection. Each target directory has one manifest under
+//! `<store>/targets/`. A line names a unit of the directory and the record that the unit came
+//! from, oldest first. A unit that stayed out of the store has a line without a record, which
+//! releases the record before it.
 
-use std::fmt::Write as _;
-use std::fs::{self, File, OpenOptions};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::digest::{Digest, K1};
+use crate::digest::{Digest, K2};
 use crate::error::{Context, Result};
+use crate::hit::replace_file;
+
+/// Cargo writes this file into each target directory before the first compile.
+const CARGO_TAG: &str = "CACHEDIR.TAG";
 
 #[derive(Clone, Debug)]
 pub struct Manifests {
     dir: PathBuf,
 }
 
+/// One compile or hit of a unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Use {
+    /// The dep-info file of the unit, relative to the target directory.
+    pub unit: String,
+    /// `None` when the unit stayed out of the store.
+    pub record: Option<K2>,
+    pub at: SystemTime,
+}
+
 #[derive(Clone, Debug)]
 pub struct Manifest {
     pub file: PathBuf,
-    pub worktree: String,
-    pub modified: SystemTime,
-    pub keys: Vec<K1>,
+    pub target: PathBuf,
+    pub uses: Vec<Use>,
+    /// The units whose dep-info file is in the target directory.
+    pub present: BTreeSet<String>,
+}
+
+/// The records that the target directories hold.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    /// The unit in a target directory came from the record.
+    pub current: BTreeSet<K2>,
+    /// Another version of the unit took the place of the record a short time ago.
+    pub recent: BTreeSet<K2>,
 }
 
 impl Manifests {
     #[must_use]
     pub fn new(store: &Path) -> Self {
         Self {
-            dir: store.join("worktrees"),
+            dir: store.join("targets"),
         }
     }
 
-    /// Appends `k1` to the manifest of `worktree`. The caller holds the shared store lock,
-    /// which keeps the collector from rewriting the file at the same time.
+    /// Records that the unit with the dep-info file `dep_info` came from `record`. The caller
+    /// holds the shared store lock, which keeps the collector from rewriting the manifest.
     ///
     /// # Errors
     /// Returns an error when the manifest cannot be created or written.
-    pub fn record(&self, worktree: &Path, k1: &K1) -> Result<()> {
+    pub fn record(&self, dep_info: &Path, record: Option<&K2>) -> Result<()> {
+        let Some((target, unit)) = split(dep_info) else {
+            return Ok(());
+        };
         fs::create_dir_all(&self.dir).context(self.dir.display())?;
-        let name = Digest::of(worktree.as_os_str().as_encoded_bytes()).to_hex();
+        let name = Digest::of(target.as_os_str().as_encoded_bytes()).to_hex();
         let file = self.dir.join(&name[..32]);
         let mut out = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&file)
             .context(file.display())?;
-        let fresh = out.metadata().context(file.display())?.len() == 0;
-        let line = if fresh {
-            format!("# {}\n{k1}\n", worktree.display())
+        let line = line(&Use {
+            unit: unit.to_owned(),
+            record: record.copied(),
+            at: SystemTime::now(),
+        });
+        let text = if out.metadata().context(file.display())?.len() == 0 {
+            format!("{}{line}", header(target))
         } else {
-            format!("{k1}\n")
+            line
         };
-        out.write_all(line.as_bytes()).context(file.display())
+        out.write_all(text.as_bytes()).context(file.display())
     }
 
-    /// Every manifest that can be read. A line that is not a key is skipped.
+    /// Every manifest that can be read. A line of another shape is skipped.
     #[must_use]
     pub fn read_all(&self) -> Vec<Manifest> {
         let Ok(listing) = fs::read_dir(&self.dir) else {
@@ -66,50 +98,226 @@ impl Manifests {
             .filter_map(|entry| read_manifest(&entry.path()))
             .collect()
     }
+}
 
-    /// Replaces the keys of a manifest and keeps its modification time, so a rewrite does not
-    /// extend the life of the root. The caller holds the exclusive store lock.
+impl Manifest {
+    /// Adds the records that this target directory holds at `now`. A replaced record counts as
+    /// recent for `keep`.
+    pub fn hold(&self, now: SystemTime, keep: Duration, held: &mut Held) {
+        let mut last: BTreeMap<&str, Option<K2>> = BTreeMap::new();
+        for used in &self.uses {
+            let before = last.insert(&used.unit, used.record).flatten();
+            if let Some(before) = before.filter(|b| Some(*b) != used.record)
+                && !older(used.at, now, keep)
+            {
+                held.recent.insert(before);
+            }
+        }
+        let current = last
+            .into_iter()
+            .filter(|(unit, _)| self.present.contains(*unit));
+        held.current
+            .extend(current.filter_map(|(_, record)| record));
+    }
+
+    /// Drops the lines that hold nothing any more, and the file when no line is left. The
+    /// caller holds the exclusive store lock.
     ///
     /// # Errors
-    /// Returns an error when the replacement cannot be written.
-    pub fn rewrite(manifest: &Manifest, keys: &[K1]) -> Result<()> {
-        let tmp = manifest.file.with_extension("rewrite");
-        let mut text = format!("# {}\n", manifest.worktree);
-        for key in keys {
-            let _ = writeln!(text, "{key}");
+    /// Returns an error when the file cannot be replaced or removed.
+    pub fn compact(&self, now: SystemTime, keep: Duration) -> Result<()> {
+        let uses = self.needed(now, keep);
+        if uses.is_empty() {
+            return fs::remove_file(&self.file).context(self.file.display());
         }
-        fs::write(&tmp, text).context(tmp.display())?;
-        let stamped = File::options()
-            .write(true)
-            .open(&tmp)
-            .and_then(|f| f.set_modified(manifest.modified));
-        stamped
-            .and_then(|()| fs::rename(&tmp, &manifest.file))
-            .inspect_err(|_| {
-                let _ = fs::remove_file(&tmp);
-            })
-            .context(manifest.file.display())
+        if uses.len() == self.uses.len() {
+            return Ok(());
+        }
+        let mut text = header(&self.target);
+        text.extend(uses.into_iter().map(line));
+        replace_file(&self.file, text.as_bytes())
+    }
+
+    /// The first line of each run of equal lines of a unit, from the last version that `keep`
+    /// does not cover any more.
+    fn needed(&self, now: SystemTime, keep: Duration) -> Vec<&Use> {
+        let mut runs: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (i, used) in self.uses.iter().enumerate() {
+            let run = runs.entry(&used.unit).or_default();
+            if run
+                .last()
+                .is_none_or(|l| self.uses[*l].record != used.record)
+            {
+                run.push(i);
+            }
+        }
+        let mut lines: Vec<usize> = Vec::new();
+        for (unit, run) in runs {
+            let old = |i: &&usize| older(self.uses[**i].at, now, keep);
+            let first = run.iter().take_while(old).count().saturating_sub(1);
+            // Without its file, a unit holds only the versions that another one replaced.
+            if self.present.contains(unit) || run.len() - first > 1 {
+                lines.extend(&run[first..]);
+            }
+        }
+        lines.sort_unstable();
+        lines.into_iter().map(|i| &self.uses[i]).collect()
     }
 }
 
-fn read_manifest(path: &Path) -> Option<Manifest> {
-    let modified = fs::metadata(path).ok()?.modified().ok()?;
-    let text = fs::read_to_string(path).ok()?;
-    let mut worktree = String::new();
-    let mut keys = Vec::new();
-    for line in text.lines() {
-        if let Some(name) = line.strip_prefix("# ") {
-            if worktree.is_empty() {
-                name.clone_into(&mut worktree);
-            }
-        } else if let Some(digest) = Digest::from_hex(line) {
-            keys.push(K1(digest));
+/// True when `at` is at least `keep` before `now`.
+#[must_use]
+pub fn older(at: SystemTime, now: SystemTime, keep: Duration) -> bool {
+    now.duration_since(at).is_ok_and(|age| age >= keep)
+}
+
+/// The target directory of a dep-info file, and the path of the file in it. Without a tag of
+/// Cargo, the directory of the file stands for the target directory. `None` when a line of a
+/// manifest cannot hold the paths.
+fn split(dep_info: &Path) -> Option<(&Path, &str)> {
+    let dir = dep_info.parent()?;
+    let target = dir
+        .ancestors()
+        .find(|a| a.join(CARGO_TAG).is_file())
+        .unwrap_or(dir);
+    let unit = dep_info.strip_prefix(target).ok()?.to_str()?;
+    let fits = |text: &str| !text.contains('\n');
+    (fits(unit) && target.to_str().is_some_and(fits)).then_some((target, unit))
+}
+
+fn header(target: &Path) -> String {
+    format!("# {}\n", target.display())
+}
+
+fn line(used: &Use) -> String {
+    let at = used
+        .at
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |age| age.as_secs());
+    let record = used
+        .record
+        .map_or_else(|| "-".to_owned(), |k2| k2.to_string());
+    format!("{at} {record} {}\n", used.unit)
+}
+
+fn parse(line: &str) -> Option<Use> {
+    let mut parts = line.splitn(3, ' ');
+    let (at, record, unit) = (parts.next()?, parts.next()?, parts.next()?);
+    Some(Use {
+        unit: unit.to_owned(),
+        record: match record {
+            "-" => None,
+            hex => Some(K2(Digest::from_hex(hex)?)),
+        },
+        at: UNIX_EPOCH.checked_add(Duration::from_secs(at.parse().ok()?))?,
+    })
+}
+
+fn read_manifest(file: &Path) -> Option<Manifest> {
+    let text = fs::read_to_string(file).ok()?;
+    let (first, rest) = text.split_once('\n')?;
+    let target = PathBuf::from(first.strip_prefix("# ")?);
+    let uses: Vec<Use> = rest.lines().filter_map(parse).collect();
+    let units: BTreeSet<&str> = uses.iter().map(|u| u.unit.as_str()).collect();
+    let present = units
+        .into_iter()
+        .filter(|unit| target.join(unit).exists())
+        .map(str::to_owned)
+        .collect();
+    Some(Manifest {
+        file: file.to_path_buf(),
+        target,
+        uses,
+        present,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAY: u64 = 24 * 3600;
+
+    fn k2(name: &str) -> K2 {
+        K2(Digest::of(name.as_bytes()))
+    }
+
+    fn manifest(now: SystemTime, uses: &[(&str, Option<&str>, u64)], present: &[&str]) -> Manifest {
+        Manifest {
+            file: PathBuf::new(),
+            target: PathBuf::new(),
+            uses: uses
+                .iter()
+                .map(|(unit, record, age)| Use {
+                    unit: (*unit).to_owned(),
+                    record: record.map(k2),
+                    at: now - Duration::from_secs(age * DAY),
+                })
+                .collect(),
+            present: present.iter().map(|p| (*p).to_owned()).collect(),
         }
     }
-    Some(Manifest {
-        file: path.to_path_buf(),
-        worktree,
-        modified,
-        keys,
-    })
+
+    fn held(m: &Manifest, now: SystemTime) -> Held {
+        let mut held = Held::default();
+        m.hold(now, Duration::from_secs(3 * DAY), &mut held);
+        held
+    }
+
+    #[test]
+    fn a_unit_holds_its_version_and_for_a_time_the_one_before() {
+        let now = SystemTime::now();
+        let m = manifest(
+            now,
+            &[
+                ("a", Some("a1"), 40),
+                ("b", Some("b1"), 40),
+                ("a", Some("a2"), 9),
+                ("a", None, 1),
+                ("gone", Some("gone"), 0),
+                ("b", Some("b1"), 0),
+            ],
+            &["a", "b"],
+        );
+        let expected = Held {
+            current: BTreeSet::from([k2("b1")]),
+            recent: BTreeSet::from([k2("a2")]),
+        };
+        assert_eq!(held(&m, now), expected);
+    }
+
+    #[test]
+    fn a_compaction_changes_nothing_that_is_held_now_or_later() {
+        let now = SystemTime::now();
+        let keep = Duration::from_secs(3 * DAY);
+        let mut uses = Vec::new();
+        for (i, name) in ["1", "2", "2", "-", "1", "3", "3"].iter().enumerate() {
+            for unit in ["a", "b", "gone"] {
+                let age = 7 - u64::try_from(i).unwrap();
+                uses.push((unit, (*name != "-").then_some(*name), age));
+            }
+        }
+        for cut in 0..=uses.len() {
+            let before = manifest(now, &uses[..cut], &["a", "b"]);
+            let after = Manifest {
+                uses: before.needed(now, keep).into_iter().cloned().collect(),
+                ..before.clone()
+            };
+            for later in 0..5 {
+                let then = now + Duration::from_secs(later * DAY);
+                assert_eq!(held(&before, then), held(&after, then), "{cut} {later}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_reads_back_and_a_unit_name_can_hold_spaces() {
+        let used = Use {
+            unit: "debug/deps/my crate.d".into(),
+            record: Some(k2("x")),
+            at: UNIX_EPOCH + Duration::from_secs(5),
+        };
+        assert_eq!(parse(line(&used).trim_end()), Some(used));
+        assert_eq!(parse("not a line"), None);
+    }
 }

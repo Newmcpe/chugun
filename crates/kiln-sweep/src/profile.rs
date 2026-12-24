@@ -7,10 +7,10 @@ use std::time::{Duration, SystemTime};
 use crate::delete::{purge_trash, remove_empty_trash, remove_version};
 use crate::leases::holds;
 use crate::lock::{ProfileLock, UnitLock, lock_profile, lock_unit};
-use crate::measure::{Size, measure};
+use crate::measure::{Category, Size, measure};
 use crate::plan::{Verdict, plan};
 use crate::report::{Bucket, LockState, ProfileReport, TargetReport};
-use crate::scan::{Version, scan};
+use crate::scan::{Version, abandoned, scan};
 
 const MAX_DEPTH: usize = 3;
 const NON_PROFILE_DIRS: [&str; 8] = [
@@ -35,7 +35,6 @@ pub(crate) fn sweep_target(target: &Path, options: Options<'_>) -> TargetReport 
     let mut report = TargetReport {
         path: target.to_path_buf(),
         profiles: Vec::new(),
-        legacy_profiles: Vec::new(),
         skipped_locked: false,
         error: None,
     };
@@ -45,14 +44,7 @@ pub(crate) fn sweep_target(target: &Path, options: Options<'_>) -> TargetReport 
         return report;
     }
     found.sort();
-    let mut probed = Vec::new();
-    for profile in found {
-        if profile.join(".fingerprint").exists() {
-            report.legacy_profiles.push(profile);
-        } else {
-            probed.push(Probed::new(profile));
-        }
-    }
+    let probed: Vec<Probed> = found.into_iter().map(Probed::new).collect();
     let mut options = options;
     if options.delete && probed.iter().any(|p| p.lock == LockState::Held) {
         report.skipped_locked = true;
@@ -152,7 +144,12 @@ fn fill(
             Verdict::TooYoung => &mut report.too_young,
             Verdict::Unclassified => &mut report.unclassified,
         };
-        let breakdown = measure(&version.dir, version.is_test(), &mut seen)?;
+        let breakdown = measure(
+            &version.base,
+            &version.paths,
+            version.executable(),
+            &mut seen,
+        )?;
         let mut size = Size::default();
         for (category, part) in breakdown {
             size.add(part);
@@ -165,8 +162,25 @@ fn fill(
             reclaim_sizes.push((i, size));
         }
     }
+    let mut states = Vec::new();
+    for (state, changed) in abandoned(path, &versions)? {
+        if now.duration_since(changed).unwrap_or_default() < options.min_age {
+            continue;
+        }
+        let paths = [state];
+        let mut size = Size::default();
+        for (category, part) in measure(path, &paths, Category::Other, &mut seen)? {
+            size.add(part);
+            report.categories.entry(category).or_default().add(part);
+        }
+        report.abandoned.add(size);
+        states.extend(paths);
+    }
     if let (true, Some(_files)) = (options.delete, guard) {
         delete_all(report, path, &versions, &reclaim_sizes, options.leased)?;
+        for state in states {
+            fs::remove_dir_all(state)?;
+        }
     }
     Ok(())
 }
@@ -180,18 +194,19 @@ fn delete_all(
 ) -> io::Result<()> {
     purge_trash(profile)?;
     for &(i, size) in reclaim {
-        if holds(leased, &versions[i].dir) {
+        let unit = &versions[i];
+        if unit.paths.iter().any(|path| holds(leased, path)) {
             report.unit_locked.add(size);
             continue;
         }
-        let _unit_guard = match lock_unit(&versions[i].dir)? {
+        let _unit_guard = match lock_unit(&unit.paths[0])? {
             UnitLock::Acquired(file) => file,
             UnitLock::Busy => {
                 report.unit_locked.add(size);
                 continue;
             }
         };
-        remove_version(profile, &versions[i])?;
+        remove_version(profile, unit)?;
         report.deleted.add(size);
     }
     remove_empty_trash(profile)

@@ -1,47 +1,37 @@
+use std::path::Path;
 use std::process::ExitCode;
 
+use kiln_action::log::{Event, Log};
 use kiln_action::services::store_root;
 
 use crate::collect::{Options, collect};
-use crate::plan::Cap;
-
-const GIB: u64 = 1 << 30;
-const DEFAULT_CAP_GIB: u64 = 100;
-const DEFAULT_FLOOR_GIB: u64 = 20;
+use crate::config::Config;
 
 const HELP: &str = "\
-Usage: kiln gc [--delete --yes] [--evict-expired] [--json]
+Usage: kiln gc [--delete --yes] [--json]
 
-Deletes superseded records of executables and the store blobs that no record names.
-Never deletes a record or a blob that a live session leases or that an unexpired worktree
-holds. A worktree with no kiln build for 14 days stops holding records.
+Deletes the records that nothing uses and the store blobs that no record names. A record is
+in use while a target directory has a unit that came from it, or while a build runs with it.
+kiln does this by itself after a build, at most once per hour.
 
-  --delete         Delete; without it the command prints a report and deletes nothing
-  --yes            Required with --delete
-  --evict-expired  Also delete records older than 14 days that no worktree and no lease holds
-  --json           Print machine-readable output
+  --delete  Delete; without it the command prints a report and deletes nothing
+  --yes     Required with --delete
+  --json    Print machine-readable output
 
-When the records hold more than KILN_STORE_CAP_GB GiB (default 100), or the volume has
-less than KILN_STORE_FLOOR_GB GiB free (default 20), the command also deletes records
-that no live session leases, least recently hit first, until both limits hold. A
-worktree does not keep a record from this eviction.
+Settings, in ~/.config/kiln/config.toml (or the file that KILN_CONFIG names):
+
+  auto = true      Collect in the background after builds
+  keep_days = 3    Days that an unused or replaced record stays
+  cap_gb = 100     Size limit of the store in GiB
+  floor_gb = 20    Free space that the volume of the store keeps, in GiB
+
+Above the cap, or below the floor, the least recently used records go before their time.
+KILN_STORE_CAP_GB and KILN_STORE_FLOOR_GB replace the two limits of the file.
 ";
-
-fn gib_from_env(name: &str, default: u64) -> Result<u64, String> {
-    match std::env::var(name) {
-        Err(_) => Ok(default.saturating_mul(GIB)),
-        Ok(text) => text
-            .trim()
-            .parse::<u64>()
-            .map(|n| n.saturating_mul(GIB))
-            .map_err(|_| format!("{name} must be a whole number of GiB, not `{text}`")),
-    }
-}
 
 pub fn main(args: &[String]) -> ExitCode {
     let mut delete = false;
     let mut yes = false;
-    let mut evict_expired = false;
     let mut json = false;
     for arg in args {
         match arg.as_str() {
@@ -49,9 +39,9 @@ pub fn main(args: &[String]) -> ExitCode {
                 print!("{HELP}");
                 return ExitCode::SUCCESS;
             }
+            "--auto" => return auto(),
             "--delete" => delete = true,
             "--yes" | "-y" => yes = true,
-            "--evict-expired" => evict_expired = true,
             "--json" => json = true,
             other => {
                 eprintln!("kiln gc: unknown argument `{other}`\n\n{HELP}");
@@ -63,26 +53,18 @@ pub fn main(args: &[String]) -> ExitCode {
         eprintln!("kiln gc: --delete needs --yes");
         return ExitCode::from(2);
     }
-    let cap = match (
-        gib_from_env("KILN_STORE_CAP_GB", DEFAULT_CAP_GIB),
-        gib_from_env("KILN_STORE_FLOOR_GB", DEFAULT_FLOOR_GIB),
-    ) {
-        (Ok(store), Ok(floor)) => Cap { store, floor },
-        (Err(e), _) | (_, Err(e)) => {
+    let config = match Config::load() {
+        Ok(config) => config,
+        Err(e) => {
             eprintln!("kiln gc: {e}");
             return ExitCode::from(2);
         }
     };
-    let result = store_root().and_then(|root| {
-        collect(
-            &root,
-            Options {
-                apply: delete,
-                evict_expired,
-                cap,
-            },
-        )
-    });
+    let options = Options {
+        apply: delete,
+        ..report_only(&config)
+    };
+    let result = store_root().and_then(|root| collect(&root, options));
     match result {
         Ok(report) if json => {
             println!(
@@ -100,4 +82,46 @@ pub fn main(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The limits of the user, for a run that only reports.
+fn report_only(config: &Config) -> Options {
+    Options {
+        apply: false,
+        keep: config.keep(),
+        cap: config.cap(),
+    }
+}
+
+/// The collection that a build starts in the background. The log of the store gets its result.
+fn auto() -> ExitCode {
+    let Ok(root) = store_root() else {
+        return ExitCode::FAILURE;
+    };
+    let result = Config::load().and_then(|config| {
+        if config.auto {
+            run_logged(&root, &config)
+        } else {
+            Ok(())
+        }
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            Log::new(Some(&root)).event(Event::Collected, "gc", &format_args!("failed: {e}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_logged(root: &Path, config: &Config) -> Result<(), String> {
+    let options = Options {
+        apply: true,
+        ..report_only(config)
+    };
+    let report = collect(root, options).map_err(|e| e.to_string())?;
+    let blobs = report.reclaimed_total();
+    let detail = format!("blobs={} bytes={}", blobs.count, blobs.size.physical);
+    Log::new(Some(root)).event(Event::Collected, "gc", &detail);
+    Ok(())
 }

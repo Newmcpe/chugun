@@ -38,7 +38,8 @@ mod keep_rule {
                 .map(|(i, (pkg, identity, age))| Version {
                     pkg: pkg.to_string(),
                     hash: format!("{i:016x}"),
-                    dir: PathBuf::new(),
+                    paths: Vec::new(),
+                    base: PathBuf::new(),
                     identity: identity.map(|(stem, key, deps)| Identity {
                         stem: STEMS[stem].to_owned(),
                         key: key.to_string(),

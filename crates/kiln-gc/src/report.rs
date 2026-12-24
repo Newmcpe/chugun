@@ -47,7 +47,6 @@ impl Bucket {
 #[derive(Debug)]
 pub(crate) struct Report {
     pub apply: bool,
-    pub evict_expired: bool,
     pub store_before: Size,
     pub store_after: Option<Size>,
     pub records: BTreeMap<Reason, Bucket>,
@@ -55,8 +54,7 @@ pub(crate) struct Report {
     pub stale: Bucket,
     pub leased: usize,
     pub rooted: usize,
-    pub manifests_live: usize,
-    pub manifests_expired: usize,
+    pub targets: usize,
     pub unreadable_records: usize,
     pub opaque_records: usize,
     pub cap: Option<CapReport>,
@@ -74,10 +72,9 @@ pub(crate) struct CapReport {
 
 impl Report {
     #[must_use]
-    pub fn new(apply: bool, evict_expired: bool) -> Self {
+    pub fn new(apply: bool) -> Self {
         Self {
             apply,
-            evict_expired,
             store_before: Size::default(),
             store_after: None,
             records: BTreeMap::new(),
@@ -85,8 +82,7 @@ impl Report {
             stale: Bucket::default(),
             leased: 0,
             rooted: 0,
-            manifests_live: 0,
-            manifests_expired: 0,
+            targets: 0,
             unreadable_records: 0,
             opaque_records: 0,
             cap: None,
@@ -119,7 +115,6 @@ impl Report {
             .collect();
         json!({
             "mode": if self.apply { "delete" } else { "report" },
-            "evict_expired": self.evict_expired,
             "store_before": size(self.store_before),
             "store_after": self.store_after.map(size),
             "records": records,
@@ -128,7 +123,7 @@ impl Report {
             "stale_staging": bucket(&self.stale),
             "leased_keys": self.leased,
             "rooted_keys": self.rooted,
-            "manifests": {"live": self.manifests_live, "expired": self.manifests_expired},
+            "targets": self.targets,
             "unreadable_records": self.unreadable_records,
             "opaque_records": self.opaque_records,
             "blob_sweep_skipped": self.unreadable_records > 0,
@@ -185,8 +180,8 @@ impl Report {
         }
         let _ = writeln!(
             out,
-            "held by {} leased and {} rooted keys; {} live and {} expired worktree manifests",
-            self.leased, self.rooted, self.manifests_live, self.manifests_expired
+            "held: {} keys by live sessions, {} keys by {} target directories",
+            self.leased, self.rooted, self.targets
         );
         if let Some(c) = self.cap {
             let _ = writeln!(

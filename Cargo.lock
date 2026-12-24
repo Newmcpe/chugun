@@ -237,8 +237,10 @@ dependencies = [
  "kiln-store",
  "proptest",
  "rustix",
+ "serde",
  "serde_json",
  "tempfile",
+ "toml",
 ]
 
 [[package]]
