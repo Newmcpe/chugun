@@ -53,6 +53,12 @@ impl From<kiln_action::error::Error> for SessionError {
     }
 }
 
+impl From<index::IndexError> for SessionError {
+    fn from(e: index::IndexError) -> Self {
+        Self(e.to_string())
+    }
+}
+
 type Result<T> = std::result::Result<T, SessionError>;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -89,7 +95,7 @@ impl Workspace {
     #[must_use]
     pub fn at(root: PathBuf, services: &Services) -> Self {
         let root = fs::canonicalize(&root).unwrap_or(root);
-        let key = Digest::of(root.as_os_str().as_encoded_bytes()).to_hex()[..16].to_owned();
+        let key = Digest::of(root.as_os_str().as_encoded_bytes()).short::<8>();
         let state = services.root.join("rx").join(&key);
         Self { root, state, key }
     }
@@ -166,7 +172,7 @@ pub fn label(facts: &Facts) -> String {
         "{}:{}:{}",
         facts.header.crate_name,
         facts.header.unit.text(),
-        &h.finish().to_hex()[..8]
+        h.finish().short::<4>()
     )
 }
 
@@ -378,7 +384,7 @@ pub fn ensure_index(services: &Services, ws: &Workspace, units: &[LoadedUnit]) -
         .iter()
         .map(|u| facts_of(services, u))
         .collect::<Result<_>>()?;
-    write_atomic(&path, &index::build(&facts))?;
+    write_atomic(&path, &index::build(&facts)?)?;
     if let Ok(listing) = fs::read_dir(&ws.state) {
         for entry in listing.flatten() {
             let file = entry.file_name();

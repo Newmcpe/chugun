@@ -59,12 +59,11 @@ impl Coord {
     }
 
     fn key_file(&self, dir: &str, k1: &K1, extension: &str) -> PathBuf {
-        let hex = k1.to_string();
-        let (prefix, rest) = hex.split_at(2);
+        let (shard, name) = k1.0.shard();
         self.root
             .join(dir)
-            .join(prefix)
-            .join(format!("{rest}.{extension}"))
+            .join(shard)
+            .join(format!("{name}.{extension}"))
     }
 }
 

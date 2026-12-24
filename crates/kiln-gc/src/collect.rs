@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use kiln_action::coord::{Coord, trace};
 use kiln_action::digest::{Digest, K1};
 use kiln_action::error::{Context, Result};
+use kiln_action::files::present;
 use kiln_action::record::{ActionCache, Record, Scan};
 use kiln_action::worktree::{Held, Manifests, older};
 use kiln_store::{ContentKey, Store, Verify};
@@ -119,13 +120,7 @@ impl Run {
         self.report.unreadable_records = scan.unreadable;
         self.report.opaque_records = scan.opaque.len();
 
-        let by_k2: BTreeMap<_, usize> = scan
-            .records
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.k2, i))
-            .collect();
-        let mut doomed: Vec<(Entry, Reason)> = plan::plan(&Inputs {
+        let mut doomed: BTreeMap<Entry<'_>, Reason> = plan::plan(&Inputs {
             records: &scan.records,
             stamps: &scan.stamps,
             held: &roots,
@@ -134,17 +129,16 @@ impl Run {
             keep: options.keep,
         })
         .into_iter()
-        .filter_map(|(k2, reason)| Some((Entry::Record(*by_k2.get(&k2)?), reason)))
+        .map(|(k2, reason)| (Entry::Record(k2), reason))
         .collect();
         doomed.extend(
             scan.opaque
                 .iter()
-                .enumerate()
-                .filter(|(_, o)| {
+                .filter(|o| {
                     o.k1.is_some_and(|k| !leased.contains(&k))
                         && older(o.modified, now, options.keep.max(FOREIGN))
                 })
-                .map(|(i, _)| (Entry::Opaque(i), Reason::Expired)),
+                .map(|o| (Entry::Opaque(&o.path), Reason::Expired)),
         );
         let sizes = if scan.unreadable == 0 {
             Some(self.blob_sizes()?)
@@ -169,11 +163,11 @@ impl Run {
             .collect();
         self.sweep_exec(&execs, &exec_leased, &live)?;
         if options.apply {
-            clean_stale(self.store.root(), &mut self.report);
+            clean_stale(self.store.root(), &mut self.report)?;
             for manifest in &manifests {
                 manifest.compact(now, options.keep)?;
             }
-            self.prune_facts(&kept, now);
+            self.prune_facts(&kept, now)?;
         }
         Ok(())
     }
@@ -192,19 +186,18 @@ impl Run {
 
     /// The holders that go so that the store fits under its cap and the disk keeps its floor
     /// of free space, after the deletes of `doomed`.
-    fn plan_eviction(
+    fn plan_eviction<'a>(
         &mut self,
-        scan: &Scan,
-        doomed: &[(Entry, Reason)],
+        scan: &'a Scan,
+        doomed: &BTreeMap<Entry<'_>, Reason>,
         sizes: &BTreeMap<ContentKey, u64>,
         leased: &BTreeSet<K1>,
         roots: &Held,
         cap: Cap,
-    ) -> Result<Vec<Entry>> {
-        let gone: BTreeSet<Entry> = doomed.iter().map(|(e, _)| *e).collect();
-        let holders: Vec<Holder> = holders(scan, roots)
+    ) -> Result<Vec<Entry<'a>>> {
+        let holders: Vec<Holder<'_>> = holders(scan, roots)
             .into_iter()
-            .filter(|h| !gone.contains(&h.id))
+            .filter(|h| !doomed.contains_key(&h.id))
             .collect();
         let named: BTreeSet<&ContentKey> = holders.iter().flat_map(|h| &h.blobs).collect();
         let unnamed: u64 = sizes
@@ -228,65 +221,49 @@ impl Run {
     }
 
     /// Deletes the doomed records and opaque files, and returns what stays.
-    fn delete_entries(&mut self, scan: &Scan, doomed: &[(Entry, Reason)]) -> Result<Kept> {
-        let gone: BTreeMap<Entry, Reason> = doomed.iter().copied().collect();
-        let mut remaining: BTreeMap<K1, usize> = BTreeMap::new();
-        for entry in entries(scan).filter(|e| !gone.contains_key(e)) {
-            if let Some(k1) = k1_of(scan, entry) {
-                *remaining.entry(k1).or_default() += 1;
-            }
-        }
-        let mut evicted_keys = BTreeSet::new();
-        let mut last: BTreeSet<K1> = BTreeSet::new();
-        for (entry, reason) in &gone {
-            match *entry {
-                Entry::Record(i) => {
-                    let record = &scan.records[i];
-                    if self.report.apply {
-                        self.actions.remove(&record.k1, &record.k2)?;
-                    }
-                }
-                Entry::Opaque(i) => {
-                    if self.report.apply {
-                        self.actions.remove_opaque(&scan.opaque[i])?;
-                    }
-                }
+    fn delete_entries(
+        &mut self,
+        scan: &Scan,
+        doomed: &BTreeMap<Entry<'_>, Reason>,
+    ) -> Result<Kept> {
+        let mut kept = Kept::default();
+        let mut remaining: BTreeSet<K1> = BTreeSet::new();
+        // The keys that lost an entry, with true when an eviction took one.
+        let mut lost: BTreeMap<K1, bool> = BTreeMap::new();
+        for record in &scan.records {
+            let Some(reason) = doomed.get(&Entry::Record(record.k2)) else {
+                remaining.insert(record.k1);
+                kept.records.push(record.clone());
+                continue;
+            };
+            if self.report.apply {
+                self.actions.remove(&record.k1, &record.k2)?;
             }
             self.report.records.entry(*reason).or_default().count += 1;
-            if let Some(k1) = k1_of(scan, *entry) {
-                if *reason == Reason::Evicted {
-                    evicted_keys.insert(k1);
-                }
-                if !remaining.contains_key(&k1) {
-                    last.insert(k1);
-                }
+            *lost.entry(record.k1).or_default() |= *reason == Reason::Evicted;
+        }
+        for file in &scan.opaque {
+            let Some(reason) = doomed.get(&Entry::Opaque(&file.path)) else {
+                remaining.extend(file.k1);
+                kept.opaque_blobs.extend(&file.blobs);
+                continue;
+            };
+            if self.report.apply {
+                self.actions.remove_opaque(file)?;
+            }
+            self.report.records.entry(*reason).or_default().count += 1;
+            if let Some(k1) = file.k1 {
+                *lost.entry(k1).or_default() |= *reason == Reason::Evicted;
             }
         }
-        for k1 in last {
-            if evicted_keys.contains(&k1) {
+        for (k1, evicted) in lost.iter().filter(|(k1, _)| !remaining.contains(k1)) {
+            if *evicted {
                 self.say(format_args!("evict {k1}"));
             } else {
                 self.say(format_args!("delrec {k1}"));
             }
         }
-        let records = scan
-            .records
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !gone.contains_key(&Entry::Record(*i)))
-            .map(|(_, r)| r.clone())
-            .collect();
-        let opaque_blobs = scan
-            .opaque
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !gone.contains_key(&Entry::Opaque(*i)))
-            .flat_map(|(_, o)| o.blobs.iter().copied())
-            .collect();
-        Ok(Kept {
-            records,
-            opaque_blobs,
-        })
+        Ok(kept)
     }
 
     /// An exec clone lives while a session leases its directory or a held record names its blob.
@@ -317,7 +294,7 @@ impl Run {
     }
 
     /// Removes the old stat entries, and the old lineage of libraries that no record delivers.
-    fn prune_facts(&mut self, kept: &Kept, now: SystemTime) {
+    fn prune_facts(&mut self, kept: &Kept, now: SystemTime) -> Result<()> {
         let delivered: BTreeSet<String> = kept
             .records
             .iter()
@@ -335,8 +312,9 @@ impl Run {
                 let name = entry.file_name();
                 let library = name.to_string_lossy();
                 let library = library.split('.').next().unwrap_or_default();
-                // korsai-ignore[silent-error]: another collection removed the entry after the listing
-                let Ok(meta) = entry.metadata() else {
+                // Another process can remove the entry after the listing.
+                let meta = present(entry.metadata()).context(entry.path().display())?;
+                let Some(meta) = meta else {
                     continue;
                 };
                 let old = meta.modified().is_ok_and(|at| older(at, now, FACT));
@@ -349,12 +327,13 @@ impl Run {
                 }
             }
         }
+        Ok(())
     }
 
     fn sweep_blobs(
         &mut self,
         scan: &Scan,
-        doomed: &[(Entry, Reason)],
+        doomed: &BTreeMap<Entry<'_>, Reason>,
         kept: &Kept,
         sizes: &BTreeMap<ContentKey, u64>,
     ) -> Result<()> {
@@ -365,11 +344,8 @@ impl Run {
             .chain(kept.opaque_blobs.iter().copied())
             .collect();
         let mut kinds: BTreeMap<ContentKey, Kind> = BTreeMap::new();
-        for (entry, _) in doomed {
-            let Entry::Record(i) = entry else {
-                continue;
-            };
-            let record = &scan.records[*i];
+        let gone = |r: &&Record| doomed.contains_key(&Entry::Record(r.k2));
+        for record in scan.records.iter().filter(gone) {
             for output in &record.outputs {
                 kinds.insert(output.blob.0, Kind::Role(output.role.as_str().to_owned()));
             }
@@ -401,34 +377,22 @@ impl Run {
     }
 }
 
+#[derive(Default)]
 struct Kept {
     records: Vec<Record>,
     opaque_blobs: BTreeSet<ContentKey>,
 }
 
-fn entries(scan: &Scan) -> impl Iterator<Item = Entry> {
-    (0..scan.records.len())
-        .map(Entry::Record)
-        .chain((0..scan.opaque.len()).map(Entry::Opaque))
-}
-
-fn k1_of(scan: &Scan, entry: Entry) -> Option<K1> {
-    match entry {
-        Entry::Record(i) => Some(scan.records[i].k1),
-        Entry::Opaque(i) => scan.opaque[i].k1,
-    }
-}
-
-fn holders(scan: &Scan, roots: &Held) -> Vec<Holder> {
-    let records = scan.records.iter().enumerate().map(|(i, r)| Holder {
-        id: Entry::Record(i),
+fn holders<'a>(scan: &'a Scan, roots: &Held) -> Vec<Holder<'a>> {
+    let records = scan.records.iter().map(|r| Holder {
+        id: Entry::Record(r.k2),
         k1: Some(r.k1),
         blobs: blobs_of(r),
         in_use: roots.current.contains(&r.k2),
         last_use: LastUse::of(r, scan.stamps.get(&r.k2).copied().unwrap_or(UNIX_EPOCH)),
     });
-    let opaque = scan.opaque.iter().enumerate().map(|(i, o)| Holder {
-        id: Entry::Opaque(i),
+    let opaque = scan.opaque.iter().map(|o| Holder {
+        id: Entry::Opaque(&o.path),
         k1: o.k1,
         blobs: o.blobs.iter().copied().collect(),
         in_use: false,
@@ -500,14 +464,15 @@ fn join(keys: &BTreeSet<K1>) -> String {
         .join(" ")
 }
 
-fn clean_stale(root: &Path, report: &mut Report) {
+fn clean_stale(root: &Path, report: &mut Report) -> Result<()> {
     for dir in ["staging", "tmp"] {
         let Ok(entries) = fs::read_dir(root.join(dir)) else {
             continue;
         };
         for entry in entries.flatten() {
-            // korsai-ignore[silent-error]: the owner removed its staging entry between the listing and this call
-            let Ok(meta) = entry.metadata() else {
+            // The owner can remove its staging entry after the listing.
+            let meta = present(entry.metadata()).context(entry.path().display())?;
+            let Some(meta) = meta else {
                 continue;
             };
             let old = meta
@@ -518,19 +483,20 @@ fn clean_stale(root: &Path, report: &mut Report) {
             if !old {
                 continue;
             }
-            let size = size::tree(&entry.path()).unwrap_or_default();
+            let size = if meta.is_dir() {
+                size::tree(&entry.path()).context(entry.path().display())?
+            } else {
+                Size::of(&meta)
+            };
             let gone = if meta.is_dir() {
                 fs::remove_dir_all(entry.path())
             } else {
                 fs::remove_file(entry.path())
             };
             if gone.is_ok() {
-                let total = size.apparent.max(Size::of(&meta).apparent);
-                report.stale.add(Size {
-                    apparent: total,
-                    physical: size.physical.max(Size::of(&meta).physical),
-                });
+                report.stale.add(size);
             }
         }
     }
+    Ok(())
 }

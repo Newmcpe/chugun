@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::thread;
 
@@ -93,27 +93,32 @@ fn run(
 }
 
 fn forward<W: Write>(
-    mut from: impl Read,
+    from: impl Read,
     mut to: Option<W>,
     before_line: &dyn Fn(&[u8]),
 ) -> Option<Vec<u8>> {
+    let mut from = BufReader::new(from);
     let mut seen = Vec::new();
-    let mut line_start = 0;
-    let mut buf = [0u8; 8192];
+    let mut line = Vec::new();
     loop {
-        let n = from.read(&mut buf).ok()?;
-        if n == 0 {
+        let chunk = from.fill_buf().ok()?;
+        if chunk.is_empty() {
             return Some(seen);
         }
-        seen.extend_from_slice(&buf[..n]);
-        while let Some(end) = memchr::memchr(b'\n', &seen[line_start..]) {
-            before_line(&seen[line_start..line_start + end]);
-            line_start += end + 1;
+        seen.extend_from_slice(chunk);
+        for part in chunk.split_inclusive(|b| *b == b'\n') {
+            line.extend_from_slice(part);
+            if let Some(whole) = line.strip_suffix(b"\n") {
+                before_line(whole);
+                line.clear();
+            }
         }
         if let Some(to) = to.as_mut() {
             // Best effort: a closed terminal must not lose the captured bytes.
-            let _ = to.write_all(&buf[..n]).and_then(|()| to.flush());
+            let _ = to.write_all(chunk).and_then(|()| to.flush());
         }
+        let taken = chunk.len();
+        from.consume(taken);
     }
 }
 

@@ -1,9 +1,9 @@
-use std::collections::HashMap;
 use std::mem;
 
+use kiln_facts::codec::TooLong;
 use kiln_facts::model::{
-    DefKind, DefRow, ImplRow, MacroKind, MacroRow, NONE, Names, TypeKind, TypeRow, UseKind, UseRow,
-    Vis,
+    DefKind, DefRow, Facts, ImplRow, MacroKind, MacroRow, NONE, Names, TypeKind, TypeRow, UseKind,
+    UseRow, Vis,
 };
 use rustc_hir::intravisit::{self, Visitor};
 use rustc_hir::{self as hir, ExprKind, HirId, ItemKind, PatKind};
@@ -17,20 +17,18 @@ use crate::keys::{def_key, kind_of, local_key, type_text, vis_of};
 use crate::resolve::{
     Target, expr_sites, is_ident_span, item_use_sites, macro_call_site, pat_sites, path_sites,
 };
+use crate::table::Table;
 
 pub struct Ide<'tcx, 'f> {
     tcx: TyCtxt<'tcx>,
     typeck: Option<&'tcx TypeckResults<'tcx>>,
     pub files: &'f mut Files<'tcx>,
     pub names: &'f mut Names,
-    pub defs: Vec<DefRow>,
-    def_index: HashMap<Target, u32>,
-    pub uses: Vec<UseRow>,
-    pub types: Vec<TypeRow>,
-    type_index: HashMap<(u32, u32, u32), usize>,
-    pub impls: Vec<ImplRow>,
-    pub macros: Vec<MacroRow>,
-    macro_index: HashMap<(u32, u32, u32), usize>,
+    defs: Table<Target, DefRow>,
+    uses: Vec<UseRow>,
+    types: Table<(u32, u32, u32), TypeRow>,
+    impls: Vec<ImplRow>,
+    macros: Table<(u32, u32, u32), MacroRow>,
     ctx: UseKind,
     impl_header: Option<HirId>,
 }
@@ -42,14 +40,11 @@ impl<'tcx, 'f> Ide<'tcx, 'f> {
             typeck: None,
             files,
             names,
-            defs: Vec::new(),
-            def_index: HashMap::new(),
+            defs: Table::new(),
             uses: Vec::new(),
-            types: Vec::new(),
-            type_index: HashMap::new(),
+            types: Table::new(),
             impls: Vec::new(),
-            macros: Vec::new(),
-            macro_index: HashMap::new(),
+            macros: Table::new(),
             ctx: UseKind::Read,
             impl_header: None,
         }
@@ -58,58 +53,38 @@ impl<'tcx, 'f> Ide<'tcx, 'f> {
     pub fn run(&mut self) {
         let tcx = self.tcx;
         for local in tcx.hir_crate_items(()).definitions() {
-            let _ = self.ensure(Target::Def(local.to_def_id()));
+            self.ensure(Target::Def(local.to_def_id()));
         }
         tcx.hir_walk_toplevel_module(self);
     }
 
-    fn ensure(&mut self, target: Target) -> u32 {
-        if let Some(id) = self.def_index.get(&target) {
-            return *id;
-        }
+    /// Moves the rows into `facts`.
+    ///
+    /// # Errors
+    /// Returns an error when a table has too many rows.
+    pub fn finish(self, facts: &mut Facts) -> Result<(), TooLong> {
+        facts.defs = self.defs.into_rows()?;
+        facts.uses = self.uses;
+        facts.types = self.types.into_rows()?;
+        facts.impls = self.impls;
+        facts.macros = self.macros.into_rows()?;
+        Ok(())
+    }
+
+    fn def(&mut self, target: Target) -> (u32, &mut DefRow) {
         let tcx = self.tcx;
-        let (key, name, kind, vis, span) = match target {
-            Target::Def(did) => {
-                let kind = kind_of(tcx, did).unwrap_or(DefKind::Other);
-                let name = tcx
-                    .opt_item_name(did)
-                    .map_or_else(|| tcx.crate_name(did.krate).to_string(), |n| n.to_string());
-                (
-                    def_key(tcx, did),
-                    name,
-                    kind,
-                    vis_of(tcx, did, kind),
-                    tcx.def_ident_span(did).filter(|s| is_ident_span(tcx, *s)),
-                )
-            }
-            Target::Local(id) => (
-                local_key(tcx, id),
-                tcx.hir_name(id).to_string(),
-                DefKind::Local,
-                Vis::Private,
-                None,
-            ),
-        };
-        let loc = span.and_then(|s| self.files.loc(s));
-        let row = DefRow {
-            key: self.names.intern(&key),
-            name: self.names.intern(&name),
-            kind,
-            vis,
-            file: loc.as_ref().map_or(NONE, |l| l.file),
-            lo: loc.as_ref().map_or(0, |l| l.lo),
-            hi: loc.as_ref().map_or(0, |l| l.hi),
-        };
-        let id = u32::try_from(self.defs.len()).expect("fewer than 2^32 definitions");
-        self.defs.push(row);
-        self.def_index.insert(target, id);
-        id
+        self.defs
+            .row(target, || describe(tcx, target, self.files, self.names))
+    }
+
+    fn ensure(&mut self, target: Target) -> u32 {
+        self.def(target).0
     }
 
     fn set_span(&mut self, target: Target, span: Span) {
-        let id = self.ensure(target);
-        if let Some(loc) = self.files.loc(span) {
-            let row = &mut self.defs[id as usize];
+        let loc = self.files.loc(span);
+        let (_, row) = self.def(target);
+        if let Some(loc) = loc {
             row.file = loc.file;
             row.lo = loc.lo;
             row.hi = loc.hi;
@@ -128,20 +103,15 @@ impl<'tcx, 'f> Ide<'tcx, 'f> {
             RMacro::Attr => MacroKind::Attr,
             RMacro::Derive => MacroKind::Derive,
         };
-        let index = *self
-            .macro_index
-            .entry((loc.file, loc.lo, loc.hi))
-            .or_insert_with(|| {
-                self.macros.push(MacroRow {
-                    file: loc.file,
-                    lo: loc.lo,
-                    hi: loc.hi,
-                    kind,
-                    suppressed: 0,
-                });
-                self.macros.len() - 1
-            });
-        self.macros[index].suppressed += 1;
+        let new = MacroRow {
+            file: loc.file,
+            lo: loc.lo,
+            hi: loc.hi,
+            kind,
+            suppressed: 0,
+        };
+        let (_, row) = self.macros.row((loc.file, loc.lo, loc.hi), || new);
+        row.suppressed += 1;
     }
 
     fn record_use(&mut self, span: Span, target: Target, kind: UseKind) {
@@ -168,20 +138,16 @@ impl<'tcx, 'f> Ide<'tcx, 'f> {
             return;
         };
         let Some(ty) = ty else { return };
-        let row = TypeRow {
+        let new = || TypeRow {
             file: loc.file,
             lo: loc.lo,
             hi: loc.hi,
-            ty: self.names.intern(&type_text(ty)),
+            ty: NONE,
             kind,
         };
-        if let Some(i) = self.type_index.get(&(loc.file, loc.lo, loc.hi)) {
-            self.types[*i] = row;
-        } else {
-            self.type_index
-                .insert((loc.file, loc.lo, loc.hi), self.types.len());
-            self.types.push(row);
-        }
+        let (_, row) = self.types.row((loc.file, loc.lo, loc.hi), new);
+        row.ty = self.names.intern(&type_text(ty));
+        row.kind = kind;
     }
 
     fn trait_name(&mut self, item: &hir::Item<'tcx>) -> u32 {
@@ -194,6 +160,41 @@ impl<'tcx, 'f> Ide<'tcx, 'f> {
             }
             None => NONE,
         }
+    }
+}
+
+fn describe(tcx: TyCtxt<'_>, target: Target, files: &mut Files<'_>, names: &mut Names) -> DefRow {
+    let (key, name, kind, vis, span) = match target {
+        Target::Def(did) => {
+            let kind = kind_of(tcx, did).unwrap_or(DefKind::Other);
+            let name = tcx
+                .opt_item_name(did)
+                .map_or_else(|| tcx.crate_name(did.krate).to_string(), |n| n.to_string());
+            (
+                def_key(tcx, did),
+                name,
+                kind,
+                vis_of(tcx, did, kind),
+                tcx.def_ident_span(did).filter(|s| is_ident_span(tcx, *s)),
+            )
+        }
+        Target::Local(id) => (
+            local_key(tcx, id),
+            tcx.hir_name(id).to_string(),
+            DefKind::Local,
+            Vis::Private,
+            None,
+        ),
+    };
+    let loc = span.and_then(|s| files.loc(s));
+    DefRow {
+        key: names.intern(&key),
+        name: names.intern(&name),
+        kind,
+        vis,
+        file: loc.as_ref().map_or(NONE, |l| l.file),
+        lo: loc.as_ref().map_or(0, |l| l.lo),
+        hi: loc.as_ref().map_or(0, |l| l.hi),
     }
 }
 
@@ -310,8 +311,8 @@ impl<'tcx> Visitor<'tcx> for Ide<'tcx, '_> {
             self.record_type(pat.span, typeck.node_type_opt(pat.hir_id), TypeKind::Pat);
             for (span, target) in pat_sites(tcx, typeck, pat) {
                 let binding = matches!(pat.kind, PatKind::Binding(..));
-                let id = self.ensure(target);
-                if binding && self.defs[id as usize].file == NONE {
+                let (_, row) = self.def(target);
+                if binding && row.file == NONE {
                     self.set_span(target, span);
                 } else {
                     self.record_use(span, target, UseKind::Read);

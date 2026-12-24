@@ -2,7 +2,7 @@
 //! type. Rows hold ids of the `names` table, never strings, and spans are byte ranges of
 //! a file of the `files` table.
 
-use crate::codec::{Codec, DecodeError, Reader, struct_codec};
+use crate::codec::{Codec, DecodeError, Reader, TooLong, count32, struct_codec};
 
 pub const MAGIC: [u8; 4] = *b"KRXF";
 pub const FORMAT: u32 = 1;
@@ -22,8 +22,9 @@ macro_rules! tag_enum {
         }
 
         impl Codec for $name {
-            fn put(&self, out: &mut Vec<u8>) {
+            fn put(&self, out: &mut Vec<u8>) -> Result<(), TooLong> {
                 out.push(*self as u8);
+                Ok(())
             }
 
             fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -386,23 +387,23 @@ pub struct Facts {
 }
 
 impl Codec for Facts {
-    fn put(&self, out: &mut Vec<u8>) {
+    fn put(&self, out: &mut Vec<u8>) -> Result<(), TooLong> {
         out.extend_from_slice(&MAGIC);
-        FORMAT.put(out);
-        self.header.put(out);
-        self.files.put(out);
-        self.inputs.put(out);
-        self.names.put(out);
-        self.defs.put(out);
-        self.uses.put(out);
-        self.types.put(out);
-        self.impls.put(out);
-        self.macros.put(out);
-        self.iface.put(out);
-        self.instances.put(out);
-        self.layouts.put(out);
-        self.exported.put(out);
-        self.alloc.put(out);
+        FORMAT.put(out)?;
+        self.header.put(out)?;
+        self.files.put(out)?;
+        self.inputs.put(out)?;
+        self.names.put(out)?;
+        self.defs.put(out)?;
+        self.uses.put(out)?;
+        self.types.put(out)?;
+        self.impls.put(out)?;
+        self.macros.put(out)?;
+        self.iface.put(out)?;
+        self.instances.put(out)?;
+        self.layouts.put(out)?;
+        self.exported.put(out)?;
+        self.alloc.put(out)
     }
 
     fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -436,24 +437,33 @@ impl Codec for Facts {
 pub struct Names {
     table: Vec<String>,
     ids: std::collections::HashMap<String, u32>,
+    full: bool,
 }
 
 impl Names {
-    /// # Panics
-    /// Panics when the table holds 2^32 names.
+    /// The id of `text`. A full table gives `NONE`, and `into_table` then returns an error.
     pub fn intern(&mut self, text: &str) -> u32 {
         if let Some(id) = self.ids.get(text) {
             return *id;
         }
-        let id = u32::try_from(self.table.len()).expect("fewer than 2^32 names");
+        let next = count32(self.table.len()).ok().filter(|id| *id != NONE);
+        let Some(id) = next else {
+            self.full = true;
+            return NONE;
+        };
         self.table.push(text.to_owned());
         self.ids.insert(text.to_owned(), id);
         id
     }
 
-    #[must_use]
-    pub fn into_table(self) -> Vec<String> {
-        self.table
+    /// # Errors
+    /// Returns an error when the table had no id for a name.
+    pub fn into_table(self) -> Result<Vec<String>, TooLong> {
+        if self.full {
+            Err(TooLong)
+        } else {
+            Ok(self.table)
+        }
     }
 }
 

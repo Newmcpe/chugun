@@ -16,7 +16,8 @@ use std::process::{Command, Output};
 use std::sync::mpsc;
 use std::thread;
 
-use crate::{Access, Rules};
+use crate::Rules;
+use crate::access::Access;
 
 const PATH_MAX: usize = 4096;
 const POLL_MS: i32 = 50;

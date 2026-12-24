@@ -1,3 +1,5 @@
+use kiln_action::bytes::split_once;
+
 /// Removes the time field of a libtest summary line and the thread id of a panic line. Both
 /// differ between two runs of an equal test.
 #[must_use]
@@ -7,12 +9,9 @@ pub(crate) fn normalize(output: &[u8]) -> Vec<u8> {
     for raw in output.split_inclusive(|b| *b == b'\n') {
         let line = &strip_thread_id(raw);
         let summary = line.starts_with(b"test result: ");
-        let cut = summary
-            .then(|| line.windows(MARK.len()).position(|w| w == MARK))
-            .flatten();
-        match cut {
-            Some(at) => {
-                out.extend_from_slice(&line[..at]);
+        match split_once(line, MARK).filter(|_| summary) {
+            Some((counts, _)) => {
+                out.extend_from_slice(counts);
                 if line.ends_with(b"\n") {
                     out.push(b'\n');
                 }
@@ -27,12 +26,11 @@ fn strip_thread_id(line: &[u8]) -> Vec<u8> {
     const OPEN: &[u8] = b"' (";
     const CLOSE: &[u8] = b") panicked at ";
     if line.starts_with(b"thread '")
-        && let Some(at) = line.windows(OPEN.len()).position(|w| w == OPEN)
-        && let rest = &line[at + OPEN.len()..]
-        && let Some(end) = rest.iter().position(|b| !b.is_ascii_digit())
-        && rest[end..].starts_with(CLOSE)
+        && let Some((name, rest)) = split_once(line, OPEN)
+        && let Some((id, place)) = split_once(rest, CLOSE)
+        && id.iter().all(u8::is_ascii_digit)
     {
-        return [&line[..=at], &rest[end + 1..]].concat();
+        return [name, b"' panicked at ", place].concat();
     }
     line.to_vec()
 }

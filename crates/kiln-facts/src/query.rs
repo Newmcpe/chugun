@@ -100,22 +100,23 @@ pub struct Query<'a, S: Source> {
 }
 
 struct Lines {
-    starts: Vec<u32>,
+    /// The offset of each line after the first one, which starts at zero.
+    later: Vec<u32>,
     text: Option<String>,
 }
 
 impl Lines {
     fn read(path: &Path) -> Self {
         let text = fs::read_to_string(path).ok();
-        let mut starts = vec![0u32];
+        let mut later = Vec::new();
         if let Some(t) = &text {
             for (i, b) in t.bytes().enumerate() {
                 if b == b'\n' {
-                    starts.push(u32::try_from(i + 1).unwrap_or(u32::MAX));
+                    later.push(u32::try_from(i + 1).unwrap_or(u32::MAX));
                 }
             }
         }
-        Self { starts, text }
+        Self { later, text }
     }
 
     /// One-based line and one-based column in characters.
@@ -123,21 +124,24 @@ impl Lines {
         let Some(text) = &self.text else {
             return (0, offset);
         };
-        let line = self.starts.partition_point(|s| *s <= offset) - 1;
-        let start = self.starts[line] as usize;
+        let above = self.later.iter().take_while(|start| **start <= offset);
+        let (line, start) = above
+            .zip(2u32..)
+            .last()
+            .map_or((1, 0), |(start, line)| (line, *start as usize));
         let end = (offset as usize).min(text.len());
         let col = text
             .get(start..end)
             .map_or(end - start, |s| s.chars().count());
-        (
-            u32::try_from(line + 1).unwrap_or(u32::MAX),
-            u32::try_from(col + 1).unwrap_or(u32::MAX),
-        )
+        (line, u32::try_from(col + 1).unwrap_or(u32::MAX))
     }
 
     fn offset(&self, line: u32, col: u32) -> Option<u32> {
-        let text = self.text.as_ref()?;
-        let start = *self.starts.get(line.checked_sub(1)? as usize)? as usize;
+        let text = self.text.as_ref().filter(|_| line > 0)?;
+        let start = match line.checked_sub(2) {
+            Some(later) => *self.later.get(later as usize)? as usize,
+            None => 0,
+        };
         let rest = text.get(start..)?;
         let line_text = rest.split('\n').next()?;
         let skip = col.checked_sub(1)? as usize;

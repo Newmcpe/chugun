@@ -80,7 +80,7 @@ proptest! {
 
     #[test]
     fn spool_entry_reads_back_what_the_wrapper_writes(entry in spool_entry()) {
-        prop_assert_eq!(crate::spool::Entry::parse(&entry.encode()), Some(entry));
+        prop_assert_eq!(crate::spool::Entry::parse(&entry.encode().unwrap()), Some(entry));
     }
 
     #[test]

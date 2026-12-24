@@ -8,6 +8,7 @@ use std::time::SystemTime;
 
 use crate::digest::{Digest, K1, K2};
 use crate::error::{AtStage, Context, Error, Result, Stage};
+use crate::files::present;
 use crate::record::{Form, Output, Record, SpecId, Verifier};
 use crate::roots::Roots;
 use crate::services::Services;
@@ -106,15 +107,15 @@ pub fn first_difference(l: &Lookup<'_>, record: &Record) -> Result<Option<Differ
             offset: offset as u64,
             what,
         };
-        // korsai-ignore[silent-error]: the caller gets the missing output as the difference
-        let Ok(fresh) = fs::read(l.out_dir.join(&output.name)) else {
+        let path = l.out_dir.join(&output.name);
+        let Some(fresh) = present(fs::read(&path)).context(path.display())? else {
             return Ok(Some(difference(0, "fresh output is missing")));
         };
-        let common = cached.len().min(fresh.len());
-        if let Some(at) = (0..common).find(|&i| cached[i] != fresh[i]) {
+        if let Some(at) = cached.iter().zip(&fresh).position(|(a, b)| a != b) {
             return Ok(Some(difference(at, "byte values differ")));
         }
         if cached.len() != fresh.len() {
+            let common = cached.len().min(fresh.len());
             return Ok(Some(difference(common, "lengths differ")));
         }
     }

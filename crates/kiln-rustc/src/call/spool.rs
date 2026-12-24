@@ -42,12 +42,12 @@ pub struct Entry {
 }
 
 impl Entry {
-    #[must_use]
-    pub fn encode(&self) -> Vec<u8> {
+    /// # Errors
+    /// Returns an error when the entry cannot be written as JSON.
+    pub fn encode(&self) -> serde_json::Result<Vec<u8>> {
         let mut entry = self.clone();
-        truncate(&mut entry.stderr, MAX_STDERR_BYTES);
-        // korsai-ignore[silent-error]: the entry holds only strings, numbers and lists, which always serialize
-        serde_json::to_vec(&entry).unwrap_or_default()
+        entry.stderr = start_of(&entry.stderr, MAX_STDERR_BYTES).to_owned();
+        serde_json::to_vec(&entry)
     }
 
     #[must_use]
@@ -60,14 +60,10 @@ impl Entry {
     }
 }
 
-fn truncate(text: &mut String, max: usize) {
-    if text.len() > max {
-        let mut end = max;
-        while !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.truncate(end);
-    }
+/// The longest start of `text` that has at most `max` bytes.
+fn start_of(text: &str, max: usize) -> &str {
+    let end = text.floor_char_boundary(max);
+    text.split_at_checked(end).map_or(text, |(start, _)| start)
 }
 
 /// The spool directory from the environment. `None` leaves the spool off.
@@ -95,7 +91,7 @@ pub fn write(dir: &Path, entry: &Entry) -> io::Result<()> {
     );
     let temp = dir.join(format!(".{stem}.tmp"));
     let mut file = fs::File::create(&temp)?;
-    file.write_all(&entry.encode())?;
+    file.write_all(&entry.encode()?)?;
     file.sync_all()?;
     fs::rename(&temp, dir.join(format!("{stem}.json")))
 }

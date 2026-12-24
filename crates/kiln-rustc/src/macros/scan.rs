@@ -83,8 +83,8 @@ fn tokens(src: &str) -> Result<Vec<Token>, String> {
     let mut out = Vec::new();
     let mut rest = src;
     while let Some(token) = tokenize(rest, FrontmatterAllowed::No).next() {
-        let (text, after) = rest.split_at(token.len as usize);
-        rest = after;
+        let cut = rest.split_at_checked(token.len as usize);
+        let (text, after) = cut.ok_or("a token that the lexer does not end")?;
         match token.kind {
             TokenKind::Whitespace
             | TokenKind::LineComment { .. }
@@ -97,10 +97,12 @@ fn tokens(src: &str) -> Result<Vec<Token>, String> {
             TokenKind::GuardedStrPrefix => {
                 // One token in the 2024 edition only. Before, the string starts after the mark.
                 out.push(Token::Punct('#'));
-                rest = &src[src.len() - after.len() - text.len() + 1..];
+                rest = rest.strip_prefix('#').ok_or("a guarded string")?;
+                continue;
             }
             _ => words(text, &mut out),
         }
+        rest = after;
     }
     Ok(out)
 }
@@ -108,18 +110,66 @@ fn tokens(src: &str) -> Result<Vec<Token>, String> {
 /// Pushes each word of a token as an identifier and each other character as punctuation. A
 /// token such as `r#name` or `'r#name` then gives the name itself.
 fn words(text: &str, out: &mut Vec<Token>) {
-    let word_char = |c: char| c == '_' || c.is_alphanumeric();
-    let mut rest = text;
-    while let Some(first) = rest.chars().next() {
-        let len = rest.find(|c| !word_char(c)).unwrap_or(rest.len());
-        if len == 0 {
-            out.push(Token::Punct(first));
-            rest = &rest[first.len_utf8()..];
-        } else {
-            out.push(Token::Ident(rest[..len].to_owned()));
-            rest = &rest[len..];
+    let mut word = String::new();
+    for c in text.chars() {
+        if c == '_' || c.is_alphanumeric() {
+            word.push(c);
+            continue;
+        }
+        if !word.is_empty() {
+            out.push(Token::Ident(std::mem::take(&mut word)));
+        }
+        out.push(Token::Punct(c));
+    }
+    if !word.is_empty() {
+        out.push(Token::Ident(word));
+    }
+}
+
+/// A token with the tokens around it.
+#[derive(Clone, Copy)]
+struct At<'a> {
+    token: &'a Token,
+    /// The token before the one before.
+    second: Option<&'a Token>,
+    before: Option<&'a Token>,
+    after: &'a [Token],
+}
+
+impl At<'_> {
+    /// True after `.` or `::`. A range such as `0..n` is no path step.
+    fn follows_step(&self) -> bool {
+        match (self.second, self.before) {
+            (second, Some(Token::Punct('.'))) => second != Some(&Token::Punct('.')),
+            (Some(Token::Punct(':')), Some(Token::Punct(':'))) => true,
+            _ => false,
         }
     }
+
+    /// True for the bracket that opens an attribute.
+    fn follows_attribute_mark(&self) -> bool {
+        matches!(
+            (self.second, self.before),
+            (_, Some(Token::Punct('#'))) | (Some(Token::Punct('#')), Some(Token::Punct('!')))
+        )
+    }
+}
+
+fn each(tokens: &[Token]) -> impl Iterator<Item = At<'_>> {
+    let mut rest = tokens;
+    let (mut second, mut before) = (None, None);
+    std::iter::from_fn(move || {
+        let (token, after) = rest.split_first()?;
+        let at = At {
+            token,
+            second,
+            before,
+            after,
+        };
+        rest = after;
+        (second, before) = (before, Some(token));
+        Some(at)
+    })
 }
 
 /// What the check finds in the sources of a closure.
@@ -153,15 +203,15 @@ impl Findings {
             }
         };
         let mut place = Place::default();
-        for (k, tok) in toks.iter().enumerate() {
-            place.enter(&toks, k);
-            if let Token::Ident(word) = tok {
-                self.word(&toks, k, word, &place);
-            } else if *tok == Token::Punct('$') {
-                if punct(&toks, k + 1, '{') {
+        for at in each(&toks) {
+            place.enter(&at);
+            if let Token::Ident(word) = at.token {
+                self.word(&at, word, &place);
+            } else if *at.token == Token::Punct('$') {
+                if at.after.first() == Some(&Token::Punct('{')) {
                     self.deny("a metavariable expression");
                 }
-                self.path_by_variable |= after_path_step(&toks, k);
+                self.path_by_variable |= at.follows_step();
             }
         }
     }
@@ -170,9 +220,11 @@ impl Findings {
         self.denied.get_or_insert(what.into());
     }
 
-    fn word(&mut self, toks: &[Token], k: usize, word: &str, place: &Place) {
-        let invoked = punct(toks, k + 1, '!')
-            && matches!(toks.get(k + 2), Some(Token::Punct('(' | '[' | '{')));
+    fn word(&mut self, at: &At<'_>, word: &str, place: &Place) {
+        let invoked = matches!(
+            at.after,
+            [Token::Punct('!'), Token::Punct('(' | '[' | '{'), ..]
+        );
         if invoked && BUILD_TIME.contains(&word) {
             return;
         }
@@ -181,46 +233,35 @@ impl Findings {
             self.deny(quoted());
         }
         if WORLD_MODULES.contains(&word) {
-            let external = k > 0 && toks[k - 1] == Token::Ident("crate".into());
-            let step =
-                after_path_step(toks, k) || (punct(toks, k + 1, ':') && punct(toks, k + 2, ':'));
-            if step || external || place.in_use {
+            let external = matches!(at.before, Some(Token::Ident(w)) if w == "crate");
+            let leads = matches!(at.after, [Token::Punct(':'), Token::Punct(':'), ..]);
+            if at.follows_step() || leads || external || place.in_use {
                 self.deny(quoted());
             }
             self.bare.get_or_insert_with(quoted);
         }
         if WORLD_METHODS.contains(&word) {
-            let field = punct(toks, k.wrapping_sub(1), '.')
-                && !['(', ':', '$'].iter().any(|p| punct(toks, k + 1, *p));
-            if after_path_step(toks, k) && !field {
+            let field = at.before == Some(&Token::Punct('.'))
+                && !matches!(at.after, [Token::Punct('(' | ':' | '$'), ..]);
+            if at.follows_step() && !field {
                 self.deny(quoted());
             }
             self.bare.get_or_insert_with(quoted);
         }
-        if word == "extern"
-            && matches!(toks.get(k + 1), Some(Token::Literal(_) | Token::Punct('{')))
-        {
+        if word == "extern" && matches!(at.after, [Token::Literal(_) | Token::Punct('{'), ..]) {
             self.deny("a foreign interface");
         }
         if place.in_attribute() && matches!(word, "path" | "link") {
             let names_module = word == "path"
-                && punct(toks, k + 1, '=')
-                && matches!(toks.get(k + 2), Some(Token::Literal(l)) if l.ends_with(".rs\""));
+                && matches!(
+                    at.after,
+                    [Token::Punct('='), Token::Literal(l), ..] if l.ends_with(".rs\"")
+                );
             if !names_module {
                 self.deny(format!("the attribute `{word}`"));
             }
         }
     }
-}
-
-fn punct(toks: &[Token], k: usize, p: char) -> bool {
-    toks.get(k) == Some(&Token::Punct(p))
-}
-
-/// True when the token at `k` follows `.` or `::`. A range such as `0..n` is no path step.
-fn after_path_step(toks: &[Token], k: usize) -> bool {
-    let before = |n: usize, p: char| k >= n && punct(toks, k - n, p);
-    (before(1, '.') && !before(2, '.')) || (before(1, ':') && before(2, ':'))
 }
 
 /// Where a token sits: inside an attribute, or inside a `use` declaration.
@@ -236,14 +277,11 @@ impl Place {
         self.attribute.is_some()
     }
 
-    fn enter(&mut self, toks: &[Token], k: usize) {
-        let marked = k > 0
-            && (punct(toks, k - 1, '#')
-                || (k > 1 && punct(toks, k - 1, '!') && punct(toks, k - 2, '#')));
-        match &toks[k] {
+    fn enter(&mut self, at: &At<'_>) {
+        match at.token {
             Token::Punct('[') => {
                 self.brackets += 1;
-                if marked {
+                if at.follows_attribute_mark() {
                     self.attribute.get_or_insert(self.brackets);
                 }
             }
@@ -308,9 +346,9 @@ pub fn reads_details(dylib: &Digest, lineage: &Lineage) -> bool {
                 .filter(|bytes| Digest::of(bytes) == *digest)
                 .and_then(|bytes| tokens(&String::from_utf8_lossy(&bytes)).ok())
                 .is_none_or(|toks| {
-                    toks.iter().enumerate().any(|(k, tok)| {
-                        matches!(tok, Token::Ident(word) if DETAILS.contains(&word.as_str()))
-                            && after_path_step(&toks, k)
+                    each(&toks).any(|at| {
+                        matches!(at.token, Token::Ident(word) if DETAILS.contains(&word.as_str()))
+                            && at.follows_step()
                     })
                 })
         })

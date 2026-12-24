@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
+use kiln_action::bytes::split_once;
 use kiln_action::roots::Roots;
 
 const ENV_MARKER: &[u8] = b"\x1eENV\x1e";
@@ -99,11 +100,12 @@ impl DepInfo {
             }
             if let Some(rest) = line.strip_prefix(ENV_PREFIX) {
                 out.extend_from_slice(ENV_PREFIX);
-                let name_end = rest.iter().position(|b| *b == b'=');
-                out.extend_from_slice(&rest[..name_end.unwrap_or(rest.len())]);
-                if name_end.is_some() {
+                if let Some((name, _)) = split_once(rest, b"=") {
+                    out.extend_from_slice(name);
                     out.push(b'=');
                     out.extend_from_slice(ENV_MARKER);
+                } else {
+                    out.extend_from_slice(rest);
                 }
             } else {
                 out.extend_from_slice(&roots.tokenize_bytes(line)?);
@@ -262,10 +264,10 @@ pub(crate) fn unescape_env(value: &[u8]) -> Vec<u8> {
 }
 
 fn parse_env(rest: &[u8]) -> Option<(String, Option<OsString>)> {
-    match rest.iter().position(|b| *b == b'=') {
-        Some(at) => Some((
-            String::from_utf8(rest[..at].to_vec()).ok()?,
-            Some(OsString::from_vec(unescape_env(&rest[at + 1..]))),
+    match split_once(rest, b"=") {
+        Some((name, value)) => Some((
+            String::from_utf8(name.to_vec()).ok()?,
+            Some(OsString::from_vec(unescape_env(value))),
         )),
         None => Some((String::from_utf8(rest.to_vec()).ok()?, None)),
     }
@@ -284,10 +286,10 @@ fn parse_checksum(rest: &[u8]) -> Option<Checksum> {
 }
 
 fn parse_rule(line: &[u8]) -> Option<Vec<PathBuf>> {
-    let at = memchr::memmem::find(line, b": ")?;
+    let (_, listed) = split_once(line, b": ")?;
     let mut files = Vec::new();
     let mut current = Vec::new();
-    let mut bytes = line[at + 2..].iter().copied();
+    let mut bytes = listed.iter().copied();
     while let Some(b) = bytes.next() {
         match b {
             b'\\' => current.push(bytes.next()?),

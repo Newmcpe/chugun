@@ -293,14 +293,15 @@ fn normalize(name: &str) -> String {
 
 /// Splits `name-1.2.3` at the first dash that is followed by a semantic version.
 fn split_package_dir(dir: &str) -> Option<(&str, &str)> {
-    dir.match_indices('-').find_map(|(at, _)| {
-        let version = &dir[at + 1..];
+    dir.match_indices('-').find_map(|(at, dash)| {
+        let (name, rest) = dir.split_at_checked(at)?;
+        let version = rest.strip_prefix(dash)?;
         let core = version.split(['-', '+']).next()?;
         let numeric = core.split('.').count() == 3
             && core
                 .split('.')
                 .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
-        numeric.then(|| (&dir[..at], version))
+        numeric.then_some((name, version))
     })
 }
 

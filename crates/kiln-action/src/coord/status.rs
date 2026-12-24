@@ -1,10 +1,10 @@
 use std::fmt::Write;
-use std::fs;
 use std::process::ExitCode;
 
 use super::stats::Stats;
 use super::{Coord, slot_count};
-use crate::error::Result;
+use crate::error::{Context, Result};
+use crate::files::read_if_present;
 use crate::services::store_root;
 
 /// `kiln status`: counters from the store and the occupancy of this moment.
@@ -25,7 +25,7 @@ pub fn main() -> ExitCode {
 /// Returns an error when the store location or the coordination directory fails.
 pub(crate) fn report() -> Result<String> {
     let root = store_root()?;
-    let totals = Stats::new(&root).totals();
+    let totals = Stats::new(&root).totals()?;
     let count = |name: &str| totals.counts.get(name).copied().unwrap_or(0);
     let millis = |name: &str| totals.millis.get(name).copied().unwrap_or(0);
     let coord = Coord::open(&root)?;
@@ -39,9 +39,14 @@ pub(crate) fn report() -> Result<String> {
     for name in ["flight-wait", "slot-wait", "memory-wait", "orphan-wait"] {
         let _ = writeln!(out, "{name} {} waits, {} ms", count(name), millis(name));
     }
+    if totals.torn > 0 {
+        let _ = writeln!(out, "counter lines cut short {}", totals.torn);
+    }
     let _ = writeln!(out, "fallbacks:");
-    // korsai-ignore[silent-error]: a store without a fallback has no file yet
-    let text = fs::read_to_string(root.join("stats").join("fallbacks")).unwrap_or_default();
+    let fallbacks = root.join("stats").join("fallbacks");
+    let text = read_if_present(&fallbacks)
+        .context(fallbacks.display())?
+        .unwrap_or_default();
     let mut reasons = std::collections::BTreeMap::<&str, u64>::new();
     for line in text.lines() {
         *reasons.entry(line).or_default() += 1;

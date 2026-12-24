@@ -67,8 +67,8 @@ impl Manifests {
             return Ok(());
         };
         fs::create_dir_all(&self.dir).context(self.dir.display())?;
-        let name = Digest::of(target.as_os_str().as_encoded_bytes()).to_hex();
-        let file = self.dir.join(&name[..32]);
+        let name = Digest::of(target.as_os_str().as_encoded_bytes()).short::<16>();
+        let file = self.dir.join(name);
         let mut out = OpenOptions::new()
             .create(true)
             .append(true)
@@ -141,27 +141,24 @@ impl Manifest {
     /// The first line of each run of equal lines of a unit, from the last version that `keep`
     /// does not cover any more.
     fn needed(&self, now: SystemTime, keep: Duration) -> Vec<&Use> {
-        let mut runs: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        let mut runs: BTreeMap<&str, Vec<(usize, &Use)>> = BTreeMap::new();
         for (i, used) in self.uses.iter().enumerate() {
             let run = runs.entry(&used.unit).or_default();
-            if run
-                .last()
-                .is_none_or(|l| self.uses[*l].record != used.record)
-            {
-                run.push(i);
+            if run.last().is_none_or(|(_, l)| l.record != used.record) {
+                run.push((i, used));
             }
         }
-        let mut lines: Vec<usize> = Vec::new();
+        let mut lines: Vec<(usize, &Use)> = Vec::new();
         for (unit, run) in runs {
-            let old = |i: &&usize| older(self.uses[**i].at, now, keep);
-            let first = run.iter().take_while(old).count().saturating_sub(1);
+            let old = run.iter().take_while(|(_, u)| older(u.at, now, keep));
+            let first = old.count().saturating_sub(1);
             // Without its file, a unit holds only the versions that another one replaced.
             if self.present.contains(unit) || run.len() - first > 1 {
-                lines.extend(&run[first..]);
+                lines.extend(run.into_iter().skip(first));
             }
         }
-        lines.sort_unstable();
-        lines.into_iter().map(|i| &self.uses[i]).collect()
+        lines.sort_by_key(|(i, _)| *i);
+        lines.into_iter().map(|(_, used)| used).collect()
     }
 }
 

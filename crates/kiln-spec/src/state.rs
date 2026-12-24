@@ -3,6 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use kiln_action::digest::KeyHasher;
+use kiln_action::files::{present, read_if_present};
 
 const DEFAULT_DISK_GIB: u64 = 16;
 const RUNNERS: usize = 2;
@@ -20,7 +21,7 @@ impl Dir {
     pub fn open(store: &Path, worktree: &Path) -> io::Result<Self> {
         let mut h = KeyHasher::new("spec-dir/v1");
         h.os("worktree", worktree.as_os_str());
-        let path = store.join("spec").join(&h.finish().to_hex()[..32]);
+        let path = store.join("spec").join(h.finish().short::<16>());
         fs::create_dir_all(&path)?;
         Ok(Self { path })
     }
@@ -67,13 +68,21 @@ impl Dir {
         fs::write(self.pids_path(), text)
     }
 
-    /// The runner and the child group, read only while the caller sees the lock held.
-    #[must_use]
-    pub fn pids(&self) -> (Option<i32>, Option<i32>) {
-        // korsai-ignore[silent-error]: a runner that has not written the file yet has no process to stop
-        let text = fs::read_to_string(self.pids_path()).unwrap_or_default();
+    /// # Errors
+    /// Returns an error when the file exists and cannot be removed.
+    pub fn forget_pids(&self) -> io::Result<()> {
+        present(fs::remove_file(self.pids_path())).map(|_| ())
+    }
+
+    /// The runner and the child group, read only while the caller sees the lock held. A runner
+    /// that has just started has no file yet.
+    ///
+    /// # Errors
+    /// Returns an error when the file exists and cannot be read.
+    pub fn pids(&self) -> io::Result<(Option<i32>, Option<i32>)> {
+        let text = read_if_present(&self.pids_path())?.unwrap_or_default();
         let mut lines = text.lines().map(|l| l.trim().parse::<i32>().ok());
-        (lines.next().flatten(), lines.next().flatten())
+        Ok((lines.next().flatten(), lines.next().flatten()))
     }
 }
 
@@ -130,16 +139,10 @@ pub fn evict(store: &Path, keep: &Path, cap: u64) {
     };
     let mut dirs: Vec<(std::time::SystemTime, u64, Dir)> = listing
         .flatten()
-        .filter(|e| e.path().join("lock").exists())
-        .map(|e| {
+        .filter_map(|e| {
             let path = e.path();
             let used = fs::metadata(path.join("lock")).and_then(|m| m.modified());
-            (
-                // korsai-ignore[silent-error]: a directory with no lock file is the oldest one
-                used.unwrap_or(std::time::UNIX_EPOCH),
-                size_of(&path),
-                Dir { path },
-            )
+            Some((used.ok()?, size_of(&path), Dir { path }))
         })
         .collect();
     let mut total: u64 = dirs.iter().map(|(_, size, _)| size).sum();

@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 use kiln_action::digest::{Digest, KeyHasher};
 use kiln_action::error::{Context, Error, Result};
+use kiln_action::files::present;
 use kiln_action::snapshot::{Answer, DigestCache};
 
 #[derive(Deserialize)]
@@ -101,8 +102,9 @@ pub fn find(script: &Path, cwd: &Path, cache: &DigestCache) -> Result<Found> {
     let Some(project) = load(cwd)? else {
         return Ok(Found::Undeclared);
     };
-    // korsai-ignore[silent-error]: a script that does not resolve matches no declaration, so the call passes through
-    let Ok(wanted) = fs::canonicalize(cwd.join(script)) else {
+    let script = cwd.join(script);
+    // A script that does not exist matches no declaration.
+    let Some(wanted) = present(fs::canonicalize(&script)).context(script.display())? else {
         return Ok(Found::Undeclared);
     };
     let entry = project
@@ -153,8 +155,8 @@ fn declare(entry: &Entry, base: &Path, script: &Path, cache: &DigestCache) -> Re
             ));
         }
     };
-    // korsai-ignore[silent-error]: the caller gets the missing driver as its own answer
-    let Ok(binary) = fs::canonicalize(&binary) else {
+    let resolved = present(fs::canonicalize(&binary)).context(binary.display())?;
+    let Some(binary) = resolved else {
         return Ok(Found::BinaryMissing(binary));
     };
     let mut h = KeyHasher::new("workspace-wrapper/v1");

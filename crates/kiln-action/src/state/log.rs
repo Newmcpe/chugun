@@ -22,6 +22,7 @@ pub enum Event {
     SpecSkip,
     SpecCancel,
     Collected,
+    Degraded,
 }
 
 impl Event {
@@ -40,6 +41,7 @@ impl Event {
             Self::SpecSkip => "spec-skip",
             Self::SpecCancel => "spec-cancel",
             Self::Collected => "collected",
+            Self::Degraded => "degraded",
         }
     }
 }

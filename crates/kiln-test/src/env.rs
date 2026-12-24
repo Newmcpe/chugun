@@ -2,6 +2,8 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use kiln_action::bytes::replace_all;
+
 use crate::key::{Class, classify};
 
 pub type Env = Vec<(OsString, OsString)>;
@@ -45,28 +47,10 @@ impl Tokens {
         let mut roots: Vec<&(PathBuf, &str)> = self.0.iter().collect();
         roots.sort_by_key(|(p, _)| std::cmp::Reverse(p.as_os_str().len()));
         for (root, token) in roots {
-            out = replace(&out, root.as_os_str().as_bytes(), token.as_bytes());
+            out = replace_all(&out, root.as_os_str().as_bytes(), token.as_bytes());
         }
         out
     }
-}
-
-fn replace(haystack: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
-    if needle.is_empty() {
-        return haystack.to_vec();
-    }
-    let mut out = Vec::with_capacity(haystack.len());
-    let mut i = 0;
-    while i < haystack.len() {
-        if haystack[i..].starts_with(needle) {
-            out.extend_from_slice(with);
-            i += needle.len();
-        } else {
-            out.push(haystack[i]);
-            i += 1;
-        }
-    }
-    out
 }
 
 /// The environment of a fenced run: the agent environment without the removed class, and a

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bytes::replace_all;
 use crate::digest::{Digest, KeyHasher};
 
 /// Name of a directory root, such as `CWD`. Records name paths relative to these roots,
@@ -270,16 +271,4 @@ pub fn absolute(cwd: &Path, path: &Path) -> PathBuf {
     } else {
         cwd.join(path)
     }
-}
-
-fn replace_all(text: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
-    let mut last = 0;
-    for at in memchr::memmem::find_iter(text, needle) {
-        out.extend_from_slice(&text[last..at]);
-        out.extend_from_slice(with);
-        last = at + needle.len();
-    }
-    out.extend_from_slice(&text[last..]);
-    out
 }

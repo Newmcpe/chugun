@@ -106,5 +106,6 @@ pub fn cargo_args(kind: Kind, user: &[OsString]) -> Vec<OsString> {
 }
 
 fn is_short_jobs(text: &str) -> bool {
-    text.len() > 2 && text.starts_with("-j") && text[2..].chars().all(|c| c.is_ascii_digit())
+    text.strip_prefix("-j")
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }

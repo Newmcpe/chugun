@@ -1,9 +1,11 @@
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
 use crate::args::Unit;
 use crate::incremental::State;
 use crate::path_mode::PathMode;
 use crate::toolchain::Toolchain;
+use kiln_action::log::Event;
 use kiln_action::roots::Roots;
 use kiln_action::services::Services;
 
@@ -32,6 +34,16 @@ pub struct Session<'a> {
 }
 
 impl Session<'_> {
+    /// Logs a step that failed after the result of the call was already right. The build goes
+    /// on. The failure costs a later hit or disk space, so the user has to find it.
+    pub fn note<E: Display>(&self, step: &str, done: std::result::Result<(), E>) {
+        if let Err(e) = done {
+            let label = self.unit.crate_name.to_string();
+            let detail = format_args!("cannot {step}: {e}");
+            self.services.log().event(Event::Degraded, &label, &detail);
+        }
+    }
+
     /// The same call with other roots.
     #[must_use]
     pub fn with_roots<'b>(&'b self, roots: &'b Roots) -> Session<'b> {

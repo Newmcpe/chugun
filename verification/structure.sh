@@ -31,11 +31,17 @@ if grep -rnE '#!?\[(allow|expect)\b' crates --include='*.rs' --exclude-dir='targ
   echo "FAIL a source file silences a lint with #[allow] or #[expect]"; failed=1
 fi
 
+# korsai has no escape hatch either: a finding is fixed by the shape of the code.
+if grep -rn 'korsai-ignore' crates --include='*.rs' --include='*.toml' --exclude-dir='target*' ||
+  grep -n 'metadata.korsai' Cargo.toml; then
+  echo "FAIL a korsai rule is ignored"; failed=1
+fi
+
 # The compiler internals stay behind the owned fact format in kiln-rx.
 if grep -rnE 'rustc_private|extern crate rustc_' crates --include='*.rs' --include='*.toml' --exclude-dir='target*' |
   grep -v '^crates/kiln-rx/'; then
   echo "FAIL rustc_private is used outside crates/kiln-rx"; failed=1
 fi
 
-[ $failed = 0 ] && echo "ok   structure: key core pure, delivery by clone or rename, no hard links, no lint attributes, rustc_private only in kiln-rx"
+[ $failed = 0 ] && echo "ok   structure: key core pure, delivery by clone or rename, no hard links, no lint attributes, no korsai ignores, rustc_private only in kiln-rx"
 exit $failed

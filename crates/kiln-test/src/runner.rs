@@ -82,7 +82,6 @@ struct Invocation {
     args: Vec<OsString>,
     mode: Mode,
     env: Env,
-    cwd: PathBuf,
 }
 
 struct Temp(PathBuf);
@@ -110,17 +109,13 @@ pub fn main(args: &[OsString]) -> ExitCode {
         eprintln!("kiln test-runner: no binary");
         return ExitCode::from(2);
     };
-    let cwd = std::env::current_dir();
-    let known_cwd = cwd.is_ok();
     let inv = Invocation {
         binary: PathBuf::from(binary),
         args: rest.to_vec(),
         mode: classify(rest),
         env: std::env::vars_os().collect(),
-        // korsai-ignore[silent-error]: without a working directory the test runs plain, and nothing reads this value
-        cwd: cwd.unwrap_or_default(),
     };
-    let cfg = Config::from_env().filter(|c| known_cwd && c.publish && inv.mode != Mode::Plain);
+    let cfg = Config::from_env().filter(|c| c.publish && inv.mode != Mode::Plain);
     let code = cfg
         .and_then(|cfg| cached(&cfg, &inv))
         .unwrap_or_else(|| exec_plain(&inv));
@@ -138,7 +133,7 @@ fn emit(stdout: &[u8], stderr: &[u8]) {
     let _ = std::io::stderr().write_all(stderr);
 }
 
-fn plain_run(inv: &Invocation, store: &Path) -> Option<(i32, Vec<u8>, Vec<u8>)> {
+fn plain_run(inv: &Invocation, cwd: &Path, store: &Path) -> Option<(i32, Vec<u8>, Vec<u8>)> {
     let temp = Temp::new(store)?;
     let env = env::plain(&inv.env, &temp.0);
     let out = run(&Spawn {
@@ -147,7 +142,7 @@ fn plain_run(inv: &Invocation, store: &Path) -> Option<(i32, Vec<u8>, Vec<u8>)> 
         program: &inv.binary,
         args: &inv.args,
         env: &env,
-        cwd: &inv.cwd,
+        cwd,
     })
     .ok()?;
     match out {
@@ -160,8 +155,8 @@ fn plain_run(inv: &Invocation, store: &Path) -> Option<(i32, Vec<u8>, Vec<u8>)> 
     }
 }
 
-fn plain_emit(inv: &Invocation, store: &Path) -> i32 {
-    match plain_run(inv, store) {
+fn plain_emit(inv: &Invocation, cwd: &Path, store: &Path) -> i32 {
+    match plain_run(inv, cwd, store) {
         Some((code, out, err)) => {
             emit(&out, &err);
             code
@@ -173,6 +168,7 @@ fn plain_emit(inv: &Invocation, store: &Path) -> i32 {
 struct Context<'a> {
     cfg: &'a Config,
     inv: &'a Invocation,
+    cwd: &'a Path,
     cache: &'a Cache,
     setup: &'a Setup,
     clone: &'a ExecClone,
@@ -182,13 +178,13 @@ struct Context<'a> {
 }
 
 fn cached(cfg: &Config, inv: &Invocation) -> Option<i32> {
+    let cwd = std::env::current_dir().ok()?;
     let binary = fs::canonicalize(&inv.binary).ok()?;
     let inv = Invocation {
         binary,
         args: inv.args.clone(),
         mode: inv.mode.clone(),
         env: inv.env.clone(),
-        cwd: inv.cwd.clone(),
     };
     let cache = Cache::open(&cfg.store).ok()?;
     let coord = Coord::open(&cfg.store).ok()?;
@@ -202,7 +198,7 @@ fn cached(cfg: &Config, inv: &Invocation) -> Option<i32> {
                 let retry = mark.skips % RETRY_EVERY == 0;
                 cache.save_mark(&mark).ok()?;
                 if !retry {
-                    return Some(plain_emit(&inv, &cfg.store));
+                    return Some(plain_emit(&inv, &cwd, &cfg.store));
                 }
             }
             let member = if *ignored {
@@ -229,16 +225,17 @@ fn cached(cfg: &Config, inv: &Invocation) -> Option<i32> {
         binary_digest: clone.digest,
         exec_dir: &clone.dir,
         binary_name: &clone.name,
-        cwd: &inv.cwd,
+        cwd: &cwd,
         args: &inv.args,
         test: &test,
         store: &cfg.store,
         temp: &temp.0,
-        lookups: &kiln_fence::ancestry::ancestor_scripts(),
+        lookups: &kiln_fence::ancestry::ancestor_scripts().ok()?,
     })?;
     let cx = Context {
         cfg,
         inv: &inv,
+        cwd: &cwd,
         cache: &cache,
         setup: &setup,
         clone: &clone,
@@ -268,9 +265,10 @@ fn cached(cfg: &Config, inv: &Invocation) -> Option<i32> {
             let _ = cache.add_member(&plan.binary_key, &member, &plan.key);
         }
     }
-    if cache.get(kind, &plan.key).is_some() {
-        // korsai-ignore[silent-error]: without the index the binary lists its tests again
-        let _ = cache.save_index(&digest, &index);
+    if cache.get(kind, &plan.key).is_some()
+        && let Err(e) = cache.save_index(&digest, &index)
+    {
+        eprintln!("kiln test-runner: the list of this binary is not kept: {e}");
     }
     drop(lease);
     Some(code)
@@ -304,7 +302,7 @@ fn same(a: &Answer, code: i32, stdout: &[u8], stderr: &[u8]) -> bool {
 }
 
 fn audit(cx: &Context<'_>, hit: &Answer) -> Option<i32> {
-    let (code, stdout, stderr) = plain_run(cx.inv, &cx.cfg.store)?;
+    let (code, stdout, stderr) = plain_run(cx.inv, cx.cwd, &cx.cfg.store)?;
     if same(hit, code, &stdout, &stderr) {
         return None;
     }
@@ -339,7 +337,7 @@ fn fenced(cx: &Context<'_>, options: Options) -> Option<Outcome> {
         program: &cx.clone.path(),
         args: &cx.inv.args,
         env: &env,
-        cwd: &cx.inv.cwd,
+        cwd: cx.cwd,
     })
     .ok()
 }
@@ -372,7 +370,7 @@ fn miss(cx: &Context<'_>) -> Option<i32> {
         Outcome::Unavailable(why) => {
             cx.cache.log("events.log", "fence-unavailable");
             eprintln!("kiln: fence unavailable: {}", why.trim());
-            Some(plain_emit(cx.inv, &cx.cfg.store))
+            Some(plain_emit(cx.inv, cx.cwd, &cx.cfg.store))
         }
         Outcome::Killed => {
             let class = if matches!(cx.kind, Kind::List) {
@@ -385,7 +383,7 @@ fn miss(cx: &Context<'_>) -> Option<i32> {
             if matches!(cx.kind, Kind::Result) {
                 mark(cx, class);
             }
-            Some(plain_emit(cx.inv, &cx.cfg.store))
+            Some(plain_emit(cx.inv, cx.cwd, &cx.cfg.store))
         }
         Outcome::Exited {
             code,
@@ -438,7 +436,7 @@ fn finish(cx: &Context<'_>, code: i32, stdout: Vec<u8>, stderr: Vec<u8>) -> i32 
             },
         )
     } else {
-        match plain_run(cx.inv, &cx.cfg.store) {
+        match plain_run(cx.inv, cx.cwd, &cx.cfg.store) {
             Some((pcode, pout, perr)) => {
                 let fenced_answer = Answer {
                     verdict: Verdict::from_exit(code),

@@ -50,12 +50,12 @@ impl Store {
 
     #[must_use]
     pub fn object_path(&self, key: &ContentKey) -> PathBuf {
-        let hex = key.to_hex();
+        let (dir, name) = key.shard();
         self.root
             .join("objects")
             .join(key.algorithm().name())
-            .join(&hex[..2])
-            .join(&hex[2..])
+            .join(dir)
+            .join(name)
     }
 
     #[must_use]

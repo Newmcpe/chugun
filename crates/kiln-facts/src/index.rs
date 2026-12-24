@@ -11,6 +11,7 @@ use std::fmt;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use crate::codec::{Codec, DecodeError, Reader, TooLong, count32};
 use crate::model::{DefKind, Facts, FileRow, NONE, UseKind, Vis};
 use crate::source::Source;
 
@@ -29,6 +30,7 @@ const POS_ROW: usize = 4;
 pub enum IndexError {
     Io(io::Error),
     Corrupt(&'static str),
+    TooLong(TooLong),
 }
 
 impl fmt::Display for IndexError {
@@ -36,6 +38,7 @@ impl fmt::Display for IndexError {
         match self {
             Self::Io(e) => write!(f, "index read failed: {e}"),
             Self::Corrupt(what) => write!(f, "index is corrupt: {what}"),
+            Self::TooLong(e) => write!(f, "no index: {e}"),
         }
     }
 }
@@ -45,6 +48,18 @@ impl std::error::Error for IndexError {}
 impl From<io::Error> for IndexError {
     fn from(e: io::Error) -> Self {
         Self::Io(e)
+    }
+}
+
+impl From<TooLong> for IndexError {
+    fn from(e: TooLong) -> Self {
+        Self::TooLong(e)
+    }
+}
+
+impl From<DecodeError> for IndexError {
+    fn from(_: DecodeError) -> Self {
+        Self::Corrupt("row")
     }
 }
 
@@ -129,9 +144,9 @@ struct Strings {
 }
 
 impl Strings {
-    fn id(&mut self, text: &str) -> u32 {
-        let next = u32::try_from(self.ids.len()).expect("fewer than 2^32 strings");
-        *self.ids.entry(text.to_owned()).or_insert(next)
+    fn id(&mut self, text: &str) -> Result<u32> {
+        let next = count32(self.ids.len())?;
+        Ok(*self.ids.entry(text.to_owned()).or_insert(next))
     }
 }
 
@@ -150,11 +165,13 @@ struct Merged {
     macros: BTreeMap<(u32, u32, Reverse<u32>), (u32, u32)>,
 }
 
-fn count32(n: usize) -> u32 {
-    u32::try_from(n).expect("a table holds fewer than 2^32 rows")
+/// The rank of each key.
+fn ranks<'a, V>(table: &'a BTreeMap<String, V>) -> Result<BTreeMap<&'a str, u32>> {
+    let rank = |(i, key): (usize, &'a String)| Ok((key.as_str(), count32(i)?));
+    table.keys().enumerate().map(rank).collect()
 }
 
-fn merge(units: &[Facts]) -> Merged {
+fn merge(units: &[Facts]) -> Result<Merged> {
     let mut files: BTreeMap<String, (FileRow, u32)> = BTreeMap::new();
     let mut unit_files: Vec<Vec<String>> = Vec::new();
     for unit in units {
@@ -169,18 +186,16 @@ fn merge(units: &[Facts]) -> Merged {
         }
         unit_files.push(mapped);
     }
-    let file_ids: BTreeMap<String, u32> = files
-        .keys()
-        .enumerate()
-        .map(|(i, p)| (p.clone(), count32(i)))
-        .collect();
+    let file_ids = ranks(&files)?;
+    let file_id = |mapped: &[String], i: u32| {
+        let path = mapped.get(i as usize)?;
+        file_ids.get(path.as_str()).copied()
+    };
 
     let mut defs: BTreeMap<String, DefAgg> = BTreeMap::new();
     for (unit, mapped) in units.iter().zip(&unit_files) {
         for row in &unit.defs {
-            let site = mapped
-                .get(row.file as usize)
-                .map(|p| (file_ids[p], row.lo, row.hi));
+            let site = file_id(mapped, row.file).map(|f| (f, row.lo, row.hi));
             let agg = DefAgg {
                 name: unit.name(row.name).to_owned(),
                 kind: row.kind,
@@ -196,48 +211,41 @@ fn merge(units: &[Facts]) -> Merged {
             }
         }
     }
-    let def_ids: BTreeMap<&str, u32> = defs
-        .keys()
-        .enumerate()
-        .map(|(i, k)| (k.as_str(), count32(i)))
-        .collect();
+    let def_ids = ranks(&defs)?;
 
-    let mut merged = Merged {
-        files: BTreeMap::new(),
-        defs: BTreeMap::new(),
-        uses: BTreeSet::new(),
-        types: BTreeMap::new(),
-        macros: BTreeMap::new(),
-    };
+    let mut uses = BTreeSet::new();
+    let mut types = BTreeMap::new();
+    let mut macros = BTreeMap::new();
     for (unit, mapped) in units.iter().zip(&unit_files) {
-        let file = |i: u32| mapped.get(i as usize).map(|p| file_ids[p]);
+        let def_id = |i: u32| def_ids.get(unit.name(unit.defs.get(i as usize)?.key));
         for row in &unit.uses {
-            if let (Some(f), Some(def)) = (file(row.file), unit.defs.get(row.def as usize)) {
-                let def = def_ids[unit.name(def.key)];
-                merged.uses.insert((f, row.lo, row.hi, def, row.kind as u8));
+            if let (Some(f), Some(def)) = (file_id(mapped, row.file), def_id(row.def)) {
+                uses.insert((f, row.lo, row.hi, *def, row.kind as u8));
             }
         }
         for row in &unit.types {
-            if let Some(f) = file(row.file) {
-                merged
-                    .types
+            if let Some(f) = file_id(mapped, row.file) {
+                types
                     .entry((f, row.lo, Reverse(row.hi)))
                     .or_insert_with(|| (unit.name(row.ty).to_owned(), row.kind as u8));
             }
         }
         for row in &unit.macros {
-            if let Some(f) = file(row.file) {
-                let slot = merged
-                    .macros
+            if let Some(f) = file_id(mapped, row.file) {
+                let slot = macros
                     .entry((f, row.lo, Reverse(row.hi)))
                     .or_insert((row.kind as u32, 0));
                 slot.1 = slot.1.max(row.suppressed);
             }
         }
     }
-    merged.files = files;
-    merged.defs = defs;
-    merged
+    Ok(Merged {
+        files,
+        defs,
+        uses,
+        types,
+        macros,
+    })
 }
 
 struct Sections {
@@ -250,23 +258,23 @@ struct Sections {
     macros: Vec<u8>,
 }
 
-fn file_rows(merged: &Merged, strings: &mut Strings) -> Vec<u8> {
+fn file_rows(merged: &Merged, strings: &mut Strings) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     for (path, (row, _)) in &merged.files {
-        put32(&mut out, strings.id(path));
+        put32(&mut out, strings.id(path)?);
         out.extend_from_slice(&row.digest);
         put32(&mut out, row.len);
         out.push(u8::from(row.external));
     }
-    out
+    Ok(out)
 }
 
-fn def_rows(merged: &Merged, strings: &mut Strings) -> (Vec<u8>, Vec<u8>) {
+fn def_rows(merged: &Merged, strings: &mut Strings) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut rows = Vec::new();
     let mut positions: Vec<(u32, u32, u32)> = Vec::new();
     for (i, (key, agg)) in merged.defs.iter().enumerate() {
-        put32(&mut rows, strings.id(key));
-        put32(&mut rows, strings.id(&agg.name));
+        put32(&mut rows, strings.id(key)?);
+        put32(&mut rows, strings.id(&agg.name)?);
         rows.push(agg.kind as u8);
         rows.push(agg.vis as u8);
         let (f, lo, hi) = agg.site.unwrap_or((NONE, 0, 0));
@@ -274,7 +282,7 @@ fn def_rows(merged: &Merged, strings: &mut Strings) -> (Vec<u8>, Vec<u8>) {
         put32(&mut rows, lo);
         put32(&mut rows, hi);
         if agg.site.is_some() {
-            positions.push((f, lo, count32(i)));
+            positions.push((f, lo, count32(i)?));
         }
     }
     positions.sort_unstable();
@@ -282,10 +290,10 @@ fn def_rows(merged: &Merged, strings: &mut Strings) -> (Vec<u8>, Vec<u8>) {
     for (_, _, def) in &positions {
         put32(&mut order, *def);
     }
-    (rows, order)
+    Ok((rows, order))
 }
 
-fn use_rows(merged: &Merged) -> (Vec<u8>, Vec<u8>) {
+fn use_rows(merged: &Merged) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut rows = Vec::new();
     let mut by_def: Vec<(u32, u32)> = Vec::new();
     for (i, (f, lo, hi, def, kind)) in merged.uses.iter().enumerate() {
@@ -293,7 +301,7 @@ fn use_rows(merged: &Merged) -> (Vec<u8>, Vec<u8>) {
             put32(&mut rows, v);
         }
         rows.push(*kind);
-        by_def.push((*def, count32(i)));
+        by_def.push((*def, count32(i)?));
     }
     by_def.sort_unstable();
     let mut refs = Vec::new();
@@ -301,10 +309,10 @@ fn use_rows(merged: &Merged) -> (Vec<u8>, Vec<u8>) {
         put32(&mut refs, *def);
         put32(&mut refs, *at);
     }
-    (rows, refs)
+    Ok((rows, refs))
 }
 
-fn type_rows(merged: &Merged, strings: &mut Strings) -> Vec<u8> {
+fn type_rows(merged: &Merged, strings: &mut Strings) -> Result<Vec<u8>> {
     let mut rows = Vec::new();
     let mut stack: Vec<(u32, u32, u32)> = Vec::new();
     for (i, ((f, lo, Reverse(hi)), (text, kind))) in merged.types.iter().enumerate() {
@@ -315,14 +323,14 @@ fn type_rows(merged: &Merged, strings: &mut Strings) -> Vec<u8> {
             stack.pop();
         }
         let parent = stack.last().map_or(NONE, |s| s.2);
-        stack.push((*f, *hi, count32(i)));
-        for v in [*f, *lo, *hi, strings.id(text)] {
+        stack.push((*f, *hi, count32(i)?));
+        for v in [*f, *lo, *hi, strings.id(text)?] {
             put32(&mut rows, v);
         }
         rows.push(*kind);
         put32(&mut rows, parent);
     }
-    rows
+    Ok(rows)
 }
 
 fn macro_rows(merged: &Merged) -> Vec<u8> {
@@ -340,23 +348,22 @@ fn macro_rows(merged: &Merged) -> Vec<u8> {
 /// Merges the facts of all units of a workspace into one index. Equal rows of two units,
 /// such as a library and its test twin, collapse to one.
 ///
-/// # Panics
-/// Panics when a table holds 2^32 rows or more.
-#[must_use]
-pub fn build(units: &[Facts]) -> Vec<u8> {
-    let merged = merge(units);
+/// # Errors
+/// Returns an error when a table holds 2^32 rows or more.
+pub fn build(units: &[Facts]) -> Result<Vec<u8>> {
+    let merged = merge(units)?;
     let mut strings = Strings {
         ids: BTreeMap::new(),
     };
-    let (def_table, positions) = def_rows(&merged, &mut strings);
-    let (use_table, refs) = use_rows(&merged);
+    let (def_table, positions) = def_rows(&merged, &mut strings)?;
+    let (use_table, refs) = use_rows(&merged)?;
     let sections = Sections {
-        files: file_rows(&merged, &mut strings),
+        files: file_rows(&merged, &mut strings)?,
         defs: def_table,
         positions,
         uses: use_table,
         refs,
-        types: type_rows(&merged, &mut strings),
+        types: type_rows(&merged, &mut strings)?,
         macros: macro_rows(&merged),
     };
 
@@ -365,10 +372,10 @@ pub fn build(units: &[Facts]) -> Vec<u8> {
     let mut offsets = Vec::new();
     let mut bytes = Vec::new();
     for (text, _) in &ordered {
-        put32(&mut offsets, count32(bytes.len()));
+        put32(&mut offsets, count32(bytes.len())?);
         bytes.extend_from_slice(text.as_bytes());
     }
-    put32(&mut offsets, count32(bytes.len()));
+    put32(&mut offsets, count32(bytes.len())?);
 
     let counts = [
         ordered.len(),
@@ -384,7 +391,7 @@ pub fn build(units: &[Facts]) -> Vec<u8> {
     out.extend_from_slice(&MAGIC);
     put32(&mut out, VERSION);
     for c in counts {
-        put32(&mut out, count32(c));
+        put32(&mut out, count32(c)?);
     }
     for part in [
         &offsets,
@@ -399,15 +406,11 @@ pub fn build(units: &[Facts]) -> Vec<u8> {
     ] {
         out.extend_from_slice(part);
     }
-    out
+    Ok(out)
 }
 
 fn put32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());
-}
-
-fn le32(b: &[u8]) -> u32 {
-    u32::from_le_bytes([b[0], b[1], b[2], b[3]])
 }
 
 struct Counts {
@@ -445,22 +448,22 @@ impl<S: Source> IndexView<S> {
     pub fn open(src: S) -> Result<Self> {
         let mut head = [0u8; HEADER];
         src.read_at(0, &mut head)?;
-        if head[..4] != MAGIC {
+        let mut r = Reader::new(&head);
+        if r.take(MAGIC.len())? != MAGIC {
             return Err(IndexError::Corrupt("magic"));
         }
-        if le32(&head[4..]) != VERSION {
+        if u32::get(&mut r)? != VERSION {
             return Err(IndexError::Corrupt("version"));
         }
-        let n = |i: usize| le32(&head[8 + 4 * i..]);
         let count = Counts {
-            strings: n(0),
-            files: n(1),
-            defs: n(2),
-            positions: n(3),
-            uses: n(4),
-            refs: n(5),
-            types: n(6),
-            macros: n(7),
+            strings: u32::get(&mut r)?,
+            files: u32::get(&mut r)?,
+            defs: u32::get(&mut r)?,
+            positions: u32::get(&mut r)?,
+            uses: u32::get(&mut r)?,
+            refs: u32::get(&mut r)?,
+            types: u32::get(&mut r)?,
+            macros: u32::get(&mut r)?,
         };
         let offsets = HEADER as u64;
         let files = offsets + 4 * (u64::from(count.strings) + 1);
@@ -538,14 +541,13 @@ impl<S: Source> IndexView<S> {
         if i >= self.count.files {
             return Err(IndexError::Corrupt("file id"));
         }
-        let r: [u8; FILE_ROW] = self.row(self.base.files, FILE_ROW, i)?;
-        let mut digest = [0u8; 32];
-        digest.copy_from_slice(&r[4..36]);
+        let row: [u8; FILE_ROW] = self.row(self.base.files, FILE_ROW, i)?;
+        let mut r = Reader::new(&row);
         Ok(FileEntry {
-            path: self.string(le32(&r))?,
-            digest,
-            len: le32(&r[36..]),
-            external: r[40] == 1,
+            path: self.string(u32::get(&mut r)?)?,
+            digest: <[u8; 32]>::get(&mut r)?,
+            len: u32::get(&mut r)?,
+            external: bool::get(&mut r)?,
         })
     }
 
@@ -580,17 +582,17 @@ impl<S: Source> IndexView<S> {
         if id >= self.count.defs {
             return Err(IndexError::Corrupt("def id"));
         }
-        let r: [u8; DEF_ROW] = self.row(self.base.defs, DEF_ROW, id)?;
-        let file = le32(&r[10..]);
+        let row: [u8; DEF_ROW] = self.row(self.base.defs, DEF_ROW, id)?;
+        let mut r = Reader::new(&row);
         Ok(DefEntry {
             id,
-            key: self.string(le32(&r))?,
-            name: self.string(le32(&r[4..]))?,
-            kind: crate::codec::decode(&r[8..9]).map_err(|_| IndexError::Corrupt("def kind"))?,
-            vis: crate::codec::decode(&r[9..10]).map_err(|_| IndexError::Corrupt("vis"))?,
-            file: (file != NONE).then_some(file),
-            lo: le32(&r[14..]),
-            hi: le32(&r[18..]),
+            key: self.string(u32::get(&mut r)?)?,
+            name: self.string(u32::get(&mut r)?)?,
+            kind: DefKind::get(&mut r)?,
+            vis: Vis::get(&mut r)?,
+            file: Some(u32::get(&mut r)?).filter(|file| *file != NONE),
+            lo: u32::get(&mut r)?,
+            hi: u32::get(&mut r)?,
         })
     }
 
@@ -633,13 +635,14 @@ impl<S: Source> IndexView<S> {
     }
 
     fn use_row(&self, i: u32) -> Result<UseEntry> {
-        let r: [u8; USE_ROW] = self.row(self.base.uses, USE_ROW, i)?;
+        let row: [u8; USE_ROW] = self.row(self.base.uses, USE_ROW, i)?;
+        let mut r = Reader::new(&row);
         Ok(UseEntry {
-            file: le32(&r),
-            lo: le32(&r[4..]),
-            hi: le32(&r[8..]),
-            def: le32(&r[12..]),
-            kind: crate::codec::decode(&r[16..17]).map_err(|_| IndexError::Corrupt("use kind"))?,
+            file: u32::get(&mut r)?,
+            lo: u32::get(&mut r)?,
+            hi: u32::get(&mut r)?,
+            def: u32::get(&mut r)?,
+            kind: UseKind::get(&mut r)?,
         })
     }
 
@@ -676,8 +679,9 @@ impl<S: Source> IndexView<S> {
     /// Returns an error when a row cannot be read.
     pub fn refs(&self, def: u32) -> Result<Vec<UseEntry>> {
         let ref_row = |i: u32| -> Result<(u32, u32)> {
-            let r: [u8; 8] = self.row(self.base.refs, REF_ROW, i)?;
-            Ok((le32(&r), le32(&r[4..])))
+            let row: [u8; REF_ROW] = self.row(self.base.refs, REF_ROW, i)?;
+            let mut r = Reader::new(&row);
+            Ok((u32::get(&mut r)?, u32::get(&mut r)?))
         };
         let mut at = Self::lower_bound(self.count.refs, |i| Ok(ref_row(i)?.0 < def))?;
         let mut found = Vec::new();
@@ -694,23 +698,25 @@ impl<S: Source> IndexView<S> {
     }
 
     fn type_row(&self, i: u32) -> Result<TypeRow> {
-        let r: [u8; TYPE_ROW] = self.row(self.base.types, TYPE_ROW, i)?;
+        let row: [u8; TYPE_ROW] = self.row(self.base.types, TYPE_ROW, i)?;
+        let mut r = Reader::new(&row);
         let entry = TypeEntry {
-            file: le32(&r),
-            lo: le32(&r[4..]),
-            hi: le32(&r[8..]),
-            ty: self.string(le32(&r[12..]))?,
-            pattern: r[16] == 1,
+            file: u32::get(&mut r)?,
+            lo: u32::get(&mut r)?,
+            hi: u32::get(&mut r)?,
+            ty: self.string(u32::get(&mut r)?)?,
+            pattern: u8::get(&mut r)? == 1,
         };
         Ok(TypeRow {
             entry,
-            parent: le32(&r[17..]),
+            parent: u32::get(&mut r)?,
         })
     }
 
     fn type_span(&self, i: u32) -> Result<(u32, u32, u32)> {
-        let r: [u8; 12] = self.row(self.base.types, TYPE_ROW, i)?;
-        Ok((le32(&r), le32(&r[4..]), le32(&r[8..])))
+        let row: [u8; 12] = self.row(self.base.types, TYPE_ROW, i)?;
+        let mut r = Reader::new(&row);
+        Ok((u32::get(&mut r)?, u32::get(&mut r)?, u32::get(&mut r)?))
     }
 
     /// The innermost expression or pattern whose span holds `offset`.
@@ -743,12 +749,15 @@ impl<S: Source> IndexView<S> {
     /// Returns an error when a row cannot be read.
     pub fn macro_at(&self, file: u32, offset: u32) -> Result<Option<MacroEntry>> {
         let row = |i: u32| -> Result<MacroEntry> {
-            let r: [u8; MACRO_ROW] = self.row(self.base.macros, MACRO_ROW, i)?;
+            let row: [u8; MACRO_ROW] = self.row(self.base.macros, MACRO_ROW, i)?;
+            let mut r = Reader::new(&row);
+            let (file, lo, hi) = (u32::get(&mut r)?, u32::get(&mut r)?, u32::get(&mut r)?);
+            let _kind = u8::get(&mut r)?;
             Ok(MacroEntry {
-                file: le32(&r),
-                lo: le32(&r[4..]),
-                hi: le32(&r[8..]),
-                suppressed: le32(&r[13..]),
+                file,
+                lo,
+                hi,
+                suppressed: u32::get(&mut r)?,
             })
         };
         let mut at = Self::lower_bound(self.count.macros, |i| Ok(row(i)?.file < file))?;
@@ -774,15 +783,16 @@ impl<S: Source> IndexView<S> {
         let needle = query.to_lowercase();
         let mut hits: Vec<(u8, usize, String, u32)> = Vec::new();
         for id in 0..self.count.defs {
-            let r: [u8; 10] = self.row(self.base.defs, DEF_ROW, id)?;
-            let kind = r[8];
+            let row: [u8; 10] = self.row(self.base.defs, DEF_ROW, id)?;
+            let mut r = Reader::new(&row);
+            let (_key, name) = (u32::get(&mut r)?, u32::get(&mut r)?);
             if matches!(
-                crate::codec::decode::<DefKind>(&[kind]),
-                Ok(DefKind::Local | DefKind::TyParam | DefKind::Impl | DefKind::Other)
+                DefKind::get(&mut r)?,
+                DefKind::Local | DefKind::TyParam | DefKind::Impl | DefKind::Other
             ) {
                 continue;
             }
-            let name = self.string(le32(&r[4..]))?;
+            let name = self.string(name)?;
             let lower = name.to_lowercase();
             if let Some(score) = rank(&lower, &needle) {
                 hits.push((score, name.len(), name, id));

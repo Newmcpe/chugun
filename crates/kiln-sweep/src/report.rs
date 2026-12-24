@@ -177,7 +177,7 @@ pub(crate) fn render_json(targets: &[TargetReport], mode: Mode) -> String {
         "total_reclaimable": total.to_json(),
         "total_deleted": deleted.to_json(),
     });
-    serde_json::to_string_pretty(&doc).expect("json value serializes")
+    format!("{doc:#}")
 }
 
 fn total_of(targets: &[TargetReport], pick: fn(&TargetReport) -> Bucket) -> Bucket {

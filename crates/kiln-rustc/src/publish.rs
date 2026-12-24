@@ -447,7 +447,7 @@ fn file_reads(
     let mut batch = s
         .services
         .digests
-        .batch(&s.out_dir.join(dep_info_name(s)).to_string_lossy());
+        .batch(&s.out_dir.join(dep_info_name(s)).to_string_lossy())?;
     let mut answers = HashMap::new();
     for file in info.files() {
         let path = absolute(s.cwd, file);
@@ -832,12 +832,9 @@ fn manifest_facts(s: &Session<'_>, readers: &BTreeSet<String>) -> Gate<Vec<Read>
 fn share_outputs(s: &Session<'_>, record: &Record) {
     for output in &record.outputs {
         if matches!(output.role.as_str(), "rlib" | "exe" | "macro") {
-            // Best effort: a failure leaves the plain file, which is still correct.
-            let _ = swap::adopt(
-                &s.services.store,
-                &output.blob.0,
-                &s.out_dir.join(&output.name),
-            );
+            let dest = s.out_dir.join(&output.name);
+            let shared = swap::adopt(&s.services.store, &output.blob.0, &dest);
+            s.note("share the output with the store", shared);
         }
     }
 }

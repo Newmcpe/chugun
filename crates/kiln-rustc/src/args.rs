@@ -392,14 +392,12 @@ fn split_flag(text: &str) -> (&str, Option<&str>) {
             None => (text, None),
         };
     }
-    let head = text.get(..2).unwrap_or(text);
-    if text.len() > 2 && VALUE_SHORT.contains(&head) {
-        return (
-            head,
-            Some(text[2..].strip_prefix('=').unwrap_or(&text[2..])),
-        );
+    match text.split_at_checked(2) {
+        Some((flag, value)) if !value.is_empty() && VALUE_SHORT.contains(&flag) => {
+            (flag, Some(value.strip_prefix('=').unwrap_or(value)))
+        }
+        _ => (text, None),
     }
-    (text, None)
 }
 
 fn parse_emit(value: &str) -> Result<Vec<Emit>, Unsupported> {

@@ -140,8 +140,9 @@ impl Symbols {
             has_local: false,
         };
         for i in 0..count {
-            let entry = bytes.get(table + i * SYMBOL..)?.get(..SYMBOL)?;
-            let kind = entry[4];
+            let entry = bytes.get(table + i * SYMBOL..)?;
+            let entry: &[u8; SYMBOL] = entry.first_chunk()?;
+            let [_, _, _, _, kind, ..] = *entry;
             if kind & N_STAB != 0 {
                 continue;
             }

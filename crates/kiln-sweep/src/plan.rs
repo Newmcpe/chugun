@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ptr;
 use std::time::{Duration, SystemTime};
 
 use crate::scan::Version;
@@ -12,70 +13,83 @@ pub(crate) enum Verdict {
     Reclaim,
 }
 
-pub(crate) struct Plan {
-    pub(crate) verdicts: Vec<Verdict>,
+pub(crate) struct Plan<'a> {
+    /// Each version with its verdict, in the order of the input.
+    pub(crate) judged: Vec<(&'a Version, Verdict)>,
     pub(crate) units: usize,
     pub(crate) multi_version_units: usize,
 }
 
-pub(crate) fn plan(versions: &[Version], min_age: Duration, now: SystemTime) -> Plan {
-    let by_fingerprint = index_by_fingerprint(versions);
-    let mut verdicts = vec![Verdict::Unclassified; versions.len()];
-    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
-    for (i, v) in versions.iter().enumerate() {
-        if let Some(key) = group_key(versions, &by_fingerprint, v) {
-            groups.entry(key).or_default().push(i);
+type ByFingerprint<'a> = HashMap<u64, Vec<&'a Version>>;
+
+pub(crate) fn plan(versions: &[Version], min_age: Duration, now: SystemTime) -> Plan<'_> {
+    let mut by_fingerprint = ByFingerprint::new();
+    for v in versions {
+        if let Some(id) = &v.identity {
+            by_fingerprint.entry(id.fingerprint).or_default().push(v);
         }
     }
-    for members in groups.values() {
-        let newest = members
-            .iter()
-            .max_by_key(|&&i| (versions[i].mtime, &versions[i].hash));
-        for i in members {
-            verdicts[*i] = if Some(i) == newest {
-                Verdict::Newest
-            } else {
-                Verdict::Reclaim
-            };
+    let mut groups: HashMap<String, Vec<&Version>> = HashMap::new();
+    let mut classified = Versions::default();
+    for v in versions {
+        if let Some(key) = group_key(&by_fingerprint, v) {
+            groups.entry(key).or_default().push(v);
+            classified.insert(v);
         }
     }
-    pin_dependencies(versions, &by_fingerprint, &mut verdicts);
-    for (i, v) in versions.iter().enumerate() {
+    let newest: Vec<&Version> = groups
+        .values()
+        .filter_map(|members| members.iter().max_by_key(|v| (v.mtime, &v.hash)).copied())
+        .collect();
+    let needed = needed(&newest, &by_fingerprint);
+    let mut kept = Versions::default();
+    for v in newest {
+        kept.insert(v);
+    }
+    let verdict = |v: &Version| {
         let age = now.duration_since(v.mtime).unwrap_or(Duration::ZERO);
-        if verdicts[i] == Verdict::Reclaim && age < min_age {
-            verdicts[i] = Verdict::TooYoung;
+        if !classified.contains(v) {
+            Verdict::Unclassified
+        } else if kept.contains(v) {
+            Verdict::Newest
+        } else if needed.contains(v) {
+            Verdict::Pinned
+        } else if age < min_age {
+            Verdict::TooYoung
+        } else {
+            Verdict::Reclaim
         }
-    }
+    };
     Plan {
-        verdicts,
+        judged: versions.iter().map(|v| (v, verdict(v))).collect(),
         units: groups.len(),
         multi_version_units: groups.values().filter(|m| m.len() > 1).count(),
     }
 }
 
-fn index_by_fingerprint(versions: &[Version]) -> HashMap<u64, Vec<usize>> {
-    let mut by_fingerprint: HashMap<u64, Vec<usize>> = HashMap::new();
-    for (i, v) in versions.iter().enumerate() {
-        if let Some(id) = &v.identity {
-            by_fingerprint.entry(id.fingerprint).or_default().push(i);
-        }
+/// A set of versions of one scan. The place in memory tells two versions apart.
+#[derive(Default)]
+struct Versions(HashSet<*const Version>);
+
+impl Versions {
+    /// False when the set has the version already.
+    fn insert(&mut self, version: &Version) -> bool {
+        self.0.insert(ptr::from_ref(version))
     }
-    by_fingerprint
+
+    fn contains(&self, version: &Version) -> bool {
+        self.0.contains(&ptr::from_ref(version))
+    }
 }
 
 /// The fingerprint of a build script run unit has constant key fields. Its
 /// variant comes from the build script compile unit it depends on.
-fn group_key(
-    versions: &[Version],
-    by_fingerprint: &HashMap<u64, Vec<usize>>,
-    v: &Version,
-) -> Option<String> {
+fn group_key(by_fingerprint: &ByFingerprint<'_>, v: &Version) -> Option<String> {
     let id = v.identity.as_ref()?;
     let mut key = format!("{}\0{}\0{}", v.pkg, id.stem, id.key);
     if id.stem.starts_with("run-") {
         for dep in &id.deps {
-            let &first = by_fingerprint.get(dep)?.first()?;
-            let dep_id = versions[first].identity.as_ref()?;
+            let dep_id = by_fingerprint.get(dep)?.first()?.identity.as_ref()?;
             key.push('\0');
             key.push_str(&dep_id.stem);
             key.push('\0');
@@ -89,33 +103,16 @@ fn group_key(
 /// older dependency version that a kept unit still names would force a rebuild.
 /// The walk goes through every version that a newest version needs, also
 /// through an unclassified one, which stays and names its own dependencies.
-fn pin_dependencies(
-    versions: &[Version],
-    by_fingerprint: &HashMap<u64, Vec<usize>>,
-    verdicts: &mut [Verdict],
-) {
-    let mut work: Vec<usize> = (0..versions.len())
-        .filter(|&i| verdicts[i] == Verdict::Newest)
-        .collect();
-    let mut seen = vec![false; versions.len()];
-    for &i in &work {
-        seen[i] = true;
-    }
-    while let Some(i) = work.pop() {
-        let Some(id) = &versions[i].identity else {
-            continue;
-        };
-        for dep in &id.deps {
-            for &j in by_fingerprint.get(dep).into_iter().flatten() {
-                if seen[j] {
-                    continue;
-                }
-                seen[j] = true;
-                if verdicts[j] == Verdict::Reclaim {
-                    verdicts[j] = Verdict::Pinned;
-                }
-                work.push(j);
+fn needed(newest: &[&Version], by_fingerprint: &ByFingerprint<'_>) -> Versions {
+    let mut work = newest.to_vec();
+    let mut seen = Versions::default();
+    while let Some(v) = work.pop() {
+        let deps = v.identity.iter().flat_map(|id| &id.deps);
+        for dep in deps.filter_map(|dep| by_fingerprint.get(dep)).flatten() {
+            if seen.insert(dep) {
+                work.push(dep);
             }
         }
     }
+    seen
 }

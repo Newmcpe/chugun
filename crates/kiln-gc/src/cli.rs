@@ -67,10 +67,7 @@ pub fn main(args: &[String]) -> ExitCode {
     let result = store_root().and_then(|root| collect(&root, options));
     match result {
         Ok(report) if json => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&report.to_json()).unwrap_or_default()
-            );
+            println!("{:#}", report.to_json());
             ExitCode::SUCCESS
         }
         Ok(report) => {

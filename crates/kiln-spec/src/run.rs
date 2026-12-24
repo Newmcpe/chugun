@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
@@ -55,24 +56,27 @@ pub fn run(kinds: &[Kind], user: &[OsString]) -> ExitCode {
     // Best effort: the time only orders the eviction of private directories.
     let _ = lock.set_modified(std::time::SystemTime::now());
     evict(&store, &dir.path, disk_cap_bytes());
-    lower_priority();
-    // korsai-ignore[silent-error]: a pre-run is optional, and the file only lets a cancel stop it early
-    let _ = dir.write_pids(std::process::id(), None);
+    if let Err(e) = lower_priority() {
+        return skip(&format!("priority: {e}"));
+    }
     for kind in kinds {
-        let verdict = run_kind(&dir, *kind, user, limit);
+        let verdict = run_kind(&dir, *kind, user, limit).unwrap_or_else(|e| format!("error: {e}"));
         log.event(Event::SpecRun, kind.name(), &format_args!("{verdict}"));
         if verdict != "exit=0" {
             break;
         }
     }
-    let _ = std::fs::remove_file(dir.path.join("pids"));
+    if let Err(e) = dir.forget_pids() {
+        return skip(&format!("pids: {e}"));
+    }
     ExitCode::SUCCESS
 }
 
-fn run_kind(dir: &Dir, kind: Kind, user: &[OsString], limit: f64) -> String {
-    let Ok(kiln) = std::env::current_exe() else {
-        return "no-exe".to_owned();
-    };
+/// A cancel finds the processes by the pid file, so no Cargo starts before the file names the
+/// runner.
+fn run_kind(dir: &Dir, kind: Kind, user: &[OsString], limit: f64) -> io::Result<String> {
+    dir.write_pids(std::process::id(), None)?;
+    let kiln = std::env::current_exe()?;
     let mut cmd = Command::new("cargo");
     cmd.args(cargo_args(kind, user))
         .env("RUSTC_WRAPPER", kiln)
@@ -85,30 +89,40 @@ fn run_kind(dir: &Dir, kind: Kind, user: &[OsString], limit: f64) -> String {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
-    let Ok(mut child) = cmd.spawn() else {
-        return "no-cargo".to_owned();
-    };
-    // Best effort: without the file a cancel cannot stop the child early.
-    let _ = dir.write_pids(std::process::id(), Some(child.id()));
+    let mut child = cmd.spawn()?;
+    if let Err(e) = dir.write_pids(std::process::id(), Some(child.id())) {
+        stop(&mut child);
+        return Err(e);
+    }
     let verdict = wait(&mut child, limit);
-    // korsai-ignore[silent-error]: a pre-run is optional, and the file only lets a cancel stop it early
-    let _ = dir.write_pids(std::process::id(), None);
-    verdict
+    dir.write_pids(std::process::id(), None)?;
+    Ok(verdict)
+}
+
+fn stop(child: &mut Child) {
+    crate::cancel::kill_group(i32::try_from(child.id()).unwrap_or(0));
+    // Harmless: the child has ended, and the call only reaps it.
+    let _ = child.wait();
 }
 
 /// The runner lowers its own priority, and Cargo with the compilers inherits it. A wrapper
 /// binary such as `taskpolicy -b cargo` would strip the `DYLD_*` variables from the environment of
 /// Cargo, so the key of its compiles would differ from the key of the agent's own calls.
-fn lower_priority() {
-    // Best effort: a runner with normal priority is only less polite.
-    let _ = rustix::process::nice(19);
-    let pid = std::process::id().to_string();
-    // korsai-ignore[silent-error]: a runner with normal priority is only less polite
-    let _ = Command::new("/usr/bin/taskpolicy")
-        .args(["-b", "-p", &pid])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+fn lower_priority() -> io::Result<()> {
+    rustix::process::nice(19)?;
+    #[cfg(target_os = "macos")]
+    {
+        let pid = std::process::id().to_string();
+        let status = Command::new("/usr/sbin/taskpolicy")
+            .args(["-b", "-p", &pid])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other(format!("taskpolicy: {status}")));
+        }
+    }
+    Ok(())
 }
 
 fn wait(child: &mut Child, limit: f64) -> String {
@@ -125,9 +139,7 @@ fn wait(child: &mut Child, limit: f64) -> String {
         }
         ticks += 1;
         if ticks.is_multiple_of(WATCH_EVERY) && load::overloaded(limit) {
-            crate::cancel::kill_group(i32::try_from(child.id()).unwrap_or(0));
-            // Harmless: the child has ended, and the call only reaps it.
-            let _ = child.wait();
+            stop(child);
             return "overloaded".to_owned();
         }
         thread::sleep(POLL);

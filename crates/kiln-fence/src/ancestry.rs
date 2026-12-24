@@ -1,20 +1,19 @@
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
+use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Interpreter scripts in the command lines of the ancestors of this process. The policy check
 /// of a fenced exec looks up such a script, and a fence that does not grant it kills each exec.
-#[must_use]
-pub fn ancestor_scripts() -> Vec<PathBuf> {
-    // korsai-ignore[silent-error]: without the process list the fence grants no script, and the test then runs plain
-    let Ok(out) = Command::new("/bin/ps")
+///
+/// # Errors
+/// Returns an error when the list of processes cannot be read.
+pub fn ancestor_scripts() -> io::Result<Vec<PathBuf>> {
+    let out = Command::new("/bin/ps")
         .args(["-ax", "-o", "pid=,ppid=,command="])
-        .output()
-    else {
-        return Vec::new();
-    };
+        .output()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let rows: Vec<(u32, u32, &str)> = text
         .lines()
@@ -45,7 +44,7 @@ pub fn ancestor_scripts() -> Vec<PathBuf> {
             }
         }
     }
-    found
+    Ok(found)
 }
 
 /// A path may hold spaces, and `ps` does not quote them, so each run of tokens is a candidate.
@@ -57,13 +56,17 @@ fn scripts_in(command: &str, cwd: Option<&Path>) -> Vec<PathBuf> {
         .take(MAX_TOKENS)
         .collect();
     let mut out = Vec::new();
-    for start in 0..tokens.len() {
-        for end in start + 1..=tokens.len() {
-            if let Some(path) = script(&tokens[start..end].join(" "), cwd) {
-                out.push(path);
-                break;
+    let mut rest = tokens.as_slice();
+    while let [first, tail @ ..] = rest {
+        let mut candidate = String::new();
+        out.extend(iter::once(first).chain(tail).find_map(|token| {
+            if !candidate.is_empty() {
+                candidate.push(' ');
             }
-        }
+            candidate.push_str(token);
+            script(&candidate, cwd)
+        }));
+        rest = tail;
     }
     out
 }

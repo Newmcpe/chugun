@@ -58,7 +58,10 @@ pub fn is_wrapper_invocation(args: &[OsString]) -> bool {
 /// Entry point as `RUSTC_WRAPPER`. `args[0]` is the rustc path.
 pub fn main(args: &[OsString]) -> ExitCode {
     let args = args::serial_frontend(args);
-    let mut call = Call::split(&args);
+    let Some(mut call) = Call::split(&args) else {
+        eprintln!("kiln: no rustc in the arguments of the wrapper");
+        return ExitCode::from(2);
+    };
     let engaged = engage_driver(&call);
     if let Some((script, unsure)) = &engaged {
         call.driver = Some(script);
@@ -90,24 +93,22 @@ struct Call<'a> {
 }
 
 impl<'a> Call<'a> {
-    fn split(args: &'a [OsString]) -> Self {
-        let rustc_follows = args.get(1).is_some_and(|a| {
+    fn split(args: &'a [OsString]) -> Option<Self> {
+        let is_rustc = |a: &OsString| {
             file_name_starts_with(a, "rustc") && Path::new(a).extension().is_none_or(|e| e != "rs")
-        });
-        if file_name_starts_with(&args[0], "rustc") && !rustc_follows {
-            return Self {
-                driver: None,
-                rustc: &args[0],
-                rest: &args[1..],
-                unsure: false,
-            };
-        }
-        Self {
-            driver: Some(&args[0]),
-            rustc: &args[1],
-            rest: &args[2..],
+        };
+        let (driver, rustc, rest) = match args {
+            [driver, rustc, rest @ ..] if is_rustc(rustc) => (Some(driver), rustc, rest),
+            [rustc, rest @ ..] if file_name_starts_with(rustc, "rustc") => (None, rustc, rest),
+            [driver, rustc, rest @ ..] => (Some(driver), rustc, rest),
+            _ => return None,
+        };
+        Some(Self {
+            driver,
+            rustc,
+            rest,
             unsure: false,
-        }
+        })
     }
 }
 
@@ -164,9 +165,12 @@ fn proc_macro_args(rustc: &OsString, rest: &[OsString]) -> Option<Vec<OsString>>
 }
 
 fn crate_label(rest: &[OsString]) -> String {
-    rest.windows(2)
-        .find(|w| w[0] == "--crate-name")
-        .map_or_else(|| "-".into(), |w| w[1].to_string_lossy().into_owned())
+    rest.array_windows()
+        .find(|[flag, _]| flag == "--crate-name")
+        .map_or_else(
+            || "-".into(),
+            |[_, name]| name.to_string_lossy().into_owned(),
+        )
 }
 
 fn internal(stage: Stage) -> impl Fn(Error) -> Fallback {
@@ -275,8 +279,7 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
 
 fn report_hit(s: &Session<'_>, rest: &[OsString], k1: &K1, known: &[(PathBuf, Digest)]) {
     if let Some(state) = &s.incremental {
-        // Best effort: without the mark, the next edit is published once.
-        let _ = state.mark_delivered();
+        s.note("mark the unit as delivered", state.mark_delivered());
     }
     record_call(s, rest, k1, known, SpoolOutcome::Hit, Some(0), b"");
     let label = s.unit.crate_name.to_string();
@@ -297,28 +300,27 @@ fn root_unit(s: &Session<'_>, coord: &Coord, record: Option<&K2>) {
     let written = coord
         .gc_shared()
         .and_then(|_store| Manifests::new(&s.services.root).record(&dep_info, record));
-    // Best effort: without the line, the record stays for the time that an unused record has.
-    let _ = written;
+    s.note("hold the record for this target directory", written);
 }
 
 /// Starts a collection in the background when the last one is old. Only a publish makes the
 /// store larger, so only a publish asks.
-fn start_collection(coord: &Coord) {
+fn start_collection(coord: &Coord, log: &Log) {
     if !coord.claim_collection() {
         return;
     }
-    // Best effort: without a path to itself, kiln tries again after the next interval.
-    let Ok(kiln) = std::env::current_exe() else {
-        return;
-    };
-    // korsai-ignore[silent-error]: a collection that does not start now starts after the next interval
-    let _ = Command::new(kiln)
-        .args(["gc", "--auto"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn();
+    let started = std::env::current_exe().and_then(|kiln| {
+        Command::new(kiln)
+            .args(["gc", "--auto"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+    });
+    if let Err(e) = started {
+        log.event(Event::Collected, "gc", &format_args!("not started: {e}"));
+    }
 }
 
 /// The slot goes first, then the flight lock with the live lock.
@@ -560,8 +562,7 @@ fn record_call(
             .collect(),
         stderr: text(stderr),
     };
-    // Best effort: a spool fault never changes the call.
-    let _ = spool::write(&dir, &entry);
+    s.note("write the spool entry", spool::write(&dir, &entry));
 }
 
 fn audit_enabled() -> bool {
@@ -775,8 +776,8 @@ fn keep_dependencies(s: &Session<'_>, line: &[u8], found: &[Dependency]) {
     let metadata = s.unit.output_names().into_iter();
     for (_, name) in metadata.filter(|(emit, _)| *emit == Emit::Metadata) {
         if let Answer::Have(digest) = s.services.digests.answer(&s.out_dir.join(name)) {
-            // Best effort: without the entry a dependent keys on every library file it can see.
-            let _ = Lineage::new(s.services).record_dependencies(&digest, found);
+            let written = Lineage::new(s.services).record_dependencies(&digest, found);
+            s.note("keep the dependencies of the library", written);
         }
     }
 }
@@ -788,7 +789,7 @@ fn publish_miss(s: &Session<'_>, p: &Prepared<'_>, miss: &Miss<'_>, status: Stat
     match result {
         Ok(Ok(Published::Yes(record))) => {
             root_unit(s, p.coord, Some(&record));
-            start_collection(p.coord);
+            start_collection(p.coord, &log);
             coord::trace::event(format_args!("publish"));
             log.event(Event::MissPublished, &label, &"");
             Outcome::Done(status)

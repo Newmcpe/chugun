@@ -59,8 +59,7 @@ fn report(name: &str) -> Result<String> {
     for (unit, records) in &mut units {
         records.sort_by_key(|r| std::cmp::Reverse(r.created_ns));
         let _ = writeln!(out, "\n{unit}: {} records", records.len());
-        for pair in records.windows(2) {
-            let (new, old) = (&pair[0], &pair[1]);
+        for [new, old] in records.array_windows() {
             let _ = writeln!(
                 out,
                 "  The record of {} could not use the one of {}:",

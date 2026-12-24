@@ -27,7 +27,9 @@ Research and the approved plan are in `~/PfauLabs/rust-compile-research/` (`rese
 
 - `unsafe_code = "forbid"` outside `kiln-seccomp`, and `clippy::pedantic` with warnings denied.
 - Do not add `#[allow]`. Add one only with a written reason that the user approved.
-- Do not use a `korsai` baseline. Fix the finding. Add a `korsai-ignore` comment only when the `legit if` line of the finding holds, and give the reason.
+- Do not use a `korsai` baseline, a `korsai-ignore` comment or an ignore list. `verification/structure.sh` fails on each. Fix the finding.
+- Code cannot panic. Do not index, slice or `expect`: take a value apart with a pattern, `split_once` or an iterator, or return the failure.
+- Do not drop an error. Return it, or tell the user or the log of the store. Only an absent file can count as an empty one (`kiln_action::files`).
 - Write no code comments unless the WHY is non-obvious.
 - Add no stub code and no placeholder modules. Add code when a milestone needs it.
 - Write docs in English per ASD-STE100.

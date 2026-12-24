@@ -27,6 +27,8 @@ All notable changes to `kiln` are documented here. The format follows
 
 ### Fixed
 
+- Speculative pre-runs run at background priority on macOS. Before, kiln called `taskpolicy` by a wrong path and hid the error, so they competed with the user's own builds.
+- kiln reports errors that it hid before: `kiln status` for unreadable counters, `kiln gc` and `kiln sweep` for files that they cannot examine, and `kiln spec` for a pre-run that does not start. A damaged input gives an error, not a panic.
 - `kiln spool` prints the entries in the order of the calls. Before, it sorted them by process id.
 - A collection knew only the package directory of a registry crate, not the target directory that used it. The records of a live worktree could go after 14 days, and the records of a removed worktree stayed.
 - An edit that stayed out of the store kept the record of the version before it for as long as the worktree was in use.

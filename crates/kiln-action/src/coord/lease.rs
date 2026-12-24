@@ -76,7 +76,7 @@ impl Coord {
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
                 Err(e) => return Err(e).context(entry.path().display()),
             };
-            let complete = body.rfind('\n').map_or("", |end| &body[..end]);
+            let complete = body.rsplit_once('\n').map_or("", |(lines, _)| lines);
             for line in complete.lines() {
                 match line.strip_prefix("path ") {
                     Some(path) => scan.paths.insert(PathBuf::from(path)),

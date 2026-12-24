@@ -489,7 +489,7 @@ mod stamps {
                     format!("{fingerprint}\t{recorded}\t{wrong}\t{}\n", path.display()),
                 )
                 .unwrap();
-                let (kept, _) = cache.batch("unit").answer_with_fingerprint(&path);
+                let (kept, _) = cache.batch("unit").unwrap().answer_with_fingerprint(&path);
                 prop_assert_eq!(kept, Answer::Have(wrong));
 
                 let mut changed = bytes.clone();
@@ -499,7 +499,7 @@ mod stamps {
                 if restore_mtime {
                     File::options().write(true).open(&path).unwrap().set_modified(mtime).unwrap();
                 }
-                let (read_again, _) = cache.batch("unit").answer_with_fingerprint(&path);
+                let (read_again, _) = cache.batch("unit").unwrap().answer_with_fingerprint(&path);
                 prop_assert_eq!(read_again, Answer::Have(Digest::of(&changed)));
             }
         }
@@ -723,4 +723,22 @@ mod opaque {
         cache.touch(&record);
         assert!(cache.scan().stamps[&record.k2] > old + Duration::from_mins(30));
     }
+}
+
+/// The key block of `EnvHasher` gives the HMAC of the 32-byte key file.
+#[cfg(test)]
+#[test]
+fn an_env_digest_is_the_hmac_of_the_key_file() {
+    use hmac::{Hmac, Mac};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("hmac.key");
+    let hasher = crate::digest::EnvHasher::open(&file).unwrap();
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    mac.update(b"NAME\0value");
+    let expected: [u8; 32] = mac.finalize().into_bytes().into();
+    let name = crate::digest::EnvName("NAME".into());
+    let crate::digest::EnvDigest::Set(got) = hasher.digest(&name, Some("value".as_ref())) else {
+        panic!("a set variable has a digest");
+    };
+    assert_eq!(got.as_bytes(), &expected);
 }

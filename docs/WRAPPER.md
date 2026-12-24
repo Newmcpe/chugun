@@ -30,6 +30,7 @@ The log has one line per wrapper decision: `<ms> pid=<pid> <event> label=<name> 
 | `miss-error` | rustc ran. A store write failed. The build result is valid, unless `KILN_STRICT=1`. |
 | `passthrough` | Policy: the call is not cacheable. Detail has `reason=policy:<name>`. |
 | `audit-ok` | `KILN_AUDIT=1`: rustc ran and its outputs equal the cached ones. |
+| `degraded` | The build result is right, but a later step failed. Detail names the step. It costs a later hit or disk space. |
 | `collected` | A collection ran in the background. Detail is what it deleted, or why it failed. |
 | `audit-failure` | `KILN_AUDIT=1`: an output differs. Detail names the first file and byte. |
 | `fallback` | An internal error happened before rustc started. kiln ran plain rustc. Detail has `reason=internal:<stage>`. |

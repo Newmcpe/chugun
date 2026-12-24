@@ -165,7 +165,7 @@ fn kill_pid(pid: &str) {
 }
 
 fn totals(store: &Path) -> kiln_action::coord::stats::Totals {
-    Stats::new(store).totals()
+    Stats::new(store).totals().unwrap()
 }
 
 #[test]

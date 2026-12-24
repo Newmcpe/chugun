@@ -36,22 +36,27 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    match args.first().map(String::as_str) {
+    let (command, rest) = match args.split_first() {
+        Some((command, rest)) => (Some(command.as_str()), rest),
+        None => (None, args.as_slice()),
+    };
+    let os_rest = os_args.split_first().map_or(&[][..], |(_, rest)| rest);
+    match command {
         None | Some("help" | "--help" | "-h") => {
             print!("{HELP}");
             ExitCode::SUCCESS
         }
         Some("status") => kiln_action::coord::status::main(),
-        Some(sub @ ("check" | "clippy")) => cargo_cmd::run(sub, &args[1..]),
-        Some("explain") => kiln_rustc::explain_main(&args[1..]),
-        Some("spool") => kiln_rustc::spool_main(&args[1..]),
-        Some("spec") => kiln_spec::main(&args[1..]),
-        Some("sweep") => kiln_sweep::main(&args[1..]),
-        Some("test") => kiln_test::workspace::main(&os_args[1..]),
-        Some("test-runner") => kiln_test::runner::main(&os_args[1..]),
-        Some("gc") => kiln_gc::main(&args[1..]),
-        Some("q") => kiln_facts::cli::main(&args[1..]),
-        Some("mcrs-lint") => mcrs_lint::main(&args[1..]),
+        Some(sub @ ("check" | "clippy")) => cargo_cmd::run(sub, rest),
+        Some("explain") => kiln_rustc::explain_main(rest),
+        Some("spool") => kiln_rustc::spool_main(rest),
+        Some("spec") => kiln_spec::main(rest),
+        Some("sweep") => kiln_sweep::main(rest),
+        Some("test") => kiln_test::workspace::main(os_rest),
+        Some("test-runner") => kiln_test::runner::main(os_rest),
+        Some("gc") => kiln_gc::main(rest),
+        Some("q") => kiln_facts::cli::main(rest),
+        Some("mcrs-lint") => mcrs_lint::main(rest),
         Some("--version" | "-V") => {
             println!("kiln {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS

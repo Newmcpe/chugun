@@ -63,7 +63,7 @@ impl Fixture {
             binary: clone.name.clone(),
             roots: vec![self.root.clone()],
             temp: Some(self.temp.clone()),
-            lookups: ancestor_scripts(),
+            lookups: ancestor_scripts().unwrap(),
             ..Grants::default()
         };
         let profile = grants.render(options).unwrap().text;

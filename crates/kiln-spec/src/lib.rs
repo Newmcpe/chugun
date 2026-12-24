@@ -25,20 +25,20 @@ pub fn launch(command: &str, user: &[OsString]) {
     if kinds.is_empty() || !run::enabled() {
         return;
     }
-    // Best effort: without a path to itself, kiln starts no pre-run.
-    let Ok(kiln) = std::env::current_exe() else {
-        return;
-    };
     let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
-    // korsai-ignore[silent-error]: a pre-run is optional, so a failed start changes nothing
-    let _ = Command::new(kiln)
-        .args(["spec", "run", "--kinds", &names.join(","), "--"])
-        .args(user)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn();
+    let started = std::env::current_exe().and_then(|kiln| {
+        Command::new(kiln)
+            .args(["spec", "run", "--kinds", &names.join(","), "--"])
+            .args(user)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+    });
+    if let Err(e) = started {
+        eprintln!("kiln: no pre-run started: {e}");
+    }
 }
 
 /// Stops the live pre-runs of the current worktree. A real command calls it before it runs, so

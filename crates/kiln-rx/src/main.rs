@@ -16,6 +16,7 @@ mod keys;
 mod kir;
 mod probe;
 mod resolve;
+mod table;
 
 use std::collections::BTreeSet;
 use std::env;
@@ -25,8 +26,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use kiln_facts::codec::{decode, encode};
-use kiln_facts::model::{Facts, FileRow, Header, InputRow, Names, UnitKind, sections};
+use kiln_facts::codec::{TooLong, decode, encode};
+use kiln_facts::model::{Facts, FileRow, Header, InputRow, NONE, Names, UnitKind, sections};
 use rustc_driver::Compilation;
 use rustc_hir::def_id::LOCAL_CRATE;
 use rustc_interface::interface::Compiler;
@@ -85,8 +86,10 @@ fn argv_hash(args: &[String]) -> String {
         hasher.update(a.as_bytes());
         hasher.update([0]);
     }
-    hasher.finalize()[..8]
+    hasher
+        .finalize()
         .iter()
+        .take(8)
         .fold(String::new(), |mut acc, b| {
             let _ = write!(acc, "{b:02x}");
             acc
@@ -117,7 +120,7 @@ fn collect_inputs(tcx: TyCtxt<'_>) -> Vec<InputRow> {
 }
 
 impl Rx {
-    fn facts(&self, tcx: TyCtxt<'_>) -> Facts {
+    fn facts(&self, tcx: TyCtxt<'_>) -> Result<Facts, TooLong> {
         let crate_name = tcx.crate_name(LOCAL_CRATE).to_string();
         let cwd = env::current_dir().unwrap_or_default();
         let mut names = Names::default();
@@ -154,19 +157,7 @@ impl Rx {
         if self.sections & sections::IDE != 0 {
             let mut ide = ide::Ide::new(tcx, &mut files, &mut names);
             ide.run();
-            let ide::Ide {
-                defs,
-                uses,
-                types,
-                impls,
-                macros,
-                ..
-            } = ide;
-            facts.defs = defs;
-            facts.uses = uses;
-            facts.types = types;
-            facts.impls = impls;
-            facts.macros = macros;
+            ide.finish(&mut facts)?;
         }
         if self.sections & sections::IFACE != 0 {
             facts.iface = iface::build(tcx, &mut names);
@@ -193,8 +184,22 @@ impl Rx {
                 }
             })
             .collect();
-        facts.names = names.into_table();
-        facts
+        facts.names = names.into_table()?;
+        Ok(facts)
+    }
+}
+
+impl Rx {
+    fn write_facts(&self, tcx: TyCtxt<'_>, dir: &Path) -> std::io::Result<()> {
+        let facts = self.facts(tcx)?;
+        let name = format!(
+            "{}-{}-{}.krx",
+            facts.header.crate_name,
+            facts.header.unit.text(),
+            argv_hash(&self.args)
+        );
+        fs::create_dir_all(dir)?;
+        write_atomic(&dir.join(name), &encode(&facts)?)
     }
 }
 
@@ -211,19 +216,10 @@ impl rustc_driver::Callbacks for Rx {
         {
             eprintln!("kiln-rx: probe failed: {e}");
         }
-        if let Some(dir) = &self.out {
-            let facts = self.facts(tcx);
-            let name = format!(
-                "{}-{}-{}.krx",
-                facts.header.crate_name,
-                facts.header.unit.text(),
-                argv_hash(&self.args)
-            );
-            let written = fs::create_dir_all(dir)
-                .and_then(|()| write_atomic(&dir.join(name), &encode(&facts)));
-            if let Err(e) = written {
-                eprintln!("kiln-rx: cannot write facts: {e}");
-            }
+        if let Some(dir) = &self.out
+            && let Err(e) = self.write_facts(tcx, dir)
+        {
+            eprintln!("kiln-rx: cannot write facts: {e}");
         }
         Compilation::Continue
     }
@@ -275,7 +271,7 @@ fn print_rows(f: &Facts) {
             u.file,
             u.lo,
             u.hi,
-            f.defs[u.def as usize].key,
+            f.defs.get(u.def as usize).map_or(NONE, |d| d.key),
             u.kind.text()
         );
     }

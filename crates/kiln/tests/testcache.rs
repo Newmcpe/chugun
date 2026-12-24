@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::time::Instant;
 
 use tempfile::TempDir;
 
@@ -156,16 +156,17 @@ fn text(b: &[u8]) -> String {
 fn a_kept_result_replays_without_running_and_a_failure_carries_a_banner() {
     let fx = fixture();
     let exe = fx.build()["suite::it"].clone();
-    // korsai-ignore[time-in-test]: the fixture sleeps for 1.1 s, so a fast replay shows that it did not run
-    let first = Instant::now();
     let slow = fx.test("suite", &exe, "sleeps", &[]);
-    assert!(first.elapsed().as_secs_f64() >= 1.0);
-    let again = Instant::now();
+    // Without the execute bit and without the clone that the first run made, nothing can run
+    // the test.
+    let mode = |bits| fs::set_permissions(&exe, fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o444);
+    fs::remove_dir_all(fx.store.join("exec")).unwrap();
+    let unknown = fx.test("suite", &exe, "pass_simple", &[]);
+    assert_ne!(code(&unknown), 0, "a test without a kept result has to run");
     let replay = fx.test("suite", &exe, "sleeps", &[]);
-    assert!(
-        again.elapsed().as_secs_f64() < 1.0,
-        "the replay ran the test"
-    );
+    mode(0o755);
+    fs::remove_dir_all(fx.store.join("exec")).unwrap();
     assert_eq!((code(&slow), text(&slow.stdout)), (0, text(&replay.stdout)));
     assert_eq!(fx.count("publish"), 1);
 

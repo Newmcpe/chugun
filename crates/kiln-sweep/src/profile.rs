@@ -136,8 +136,8 @@ fn fill(
     report.multi_version_units = plan.multi_version_units;
     let mut seen = HashSet::new();
     let mut reclaim_sizes = Vec::new();
-    for (i, version) in versions.iter().enumerate() {
-        let bucket = match plan.verdicts[i] {
+    for (version, verdict) in plan.judged {
+        let bucket = match verdict {
             Verdict::Newest => continue,
             Verdict::Reclaim => &mut report.reclaim,
             Verdict::Pinned => &mut report.pinned,
@@ -146,20 +146,20 @@ fn fill(
         };
         let breakdown = measure(
             &version.base,
-            &version.paths,
+            version.paths().cloned(),
             version.executable(),
             &mut seen,
         )?;
         let mut size = Size::default();
         for (category, part) in breakdown {
             size.add(part);
-            if plan.verdicts[i] == Verdict::Reclaim {
+            if verdict == Verdict::Reclaim {
                 report.categories.entry(category).or_default().add(part);
             }
         }
         bucket.add(size);
-        if plan.verdicts[i] == Verdict::Reclaim {
-            reclaim_sizes.push((i, size));
+        if verdict == Verdict::Reclaim {
+            reclaim_sizes.push((version, size));
         }
     }
     let mut states = Vec::new();
@@ -167,17 +167,16 @@ fn fill(
         if now.duration_since(changed).unwrap_or_default() < options.min_age {
             continue;
         }
-        let paths = [state];
         let mut size = Size::default();
-        for (category, part) in measure(path, &paths, Category::Other, &mut seen)? {
+        for (category, part) in measure(path, [state.clone()], Category::Other, &mut seen)? {
             size.add(part);
             report.categories.entry(category).or_default().add(part);
         }
         report.abandoned.add(size);
-        states.extend(paths);
+        states.push(state);
     }
     if let (true, Some(_files)) = (options.delete, guard) {
-        delete_all(report, path, &versions, &reclaim_sizes, options.leased)?;
+        delete_all(report, path, &reclaim_sizes, options.leased)?;
         for state in states {
             fs::remove_dir_all(state)?;
         }
@@ -188,18 +187,16 @@ fn fill(
 fn delete_all(
     report: &mut ProfileReport,
     profile: &Path,
-    versions: &[Version],
-    reclaim: &[(usize, Size)],
+    reclaim: &[(&Version, Size)],
     leased: &[PathBuf],
 ) -> io::Result<()> {
     purge_trash(profile)?;
-    for &(i, size) in reclaim {
-        let unit = &versions[i];
-        if unit.paths.iter().any(|path| holds(leased, path)) {
+    for &(unit, size) in reclaim {
+        if unit.paths().any(|path| holds(leased, path)) {
             report.unit_locked.add(size);
             continue;
         }
-        let _unit_guard = match lock_unit(&unit.paths[0])? {
+        let _unit_guard = match lock_unit(&unit.main)? {
             UnitLock::Acquired(file) => file,
             UnitLock::Busy => {
                 report.unit_locked.add(size);

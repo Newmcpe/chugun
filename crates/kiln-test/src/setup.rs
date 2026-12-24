@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kiln_action::digest::Digest;
+use kiln_action::files::read_if_present;
 
 use crate::env::Env;
 
@@ -83,23 +84,21 @@ fn dep_info_files(binary: &Path, manifest: &Path) -> Option<Vec<PathBuf>> {
     )
 }
 
-fn extra_roots(manifest: &Path) -> Vec<PathBuf> {
-    // korsai-ignore[silent-error]: a package without the file grants no more roots. The fence then denies them
-    let Ok(text) = fs::read_to_string(manifest.join("kiln-test.toml")) else {
-        return Vec::new();
-    };
-    let Some(at) = text.find("extra_roots") else {
-        return Vec::new();
-    };
-    let list = text[at..]
-        .split_once('[')
+/// `None` when the file exists and cannot be read. The test then runs plain.
+fn extra_roots(manifest: &Path) -> Option<Vec<PathBuf>> {
+    let text = read_if_present(&manifest.join("kiln-test.toml")).ok()?;
+    let list = text
+        .as_deref()
+        .and_then(|t| t.split_once("extra_roots"))
+        .and_then(|(_, rest)| rest.split_once('['))
         .and_then(|(_, rest)| rest.split_once(']'))
         .map_or("", |(inside, _)| inside);
-    list.split('"')
-        .skip(1)
-        .step_by(2)
-        .filter_map(|rel| fs::canonicalize(manifest.join(rel)).ok())
-        .collect()
+    let quoted = list.split('"').skip(1).step_by(2);
+    Some(
+        quoted
+            .filter_map(|rel| fs::canonicalize(manifest.join(rel)).ok())
+            .collect(),
+    )
 }
 
 /// The seccomp fence is a prototype. Without `KILN_TEST_FENCE=seccomp` a Linux test has no
@@ -184,7 +183,7 @@ impl Setup {
         }
         let mut roots = vec![manifest.clone(), sysroot.clone()];
         roots.extend(out_dir.clone());
-        roots.extend(extra_roots(&manifest));
+        roots.extend(extra_roots(&manifest)?);
         Some(Self {
             denied_files: dep_info_files(binary, &manifest)?,
             images: images(binary)?,

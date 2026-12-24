@@ -1,7 +1,7 @@
 //! `kiln q`: navigation queries from the facts of the `kiln-rx` driver.
 
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -49,14 +49,14 @@ fn parse(args: &[String]) -> Options {
     options
 }
 
-fn print<T: Serialize>(options: &Options, answer: &Answer<T>, human: impl Fn(&T) -> String) {
+fn print<T: Serialize>(
+    options: &Options,
+    answer: &Answer<T>,
+    human: impl Fn(&T) -> String,
+) -> Result<(), serde_json::Error> {
     if options.json {
-        println!(
-            "{}",
-            // korsai-ignore[silent-error]: the answer holds only strings, numbers and lists, which always serialize
-            serde_json::to_string(answer).unwrap_or_else(|_| "{}".into())
-        );
-        return;
+        println!("{}", serde_json::to_string(answer)?);
+        return Ok(());
     }
     match &answer.status {
         Status::Exact => {}
@@ -66,20 +66,17 @@ fn print<T: Serialize>(options: &Options, answer: &Answer<T>, human: impl Fn(&T)
     for item in &answer.answers {
         println!("{}", human(item));
     }
+    Ok(())
 }
 
-fn counter(services: &Services) {
+fn count_answer(services: &Services) -> io::Result<()> {
     let dir = services.root.join("stats");
-    let _ = fs::create_dir_all(&dir);
-    // Best effort: the query counter is a statistic.
-    if let Ok(mut f) = fs::OpenOptions::new()
+    fs::create_dir_all(&dir)?;
+    let mut file = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(dir.join("queries"))
-    {
-        // korsai-ignore[silent-error]: the query counter is a statistic
-        let _ = writeln!(f, "q:answered");
-    }
+        .open(dir.join("queries"))?;
+    writeln!(file, "q:answered")
 }
 
 pub fn main(args: &[String]) -> ExitCode {
@@ -169,6 +166,6 @@ fn run(options: &Options, command: &str) -> Result<(), String> {
         ),
         other => return Err(format!("unknown query `{other}`\n\n{HELP}")),
     }
-    counter(&services);
-    Ok(())
+    .map_err(|e| e.to_string())?;
+    count_answer(&services).map_err(|e| format!("cannot count the answer: {e}"))
 }

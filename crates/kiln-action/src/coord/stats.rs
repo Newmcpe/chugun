@@ -4,6 +4,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::error::{Context, Result};
+use crate::files::read_if_present;
+
 #[derive(Clone, Copy, Debug)]
 pub enum Stat {
     Hit,
@@ -38,6 +41,8 @@ pub struct Stats {
 pub struct Totals {
     pub counts: BTreeMap<String, u64>,
     pub millis: BTreeMap<String, u64>,
+    /// Lines whose time is no number. A kill can cut a line short.
+    pub torn: u64,
 }
 
 impl Stats {
@@ -66,18 +71,25 @@ impl Stats {
         }
     }
 
-    #[must_use]
-    pub fn totals(&self) -> Totals {
-        // Best effort: a store without counters has no file yet, and counters never decide a
-        // hit.
-        let text = fs::read_to_string(&self.file).unwrap_or_default();
+    /// # Errors
+    /// Returns an error when the counter file exists and cannot be read.
+    pub fn totals(&self) -> Result<Totals> {
+        let text = read_if_present(&self.file)
+            .context(self.file.display())?
+            .unwrap_or_default();
         let mut totals = Totals::default();
         for line in text.lines() {
-            let (name, value) = line.split_once(' ').unwrap_or((line, ""));
+            let (name, millis) = match line.split_once(' ') {
+                Some((name, millis)) => (name, Some(millis)),
+                None => (line, None),
+            };
             *totals.counts.entry(name.to_owned()).or_default() += 1;
-            // korsai-ignore[silent-error]: a line that a kill cut short counts nothing, and counters never decide a hit
-            *totals.millis.entry(name.to_owned()).or_default() += value.parse().unwrap_or(0);
+            match millis.map(str::parse::<u64>) {
+                Some(Ok(millis)) => *totals.millis.entry(name.to_owned()).or_default() += millis,
+                Some(Err(_)) => totals.torn += 1,
+                None => {}
+            }
         }
-        totals
+        Ok(totals)
     }
 }

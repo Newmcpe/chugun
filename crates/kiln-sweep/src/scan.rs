@@ -1,10 +1,12 @@
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::iter;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use kiln_action::files::present;
 use serde_json::{Map, Value};
 
 use crate::measure::Category;
@@ -34,15 +36,22 @@ pub(crate) struct Identity {
 pub(crate) struct Version {
     pub(crate) pkg: String,
     pub(crate) hash: String,
-    /// The files and directories of the unit, below `base`. The first one holds the fingerprint,
-    /// so a unit that loses it first is never fresh for Cargo.
-    pub(crate) paths: Vec<PathBuf>,
+    /// The directory that holds the fingerprint. A unit that loses it first is never fresh for
+    /// Cargo.
+    pub(crate) main: PathBuf,
+    /// The other files and directories of the unit, below `base` too.
+    pub(crate) others: Vec<PathBuf>,
     pub(crate) base: PathBuf,
     pub(crate) identity: Option<Identity>,
     pub(crate) mtime: SystemTime,
 }
 
 impl Version {
+    /// Every path of the unit, the one with the fingerprint first.
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+        iter::once(&self.main).chain(&self.others)
+    }
+
     /// The category of the executables of the unit.
     pub(crate) fn executable(&self) -> Category {
         match &self.identity {
@@ -72,12 +81,13 @@ pub(crate) fn scan(profile: &Path) -> io::Result<Vec<Version>> {
             if !is_unit_hash(hash) {
                 continue;
             }
-            let (identity, mtime) = read_unit(&dir, &dir.join("fingerprint"));
+            let (identity, mtime) = read_unit(&dir, &dir.join("fingerprint"))?;
             let state = states.remove(hash).unwrap_or_default();
             versions.push(Version {
                 pkg: pkg_name.to_owned(),
                 hash: hash.to_owned(),
-                paths: iter::once(dir.clone()).chain(state).collect(),
+                main: dir.clone(),
+                others: state,
                 base: dir.clone(),
                 identity,
                 mtime,
@@ -88,7 +98,7 @@ pub(crate) fn scan(profile: &Path) -> io::Result<Vec<Version>> {
         let Some((pkg, hash)) = split_hash(&dir) else {
             continue;
         };
-        let (mut identity, mtime) = read_unit(&dir, &dir);
+        let (mut identity, mtime) = read_unit(&dir, &dir)?;
         if let Some(identity) = &mut identity {
             // A unit of the other layout does not make this one superseded: Cargo reads one
             // layout only.
@@ -99,7 +109,8 @@ pub(crate) fn scan(profile: &Path) -> io::Result<Vec<Version>> {
         versions.push(Version {
             pkg,
             hash,
-            paths: iter::once(dir).chain(files).collect(),
+            main: dir,
+            others: files.collect(),
             base: profile.to_path_buf(),
             identity,
             mtime,
@@ -110,7 +121,7 @@ pub(crate) fn scan(profile: &Path) -> io::Result<Vec<Version>> {
 
 /// Cargo before 1.100 keeps the fingerprint of a unit in `.fingerprint/<package>-<hash>`.
 fn shared_layout_units(profile: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut units = present(subdirs(&profile.join(".fingerprint")))?;
+    let mut units = present(subdirs(&profile.join(".fingerprint")))?.unwrap_or_default();
     units.sort();
     Ok(units)
 }
@@ -119,7 +130,7 @@ fn shared_layout_units(profile: &Path) -> io::Result<Vec<PathBuf>> {
 fn by_hash(profile: &Path, dirs: &[&str]) -> io::Result<HashMap<String, Vec<PathBuf>>> {
     let mut found: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for dir in dirs {
-        for path in present(entries(&profile.join(dir)))? {
+        for path in present(entries(&profile.join(dir)))?.unwrap_or_default() {
             if let Some((_, hash)) = split_hash(&path) {
                 found.entry(hash).or_default().push(path);
             }
@@ -139,11 +150,11 @@ pub(crate) fn abandoned(
 ) -> io::Result<Vec<(PathBuf, SystemTime)>> {
     let units: HashSet<&str> = versions.iter().map(|v| v.hash.as_str()).collect();
     let mut found = Vec::new();
-    for state in present(subdirs(&profile.join(INCREMENTAL)))? {
+    for state in present(subdirs(&profile.join(INCREMENTAL)))?.unwrap_or_default() {
         if split_hash(&state).is_some_and(|(_, hash)| !units.contains(hash.as_str())) {
-            let mut newest = modified(&state);
+            let mut newest = modified(&state)?;
             for part in subdirs(&state)? {
-                newest = newest.max(modified(&part));
+                newest = newest.max(modified(&part)?);
             }
             found.push((state, newest));
         }
@@ -151,11 +162,8 @@ pub(crate) fn abandoned(
     Ok(found)
 }
 
-/// A path of unknown age counts as new, so it stays.
-fn modified(path: &Path) -> SystemTime {
-    fs::metadata(path)
-        .and_then(|m| m.modified())
-        .unwrap_or(SystemTime::now())
+fn modified(path: &Path) -> io::Result<SystemTime> {
+    fs::metadata(path)?.modified()
 }
 
 /// `<name>-<hash>` before the first dot of a file name.
@@ -163,14 +171,6 @@ fn split_hash(path: &Path) -> Option<(String, String)> {
     let stem = path.file_name()?.to_str()?.split('.').next()?;
     let (name, hash) = stem.rsplit_once('-')?;
     is_unit_hash(hash).then(|| (name.to_owned(), hash.to_owned()))
-}
-
-/// An absent directory holds nothing.
-fn present(listing: io::Result<Vec<PathBuf>>) -> io::Result<Vec<PathBuf>> {
-    match listing {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        other => other,
-    }
 }
 
 fn entries(dir: &Path) -> io::Result<Vec<PathBuf>> {
@@ -195,30 +195,26 @@ fn is_unit_hash(name: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn read_unit(dir: &Path, fingerprint_dir: &Path) -> (Option<Identity>, SystemTime) {
-    let mut mtime = fs::metadata(fingerprint_dir)
-        .and_then(|m| m.modified())
-        .or_else(|_| fs::metadata(dir).and_then(|m| m.modified()))
-        // korsai-ignore[silent-error]: a version of unknown age counts as new, so it stays
-        .unwrap_or(SystemTime::now());
-    let Ok(entries) = fs::read_dir(fingerprint_dir) else {
-        return (None, mtime);
+/// The time of a unit is the time of the newest file of its fingerprint.
+fn read_unit(dir: &Path, fingerprint_dir: &Path) -> io::Result<(Option<Identity>, SystemTime)> {
+    let Some(files) = present(entries(fingerprint_dir))? else {
+        return Ok((None, modified(dir)?));
     };
+    let mut mtime = modified(fingerprint_dir)?;
     let mut json_stems = Vec::new();
-    for entry in entries.flatten() {
-        if let Ok(modified) = entry.metadata().and_then(|m| m.modified()) {
-            mtime = mtime.max(modified);
-        }
-        let name = entry.file_name();
-        if let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".json")) {
-            json_stems.push(stem.to_owned());
-        }
+    for file in files {
+        mtime = mtime.max(modified(&file)?);
+        let name = file.file_name().and_then(OsStr::to_str);
+        json_stems.extend(
+            name.and_then(|n| n.strip_suffix(".json"))
+                .map(str::to_owned),
+        );
     }
     let identity = match json_stems.as_slice() {
         [stem] => read_identity(fingerprint_dir, stem),
         _ => None,
     };
-    (identity, mtime)
+    Ok((identity, mtime))
 }
 
 fn read_identity(fingerprint_dir: &Path, stem: &str) -> Option<Identity> {

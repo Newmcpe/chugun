@@ -99,13 +99,13 @@ impl Builder {
     }
 
     fn done(mut self) -> Facts {
-        self.facts.names = self.names.into_table();
+        self.facts.names = self.names.into_table().unwrap();
         self.facts
     }
 }
 
 fn view(units: &[Facts]) -> IndexView<Vec<u8>> {
-    IndexView::open(build(units)).expect("a built index opens")
+    IndexView::open(build(units).unwrap()).expect("a built index opens")
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn known_answers_and_twin_units_collapse() {
 fn a_damaged_index_is_refused() {
     let mut b = Builder::new();
     b.def("c::A", "A", DefKind::Struct, 1, 2);
-    let bytes = build(&[b.done()]);
+    let bytes = build(&[b.done()]).unwrap();
     for cut in [0, 3, 12, bytes.len() - 1] {
         assert!(IndexView::open(bytes[..cut].to_vec()).is_err());
     }

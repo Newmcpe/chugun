@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::args::Unit;
-use crate::key::PRODUCER;
+use crate::key::{PRODUCER, PRODUCER_TAG};
 
 /// A library that Cargo passed to a compile with `--extern`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,7 +110,7 @@ impl Lineage {
 
     /// A property of a library that depends only on its bytes and on this build of kiln.
     pub fn remember(&self, library: &Digest, name: &str, find: impl FnOnce() -> bool) -> bool {
-        let file = self.file(library, &format!("{name}-{}", &PRODUCER[..16]));
+        let file = self.file(library, &format!("{name}-{PRODUCER_TAG}"));
         read(&file).unwrap_or_else(|| {
             let found = find();
             // Best effort: without the entry the next unit asks again.
@@ -133,7 +133,7 @@ fn verdict_part(lists: &Digest) -> String {
     let mut h = KeyHasher::new("macro-verdict/v1");
     h.str("producer", PRODUCER);
     h.digest("lists", lists);
-    format!("macro-{}", &h.finish().to_hex()[..16])
+    format!("macro-{}", h.finish().short::<8>())
 }
 
 fn read<T: DeserializeOwned>(file: &Path) -> Option<T> {

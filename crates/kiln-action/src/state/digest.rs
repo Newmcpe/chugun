@@ -7,6 +7,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process;
 
+use hmac::digest::{Key, KeyInit};
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest as _, Sha256};
@@ -29,23 +30,33 @@ impl Digest {
 
     #[must_use]
     pub fn to_hex(self) -> String {
-        use fmt::Write as _;
-        self.0.iter().fold(String::with_capacity(64), |mut s, b| {
-            let _ = write!(s, "{b:02x}");
-            s
-        })
+        kiln_store::hex(&self.0)
+    }
+
+    /// The hex of the first `N` bytes, for a name that must be short.
+    #[must_use]
+    pub fn short<const N: usize>(self) -> String {
+        const { assert!(N <= 32, "a digest has 32 bytes") }
+        kiln_store::hex(&self.0.into_iter().take(N).collect::<Vec<u8>>())
+    }
+
+    /// The directory and the name of a file that the digest names.
+    #[must_use]
+    pub fn shard(self) -> (String, String) {
+        kiln_store::shard(&self.0)
     }
 
     #[must_use]
     pub fn from_hex(s: &str) -> Option<Self> {
-        if s.len() != 64 || !s.is_ascii() {
+        let digit = |b: &u8| char::from(*b).to_digit(16);
+        let (pairs, []) = s.as_bytes().as_chunks::<2>() else {
             return None;
-        }
-        let mut out = [0u8; 32];
-        for (i, byte) in out.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
-        }
-        Some(Self(out))
+        };
+        let bytes: Vec<u8> = pairs
+            .iter()
+            .map(|[high, low]| u8::try_from(digit(high)? * 16 + digit(low)?).ok())
+            .collect::<Option<_>>()?;
+        Some(Self(bytes.try_into().ok()?))
     }
 }
 
@@ -255,14 +266,17 @@ impl EnvHasher {
         Ok(Self(key))
     }
 
-    /// # Panics
-    /// Never in practice: HMAC accepts a key of any length.
     #[must_use]
     pub fn digest(&self, name: &EnvName, value: Option<&OsStr>) -> EnvDigest {
         let Some(value) = value else {
             return EnvDigest::Unset;
         };
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(&self.0).expect("any key length");
+        // HMAC fills a short key with zeros up to one block, so this is the same key.
+        let mut block = Key::<Hmac<Sha256>>::default();
+        for (to, from) in block.iter_mut().zip(self.0) {
+            *to = from;
+        }
+        let mut mac = <Hmac<Sha256> as KeyInit>::new(&block);
         mac.update(name.0.as_bytes());
         mac.update(&[0]);
         mac.update(value.as_bytes());

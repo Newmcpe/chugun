@@ -112,11 +112,11 @@ proptest! {
         (cap, floor) in (0u64..40, 0u64..40),
     ) {
         let epoch = SystemTime::UNIX_EPOCH;
-        let holders: Vec<Holder> = spec
+        let holders: Vec<Holder<'_>> = spec
             .iter()
             .enumerate()
             .map(|(i, (k, blobs, hit, at, in_use))| Holder {
-                id: Entry::Record(i),
+                id: Entry::Record(k2(i)),
                 k1: k.map(key),
                 blobs: blobs.iter().map(|b| blob(*b)).collect(),
                 in_use: *in_use,
@@ -129,17 +129,16 @@ proptest! {
             .collect();
         let sizes: BTreeMap<ContentKey, u64> = (0u8..6).map(|b| (blob(b), u64::from(b) + 1)).collect();
         let leased: BTreeSet<K1> = leased.into_iter().map(key).collect();
-        let out: Vec<usize> = evict(&holders, &sizes, &leased, Need { cap, floor })
+        let gone: BTreeSet<Entry<'_>> = evict(&holders, &sizes, &leased, Need { cap, floor })
             .into_iter()
-            .map(|id| match id {
-                Entry::Record(i) | Entry::Opaque(i) => i,
-            })
+            .collect();
+        let out: Vec<usize> = (0..holders.len())
+            .filter(|i| gone.contains(&holders[*i].id))
             .collect();
         let eligible = |h: &Holder| h.k1.is_some_and(|k| !leased.contains(&k));
         for id in &out {
             prop_assert!(eligible(&holders[*id]));
         }
-        let gone: BTreeSet<Entry> = out.iter().map(|i| Entry::Record(*i)).collect();
         let rank = |h: &Holder| (h.in_use, h.last_use);
         let last_gone = out.iter().map(|id| rank(&holders[*id])).max();
         for h in holders.iter().filter(|h| eligible(h) && !gone.contains(&h.id)) {

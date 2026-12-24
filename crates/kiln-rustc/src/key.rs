@@ -13,11 +13,15 @@ use kiln_action::digest::{ActionKind, Digest, EnvDigest, EnvName, K1, KeyHasher}
 /// Hash of the adapter sources that define keys and records, computed by `build.rs`.
 pub const PRODUCER: &str = env!("KILN_PRODUCER");
 
+/// The part of the producer identity that a name carries. The compiler checks both cuts.
+pub const PRODUCER_ID: &str = PRODUCER.split_at(32).0;
+pub const PRODUCER_TAG: &str = PRODUCER.split_at(16).0;
+
 /// The action kind. It carries the producer identity, so a change of key code never reuses
 /// an old key or record. The rustc identity is a separate part of the key.
 #[must_use]
 pub fn kind() -> ActionKind {
-    ActionKind(format!("rustc-compile/{}", &PRODUCER[..32]))
+    ActionKind(format!("rustc-compile/{PRODUCER_ID}"))
 }
 
 /// How the wrapper proves which proc macros ran.

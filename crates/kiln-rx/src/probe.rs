@@ -155,11 +155,9 @@ impl<'tcx> Visitor<'tcx> for Probe<'tcx> {
 }
 
 fn byte_offset(text: &str, line: usize, col: usize) -> Option<usize> {
-    let mut start = 0;
-    for _ in 1..line {
-        start += text[start..].find('\n')? + 1;
-    }
-    let rest = &text[start..];
+    let above = line.checked_sub(1)?;
+    let start: usize = text.split_inclusive('\n').take(above).map(str::len).sum();
+    let rest = text.get(start..)?;
     let within = rest
         .char_indices()
         .nth(col.checked_sub(1)?)

@@ -103,7 +103,7 @@ fn answered(cfg: &Config, args: &[OsString]) -> Option<Vec<String>> {
     let list: List = serde_json::from_slice(&out.stdout).ok()?;
     let cache = Cache::open(&cfg.store).ok()?;
     let env: Vec<_> = std::env::vars_os().collect();
-    let lookups = kiln_fence::ancestry::ancestor_scripts();
+    let lookups = kiln_fence::ancestry::ancestor_scripts().ok()?;
     let answers = |id: &String, suite: &Suite| -> bool {
         let Some(binary) = fs::canonicalize(&suite.binary_path).ok() else {
             return false;
@@ -169,24 +169,28 @@ fn answered(cfg: &Config, args: &[OsString]) -> Option<Vec<String>> {
             .collect();
         cache.set_answers(&plan.binary_key, &names)
     };
-    let suites: Vec<_> = list.suites.iter().collect();
     let width = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let mut suites = list.suites.iter();
     let mut skipped = Vec::new();
-    for batch in suites.chunks(width) {
+    loop {
+        let batch: Vec<_> = suites.by_ref().take(width).collect();
+        if batch.is_empty() {
+            return Some(skipped);
+        }
         std::thread::scope(|scope| {
             let runs: Vec<_> = batch
-                .iter()
-                .map(|&(id, suite)| (id, scope.spawn(|| answers(id, suite))))
+                .into_iter()
+                .map(|(id, suite)| (id, scope.spawn(|| answers(id, suite))))
                 .collect();
             for (id, run) in runs {
-                // korsai-ignore[silent-error]: a check that panicked skips nothing, so the binary runs
-                if run.join().unwrap_or(false) {
-                    skipped.push(id.clone());
+                match run.join() {
+                    Ok(true) => skipped.push(id.clone()),
+                    Ok(false) => {}
+                    Err(_) => eprintln!("kiln test: the check of {id} panicked, so it runs"),
                 }
             }
         });
     }
-    Some(skipped)
 }
 
 /// Runs `cargo nextest run` through the test runner, and leaves out each binary that the

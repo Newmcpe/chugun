@@ -54,12 +54,12 @@ pub(crate) type Breakdown = BTreeMap<Category, Size>;
 /// count once per `seen` set. An executable counts as `executable`. APFS clones are not visible to `lstat`.
 pub(crate) fn measure(
     base: &Path,
-    paths: &[PathBuf],
+    paths: impl IntoIterator<Item = PathBuf>,
     executable: Category,
     seen: &mut HashSet<(u64, u64)>,
 ) -> io::Result<Breakdown> {
     let mut out = Breakdown::new();
-    let mut stack = paths.to_vec();
+    let mut stack: Vec<PathBuf> = paths.into_iter().collect();
     while let Some(path) = stack.pop() {
         // The entry is gone since the listing, so it uses no space.
         let Ok(meta) = fs::symlink_metadata(&path) else {

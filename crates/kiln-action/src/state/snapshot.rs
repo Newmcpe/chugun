@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::digest::{Digest, hash_file};
-use crate::error::{Error, Result};
+use crate::error::{Context, Error, Result};
+use crate::files::read_if_present;
 
 /// Why a file cannot be answered for. The file may exist, so this never means absence.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -137,14 +138,10 @@ impl Fingerprint {
 
     /// The fields as fixed-width bytes, for a key that holds the fingerprint.
     #[must_use]
-    pub fn to_bytes(self) -> [u8; 56] {
-        let mut out = [0u8; 56];
-        out[..8].copy_from_slice(&self.dev.to_le_bytes());
-        out[8..16].copy_from_slice(&self.ino.to_le_bytes());
-        out[16..24].copy_from_slice(&self.size.to_le_bytes());
-        out[24..40].copy_from_slice(&self.mtime_ns.to_le_bytes());
-        out[40..].copy_from_slice(&self.ctime_ns.to_le_bytes());
-        out
+    pub fn to_bytes(self) -> Vec<u8> {
+        let numbers = [self.dev, self.ino, self.size].map(u64::to_le_bytes);
+        let times = [self.mtime_ns, self.ctime_ns].map(i128::to_le_bytes);
+        [numbers.as_flattened(), times.as_flattened()].concat()
     }
 
     /// Reads the text of [`Fingerprint::to_text`].
@@ -188,15 +185,14 @@ impl Nanos {
 /// Stat fingerprints taken before a run, compared with stats taken after it.
 #[derive(Default)]
 pub struct Snapshot {
-    before: HashMap<PathBuf, Fingerprint>,
+    /// `None` for a file that could not be examined before the run.
+    before: HashMap<PathBuf, Option<Fingerprint>>,
 }
 
 impl Snapshot {
     pub fn record(&mut self, path: &Path) {
-        // korsai-ignore[silent-error]: a file with no fingerprint here must be older than the run start to count as unchanged
-        if let Ok(fp) = Fingerprint::of(path) {
-            self.before.insert(path.to_path_buf(), fp);
-        }
+        self.before
+            .insert(path.to_path_buf(), Fingerprint::of(path).ok());
     }
 
     /// Publish gate. A file seen before the run must be unchanged.
@@ -210,7 +206,7 @@ impl Snapshot {
     #[must_use]
     pub fn unchanged_at(&self, path: &Path, after: Fingerprint, run_start: Nanos) -> bool {
         match self.before.get(path) {
-            Some(before) => *before == after,
+            Some(before) => *before == Some(after),
             None => after.ctime_ns() < run_start.0,
         }
     }
@@ -350,16 +346,18 @@ pub struct Batch<'a> {
 }
 
 impl DigestCache {
-    /// The batch of the caller `name`. A missing or unreadable batch file starts empty.
-    #[must_use]
-    pub fn batch(&self, name: &str) -> Batch<'_> {
+    /// The batch of the caller `name`. The first run of a caller has no batch file yet.
+    ///
+    /// # Errors
+    /// Returns an error when the batch file exists and cannot be read.
+    pub fn batch(&self, name: &str) -> Result<Batch<'_>> {
         let file = self
             .dir
             .join("batch")
             .join(Digest::of(name.as_bytes()).to_hex());
         let mut old = HashMap::new();
-        // korsai-ignore[silent-error]: the first run of a unit has no file yet. An empty batch only reads each input again
-        for line in fs::read_to_string(&file).unwrap_or_default().lines() {
+        let text = read_if_present(&file).context(file.display())?;
+        for line in text.unwrap_or_default().lines() {
             let mut parts = line.splitn(4, '\t');
             let (Some(fp), Some(recorded), Some(digest), Some(path)) =
                 (parts.next(), parts.next(), parts.next(), parts.next())
@@ -375,12 +373,12 @@ impl DigestCache {
             };
             old.insert(path.to_owned(), (fp, recorded, digest));
         }
-        Batch {
+        Ok(Batch {
             cache: self,
             file,
             old,
             new: Vec::new(),
-        }
+        })
     }
 }
 

@@ -51,14 +51,32 @@ impl ContentKey {
 
     #[must_use]
     pub fn to_hex(&self) -> String {
-        use fmt::Write;
-        self.digest
-            .iter()
-            .fold(String::with_capacity(64), |mut out, b| {
-                let _ = write!(out, "{b:02x}");
-                out
-            })
+        hex(&self.digest)
     }
+
+    /// The directory and the file name of the digest in a store that spreads its files over
+    /// one directory per first byte. Together they are the hex text.
+    #[must_use]
+    pub(crate) fn shard(&self) -> (String, String) {
+        shard(&self.digest)
+    }
+}
+
+#[must_use]
+pub fn hex(bytes: &[u8]) -> String {
+    use fmt::Write;
+    let text = String::with_capacity(2 * bytes.len());
+    bytes.iter().fold(text, |mut out, b| {
+        let _ = write!(out, "{b:02x}");
+        out
+    })
+}
+
+/// The hex of the first byte, and the hex of the others.
+#[must_use]
+pub fn shard(digest: &[u8; 32]) -> (String, String) {
+    let [first, rest @ ..] = digest;
+    (hex(&[*first]), hex(rest))
 }
 
 impl fmt::Display for ContentKey {

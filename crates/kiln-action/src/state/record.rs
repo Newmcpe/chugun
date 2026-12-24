@@ -195,8 +195,8 @@ impl ActionCache {
     }
 
     fn k1_dir(&self, k1: &K1) -> PathBuf {
-        let hex = k1.0.to_hex();
-        self.dir.join(&hex[..2]).join(&hex[2..])
+        let (shard, name) = k1.0.shard();
+        self.dir.join(shard).join(name)
     }
 
     /// Records for `k1`, newest first. A torn or foreign-version file is skipped.
@@ -228,12 +228,11 @@ impl ActionCache {
             .filter(|e| e.path().extension() == Some(OsStr::new("json")));
         for file in files {
             let path = file.path();
-            let (Ok(bytes), Ok(meta)) = (fs::read(&path), file.metadata()) else {
+            let modified = file.metadata().and_then(|m| m.modified());
+            let (Ok(bytes), Ok(modified)) = (fs::read(&path), modified) else {
                 scan.unreadable += 1;
                 continue;
             };
-            // korsai-ignore[silent-error]: a file system without this time makes the record the oldest one
-            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
             let record = serde_json::from_slice::<Record>(&bytes).ok().filter(|r| {
                 r.v == FORMAT_VERSION && self.k1_dir(&r.k1).join(format!("{}.json", r.k2)) == path
             });
@@ -333,18 +332,16 @@ fn key_of_dir(file: &Path) -> Option<K1> {
 /// lookup of that shape then misses.
 fn named_blobs(bytes: &[u8]) -> BTreeSet<ContentKey> {
     const HEX: usize = 64;
+    let mut parts = bytes.split(|b| *b == b':');
+    let mut before = parts.next();
     let mut found = BTreeSet::new();
-    for at in memchr::memchr_iter(b':', bytes) {
-        let start = bytes[..at]
-            .iter()
-            .rposition(|b| !b.is_ascii_alphanumeric())
-            .map_or(0, |i| i + 1);
-        let Some(end) = at.checked_add(1 + HEX).filter(|&e| e <= bytes.len()) else {
-            continue;
-        };
-        if let Some(key) = std::str::from_utf8(&bytes[start..end])
-            .ok()
-            .and_then(|text| ContentKey::from_str(text).ok())
+    for part in parts {
+        let algorithm = before.and_then(|b| b.rsplit(|b| !b.is_ascii_alphanumeric()).next());
+        let digest = part.first_chunk::<HEX>();
+        before = Some(part);
+        if let (Some(algorithm), Some(digest)) = (algorithm, digest)
+            && let Ok(text) = String::from_utf8([algorithm, b":", digest].concat())
+            && let Ok(key) = ContentKey::from_str(&text)
         {
             found.insert(key);
         }

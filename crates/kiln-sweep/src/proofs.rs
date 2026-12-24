@@ -38,7 +38,8 @@ mod keep_rule {
                 .map(|(i, (pkg, identity, age))| Version {
                     pkg: pkg.to_string(),
                     hash: format!("{i:016x}"),
-                    paths: Vec::new(),
+                    main: PathBuf::new(),
+                    others: Vec::new(),
                     base: PathBuf::new(),
                     identity: identity.map(|(stem, key, deps)| Identity {
                         stem: STEMS[stem].to_owned(),
@@ -92,8 +93,8 @@ mod keep_rule {
         ) {
             let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
             let min_age = Duration::from_secs(min_age);
-            let verdicts = plan(&versions, min_age, now).verdicts;
-            let gone = |i: usize| verdicts[i] == Verdict::Reclaim;
+            let judged = plan(&versions, min_age, now).judged;
+            let gone = |i: usize| judged[i].1 == Verdict::Reclaim;
             let rank = |v: &Version| (v.mtime, v.hash.clone());
             let mut kept: Vec<usize> = Vec::new();
             for (i, v) in versions.iter().enumerate() {

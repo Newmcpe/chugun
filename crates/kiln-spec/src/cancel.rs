@@ -40,7 +40,13 @@ pub fn cancel(store: &Path, only: Option<&Dir>) -> usize {
     };
     let mut stopped = 0;
     for dir in dirs.iter().filter(|d| d.live()) {
-        let (runner, group) = dir.pids();
+        let (runner, group) = match dir.pids() {
+            Ok(pids) => pids,
+            Err(e) => {
+                log.event(Event::SpecCancel, "-", &format_args!("failed: {e}"));
+                continue;
+            }
+        };
         if let Some(group) = group
             && dir.live()
         {

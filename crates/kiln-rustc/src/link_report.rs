@@ -7,6 +7,7 @@ use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
+use kiln_action::bytes::split_once;
 use kiln_action::error::{Context, Error, Result};
 use kiln_action::snapshot::Nanos;
 
@@ -72,9 +73,8 @@ impl LinkReport {
         let (mut versions, mut outputs) = (0, 0);
         let mut rest = bytes;
         while let Some((&opcode, tail)) = rest.split_first() {
-            let end = tail.iter().position(|&b| b == 0)?;
-            let text = &tail[..end];
-            rest = &tail[end + 1..];
+            let (text, after) = split_once(tail, b"\0")?;
+            rest = after;
             let path = || PathBuf::from(OsString::from_vec(text.to_vec()));
             match opcode {
                 VERSION => versions += 1,

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kiln_action::digest::{K1, K2};
@@ -55,16 +56,17 @@ impl LastUse {
     }
 }
 
-/// One file of the record directory, by its place in the scan.
+/// One file of the record directory.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(crate) enum Entry {
-    Record(usize),
-    Opaque(usize),
+pub(crate) enum Entry<'a> {
+    /// `K2` covers `K1`, so it names one record.
+    Record(K2),
+    Opaque(&'a Path),
 }
 
 /// One file that holds blobs: a record, or a file that is not a record of this format.
-pub(crate) struct Holder {
-    pub id: Entry,
+pub(crate) struct Holder<'a> {
+    pub id: Entry<'a>,
     /// `None` when the key is not known. Such a holder is never evicted.
     pub k1: Option<K1>,
     pub blobs: Vec<ContentKey>,
@@ -89,12 +91,12 @@ pub(crate) struct Need {
 /// A target directory has clones of the blobs of its holders, so the disk gets no space from
 /// them. Only the cap evicts such a holder, never the floor.
 #[must_use]
-pub(crate) fn evict(
-    holders: &[Holder],
+pub(crate) fn evict<'a>(
+    holders: &[Holder<'a>],
     sizes: &BTreeMap<ContentKey, u64>,
     leased: &BTreeSet<K1>,
     need: Need,
-) -> Vec<Entry> {
+) -> Vec<Entry<'a>> {
     let mut refs: BTreeMap<ContentKey, usize> = BTreeMap::new();
     for blob in holders.iter().flat_map(|h| &h.blobs) {
         *refs.entry(*blob).or_default() += 1;

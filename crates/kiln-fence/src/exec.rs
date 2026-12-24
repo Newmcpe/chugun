@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,14 +35,8 @@ fn hex(bytes: &[u8]) -> String {
 fn sha256(path: &Path) -> io::Result<[u8; 32]> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut buf = vec![0; 1 << 16];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            return Ok(hasher.finalize().into());
-        }
-        hasher.update(&buf[..n]);
-    }
+    io::copy(&mut file, &mut hasher)?;
+    Ok(hasher.finalize().into())
 }
 
 /// Copies the binary into a staging directory, hashes the copy, and renames the directory to
@@ -79,15 +73,19 @@ pub fn clone_binary(state_dir: &Path, src: &Path) -> io::Result<ExecClone> {
         }
     };
     let dir = root.join(hex(&digest));
-    if dir.join(&name).is_file() {
-        // Best effort: the collector removes old staging directories.
-        let _ = fs::remove_dir_all(&stage);
-    } else if let Err(e) = fs::rename(&stage, &dir) {
-        // korsai-ignore[silent-error]: the collector removes old staging directories
-        let _ = fs::remove_dir_all(&stage);
-        if !dir.join(&name).is_file() {
-            return Err(e);
+    let placed = if dir.join(&name).is_file() {
+        Ok(false)
+    } else {
+        match fs::rename(&stage, &dir) {
+            Ok(()) => Ok(true),
+            // Another process placed the same clone first.
+            Err(_) if dir.join(&name).is_file() => Ok(false),
+            Err(e) => Err(e),
         }
+    };
+    if !matches!(placed, Ok(true)) {
+        fs::remove_dir_all(&stage)?;
     }
+    placed?;
     Ok(ExecClone { digest, dir, name })
 }

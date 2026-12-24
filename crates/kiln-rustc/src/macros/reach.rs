@@ -75,15 +75,21 @@ pub fn unreachable(
             scan(source, &aliases)?;
         }
         if let Some(marker) = marker {
-            // Best effort: without the marker the next unit scans the sources again.
-            let _ = fs::create_dir_all(services.root.join("reach"));
-            let _ = fs::File::create(marker);
+            remember(&marker)?;
         }
     }
     if let Some(closure) = closure {
-        // korsai-ignore[silent-error]: without the marker the next unit scans the sources again
-        let _ = fs::File::create(closure);
+        remember(&closure)?;
     }
+    Ok(())
+}
+
+/// Writes a marker. A store that takes no marker takes no record of the unit either.
+fn remember(marker: &Path) -> Result<(), PathBuf> {
+    let dir = marker.parent().unwrap_or(marker);
+    fs::create_dir_all(dir)
+        .and_then(|()| fs::File::create(marker))
+        .map_err(|_| marker.to_path_buf())?;
     Ok(())
 }
 

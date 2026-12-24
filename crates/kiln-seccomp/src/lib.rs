@@ -2,10 +2,12 @@
 //! crate holds the `unsafe` code of the fence: the filter, the listener calls and the
 //! descriptor passing need raw system calls. Each `unsafe` block has a `// SAFETY:` comment.
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod access;
 mod rules;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod supervisor;
 
-pub use rules::{Access, EXIST_LITERALS, READ_LITERALS, READ_TREES, Rules, WRITE_LITERALS};
+pub use rules::{EXIST_LITERALS, READ_LITERALS, READ_TREES, Rules, WRITE_LITERALS};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub use supervisor::run;

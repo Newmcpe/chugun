@@ -6,7 +6,7 @@ use crate::model::{DefRow, ExportedRow, Instance, LayoutRow, MacroRow, TypeRow, 
 /// Any input that decodes re-encodes to the same bytes, and the value decodes back.
 fn canonical<T: Codec + PartialEq + std::fmt::Debug>(bytes: &[u8]) {
     if let Ok(value) = decode::<T>(bytes) {
-        let again = encode(&value);
+        let again = encode(&value).unwrap();
         assert_eq!(again, bytes);
         assert_eq!(decode::<T>(&again), Ok(value));
     }
@@ -267,13 +267,13 @@ mod properties {
     proptest! {
         #[test]
         fn facts_round_trip(facts in arb_facts()) {
-            let bytes = encode(&facts);
+            let bytes = encode(&facts).unwrap();
             prop_assert_eq!(decode::<Facts>(&bytes), Ok(facts));
         }
 
         #[test]
         fn a_strict_prefix_never_decodes(facts in arb_facts(), cut in any::<proptest::sample::Index>()) {
-            let bytes = encode(&facts);
+            let bytes = encode(&facts).unwrap();
             let at = cut.index(bytes.len());
             prop_assert!(decode::<Facts>(&bytes[..at]).is_err());
         }
@@ -289,7 +289,7 @@ mod properties {
 
         #[test]
         fn a_flipped_byte_of_a_use_row_changes_the_value_or_fails(row in arb_use(), at in 0usize..17, bit in 0u8..8) {
-            let mut bytes = encode(&row);
+            let mut bytes = encode(&row).unwrap();
             bytes[at] ^= 1 << bit;
             prop_assert_ne!(decode::<UseRow>(&bytes).ok(), Some(row));
         }
@@ -312,8 +312,8 @@ mod properties {
             kind: UseKind::Import,
         };
         let expected: [u8; 17] = [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 4];
-        assert_eq!(encode(&row), expected);
-        assert_eq!(encode(&"ab".to_owned()), [2, 0, 0, 0, b'a', b'b']);
+        assert_eq!(encode(&row).unwrap(), expected);
+        assert_eq!(encode(&"ab".to_owned()).unwrap(), [2, 0, 0, 0, b'a', b'b']);
         assert_eq!(decode::<bool>(&[2]), Err(DecodeError::BadBool));
     }
 }

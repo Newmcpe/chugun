@@ -113,11 +113,11 @@ impl Cache {
     }
 
     fn path(&self, kind: Kind, key: &Digest) -> PathBuf {
-        let hex = key.to_hex();
+        let (shard, _) = key.shard();
         self.root
             .join(kind.dir())
-            .join(&hex[..2])
-            .join(format!("{hex}.json"))
+            .join(shard)
+            .join(format!("{key}.json"))
     }
 
     fn put_blob(&self, bytes: &[u8]) -> io::Result<ContentKey> {

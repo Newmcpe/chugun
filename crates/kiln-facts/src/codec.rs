@@ -3,6 +3,7 @@
 //! `encode(decode(b)) == b` whenever the decode succeeds.
 
 use std::fmt;
+use std::io;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecodeError {
@@ -31,6 +32,30 @@ impl fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
+/// A sequence, a string or a table has more entries than a `u32` counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooLong;
+
+impl fmt::Display for TooLong {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a table holds 2^32 entries or more")
+    }
+}
+
+impl std::error::Error for TooLong {}
+
+impl From<TooLong> for io::Error {
+    fn from(e: TooLong) -> Self {
+        Self::other(e)
+    }
+}
+
+/// # Errors
+/// Returns an error when `n` does not fit.
+pub(crate) fn count32(n: usize) -> Result<u32, TooLong> {
+    u32::try_from(n).map_err(|_| TooLong)
+}
+
 pub struct Reader<'a> {
     bytes: &'a [u8],
 }
@@ -49,34 +74,36 @@ impl<'a> Reader<'a> {
     /// # Errors
     /// Returns `Truncated` when fewer than `n` bytes remain.
     pub fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
-        if n > self.bytes.len() {
-            return Err(DecodeError::Truncated);
-        }
-        let (head, tail) = self.bytes.split_at(n);
+        let cut = self.bytes.split_at_checked(n);
+        let (head, tail) = cut.ok_or(DecodeError::Truncated)?;
         self.bytes = tail;
         Ok(head)
     }
 
     fn array<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
-        let mut out = [0u8; N];
-        out.copy_from_slice(self.take(N)?);
-        Ok(out)
+        let cut = self.bytes.split_first_chunk::<N>();
+        let (head, tail) = cut.ok_or(DecodeError::Truncated)?;
+        self.bytes = tail;
+        Ok(*head)
     }
 }
 
 pub trait Codec: Sized {
-    fn put(&self, out: &mut Vec<u8>);
+    /// # Errors
+    /// Returns an error when a length does not fit its field.
+    fn put(&self, out: &mut Vec<u8>) -> Result<(), TooLong>;
 
     /// # Errors
     /// Returns an error when the input is not an encoding of `Self`.
     fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError>;
 }
 
-#[must_use]
-pub fn encode<T: Codec>(value: &T) -> Vec<u8> {
+/// # Errors
+/// Returns an error when a length does not fit its field.
+pub fn encode<T: Codec>(value: &T) -> Result<Vec<u8>, TooLong> {
     let mut out = Vec::new();
-    value.put(&mut out);
-    out
+    value.put(&mut out)?;
+    Ok(out)
 }
 
 /// # Errors
@@ -94,8 +121,9 @@ pub fn decode<T: Codec>(bytes: &[u8]) -> Result<T, DecodeError> {
 macro_rules! int_codec {
     ($($t:ty),*) => {$(
         impl Codec for $t {
-            fn put(&self, out: &mut Vec<u8>) {
+            fn put(&self, out: &mut Vec<u8>) -> Result<(), TooLong> {
                 out.extend_from_slice(&self.to_le_bytes());
+                Ok(())
             }
             fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
                 Ok(Self::from_le_bytes(r.array()?))
@@ -107,8 +135,9 @@ macro_rules! int_codec {
 int_codec!(u8, u16, u32, u64);
 
 impl Codec for bool {
-    fn put(&self, out: &mut Vec<u8>) {
+    fn put(&self, out: &mut Vec<u8>) -> Result<(), TooLong> {
         out.push(u8::from(*self));
+        Ok(())
     }
 
     fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -121,8 +150,9 @@ impl Codec for bool {
 }
 
 impl Codec for [u8; 32] {
-    fn put(&self, out: &mut Vec<u8>) {
+    fn put(&self, out: &mut Vec<u8>) -> Result<(), TooLong> {
         out.extend_from_slice(self);
+        Ok(())
     }
 
     fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -131,9 +161,10 @@ impl Codec for [u8; 32] {
 }
 
 impl Codec for String {
-    fn put(&self, out: &mut Vec<u8>) {
-        put_len(self.len(), out);
+    fn put(&self, out: &mut Vec<u8>) -> Result<(), TooLong> {
+        count32(self.len())?.put(out)?;
         out.extend_from_slice(self.as_bytes());
+        Ok(())
     }
 
     fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -146,11 +177,9 @@ impl Codec for String {
 }
 
 impl<T: Codec> Codec for Vec<T> {
-    fn put(&self, out: &mut Vec<u8>) {
-        put_len(self.len(), out);
-        for item in self {
-            item.put(out);
-        }
+    fn put(&self, out: &mut Vec<u8>) -> Result<(), TooLong> {
+        count32(self.len())?.put(out)?;
+        self.iter().try_for_each(|item| item.put(out))
     }
 
     fn get(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
@@ -164,12 +193,15 @@ impl<T: Codec> Codec for Vec<T> {
 }
 
 impl<T: Codec> Codec for Option<T> {
-    fn put(&self, out: &mut Vec<u8>) {
+    fn put(&self, out: &mut Vec<u8>) -> Result<(), TooLong> {
         match self {
-            None => out.push(0),
+            None => {
+                out.push(0);
+                Ok(())
+            }
             Some(v) => {
                 out.push(1);
-                v.put(out);
+                v.put(out)
             }
         }
     }
@@ -183,17 +215,13 @@ impl<T: Codec> Codec for Option<T> {
     }
 }
 
-fn put_len(len: usize, out: &mut Vec<u8>) {
-    let len = u32::try_from(len).expect("a table holds fewer than 2^32 entries");
-    len.put(out);
-}
-
 /// Defines `Codec` for a struct as the encodings of its fields in order.
 macro_rules! struct_codec {
     ($name:ident { $($field:ident),* $(,)? }) => {
         impl $crate::codec::Codec for $name {
-            fn put(&self, out: &mut Vec<u8>) {
-                $($crate::codec::Codec::put(&self.$field, out);)*
+            fn put(&self, out: &mut Vec<u8>) -> Result<(), $crate::codec::TooLong> {
+                $($crate::codec::Codec::put(&self.$field, out)?;)*
+                Ok(())
             }
             fn get(r: &mut $crate::codec::Reader<'_>) -> Result<Self, $crate::codec::DecodeError> {
                 Ok(Self { $($field: $crate::codec::Codec::get(r)?,)* })

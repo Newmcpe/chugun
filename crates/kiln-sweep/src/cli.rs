@@ -153,11 +153,11 @@ fn parse(args: &[String]) -> Result<Option<Args>, String> {
                 let value = iter.next().ok_or("--min-age needs a value")?;
                 parsed.min_age = parse_duration(value)?;
             }
-            other if other.starts_with("--min-age=") => {
-                parsed.min_age = parse_duration(&other["--min-age=".len()..])?;
-            }
-            other if other.starts_with('-') => return Err(format!("unknown flag `{other}`")),
-            other => parsed.targets.push(other.to_owned()),
+            other => match other.strip_prefix("--min-age=") {
+                Some(value) => parsed.min_age = parse_duration(value)?,
+                None if other.starts_with('-') => return Err(format!("unknown flag `{other}`")),
+                None => parsed.targets.push(other.to_owned()),
+            },
         }
     }
     if report_flag && parsed.delete {
@@ -172,21 +172,16 @@ fn parse(args: &[String]) -> Result<Option<Args>, String> {
     Ok(Some(parsed))
 }
 
+/// A number with a unit, or a number of seconds.
 fn parse_duration(text: &str) -> Result<Duration, String> {
-    let (digits, unit) = match text.char_indices().last() {
-        Some((i, c)) if c.is_ascii_alphabetic() => (&text[..i], c),
-        _ => (text, 's'),
-    };
+    const UNITS: [(char, u64); 4] = [('s', 1), ('m', 60), ('h', 3600), ('d', 86400)];
+    let (digits, factor) = UNITS
+        .into_iter()
+        .find_map(|(unit, factor)| Some((text.strip_suffix(unit)?, factor)))
+        .unwrap_or((text, 1));
     let n: u64 = digits
         .parse()
         .map_err(|_| format!("bad duration `{text}`"))?;
-    let factor = match unit {
-        's' => 1,
-        'm' => 60,
-        'h' => 3600,
-        'd' => 86400,
-        _ => return Err(format!("bad duration unit in `{text}`")),
-    };
     n.checked_mul(factor)
         .map(Duration::from_secs)
         .ok_or_else(|| format!("duration `{text}` is too large"))
