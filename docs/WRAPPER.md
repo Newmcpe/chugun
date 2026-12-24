@@ -308,6 +308,8 @@ An incremental compile puts a random id of the run into the name of each object 
 - No difference: the log has `audit-ok`.
 - A difference: the log has `audit-failure`, and the counter file has `audit-failure`. With `KILN_STRICT=1` the call exits with status 70. Otherwise the exit status of rustc stays.
 
+An audit can also report an `.rmeta` that differs in one short range at the same length. rustc 1.95 writes the link definitions of doc comments in an order that can change from build to build. Three builds of defi-edges with plain Cargo gave 2 to 4 such files of 461, and four audits gave 3 to 17 of about 500 hits. The crates differ from run to run. One rustc call that runs alone gives the same bytes each time. Compare the two files before you call such a report a false hit.
+
 ## Check and clippy
 
 `kiln check` and `kiln clippy` run `cargo check` and `cargo clippy` with the same arguments and with kiln as `RUSTC_WRAPPER`. No daemon is involved. The wrapper replays each unit.
