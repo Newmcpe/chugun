@@ -6,6 +6,8 @@ All notable changes to `chugun` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-24
+
 ### Fixed
 
 - A crate that calls `embed_migrations!` of refinery 0.10 is shared between worktrees. Such a crate, and each crate that depends on it, compiled again in every new worktree.
@@ -68,6 +70,7 @@ All notable changes to `chugun` are documented here. The format follows
 - A `Cargo.toml` that chugun cannot read stops the publish of a unit that loads a package-class macro through a dependency.
 - `chugun test` reports a contradicted result that it cannot delete.
 
-[unreleased]: https://github.com/PfauLabs/chugun/compare/v0.2.0...HEAD
+[unreleased]: https://github.com/PfauLabs/chugun/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/PfauLabs/chugun/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/PfauLabs/chugun/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/PfauLabs/chugun/releases/tag/v0.1.0
