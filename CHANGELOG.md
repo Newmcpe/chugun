@@ -6,6 +6,8 @@ All notable changes to `kiln` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-24
+
 ### Added
 
 - `brew install PfauLabs/tap/kiln` installs kiln on a Mac with Apple silicon.
@@ -45,3 +47,6 @@ All notable changes to `kiln` are documented here. The format follows
 - `kiln test` runs a test plain when a directory that the test can read cannot be read by kiln. Before, such a directory counted as absent, so a later run could replay a result of other content.
 - A `Cargo.toml` that kiln cannot read stops the publish of a unit that loads a package-class macro through a dependency.
 - `kiln test` reports a contradicted result that it cannot delete.
+
+[unreleased]: https://github.com/PfauLabs/kiln/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/PfauLabs/kiln/releases/tag/v0.1.0
