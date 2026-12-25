@@ -6,6 +6,8 @@ All notable changes to `chugun` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-25
+
 ### Added
 
 - `chugun volume` for Linux on ext4. It puts the store and the build directories of Cargo on a btrfs volume in a file, so worktrees share files there and chugun compresses them. `chugun init` and `chugun doctor` tell about it on ext4.
@@ -113,7 +115,8 @@ All notable changes to `chugun` are documented here. The format follows
 - A `Cargo.toml` that chugun cannot read stops the publish of a unit that loads a package-class macro through a dependency.
 - `chugun test` reports a contradicted result that it cannot delete.
 
-[unreleased]: https://github.com/PfauLabs/chugun/compare/v0.4.0...HEAD
+[unreleased]: https://github.com/PfauLabs/chugun/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/PfauLabs/chugun/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/PfauLabs/chugun/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/PfauLabs/chugun/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/PfauLabs/chugun/compare/v0.2.0...v0.2.1
