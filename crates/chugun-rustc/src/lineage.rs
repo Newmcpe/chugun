@@ -241,16 +241,33 @@ fn libraries(unit: &Unit, cwd: &Path) -> BTreeMap<String, Vec<PathBuf>> {
 /// A file that rustc can load as a crate.
 #[must_use]
 pub fn is_library(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|e| matches!(e.to_str(), Some("rlib" | "rmeta" | "dylib" | "so")))
+    let kind = path.extension().and_then(OsStr::to_str);
+    matches!(kind, Some("rlib" | "rmeta")) || is_dylib(path)
+}
+
+/// A static library. MSVC also gives the name `.lib` to the import library of a DLL.
+#[must_use]
+pub fn is_archive(path: &Path) -> bool {
+    let kind = path.extension().and_then(OsStr::to_str);
+    kind == Some("a") || cfg!(windows) && kind == Some("lib")
 }
 
 #[must_use]
 pub fn is_dylib(path: &Path) -> bool {
     matches!(
         path.extension().and_then(OsStr::to_str),
-        Some("dylib" | "so")
+        Some("dylib" | "so" | "dll")
     )
+}
+
+/// The crate name and the hash of Cargo in the name of a library. A DLL has no `lib` before them.
+#[must_use]
+pub fn unit_stem(library: &Path) -> Option<&str> {
+    let stem = library.file_stem()?.to_str()?;
+    if library.extension().is_some_and(|kind| kind == "dll") {
+        return Some(stem);
+    }
+    stem.strip_prefix("lib")
 }
 
 /// The file name without its extension, which holds the crate name and the hash of Cargo.

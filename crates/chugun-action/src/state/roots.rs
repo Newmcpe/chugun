@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fmt;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -21,10 +20,24 @@ impl RootName {
     }
 
     fn marker(&self) -> Vec<u8> {
-        let mut m = vec![SEP];
-        m.extend_from_slice(self.0.as_bytes());
-        m.push(SEP);
-        m
+        [&[SEP], self.0.as_bytes(), &[SEP]].concat()
+    }
+
+    /// The marker for the spelling with doubled backslashes.
+    fn escaped_marker(&self) -> Vec<u8> {
+        [&[SEP, b'\\'], self.0.as_bytes(), &[SEP]].concat()
+    }
+
+    /// Each spelling of the root in a text, with its marker. A path of Windows has a second one in
+    /// JSON and in a string of Rust.
+    fn spellings(&self, root: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let plain = root.as_os_str().as_encoded_bytes();
+        let escaped = replace_all(plain, b"\\", b"\\\\");
+        let mut all = vec![(plain.to_vec(), self.marker())];
+        if cfg!(windows) && escaped != plain {
+            all.push((escaped, self.escaped_marker()));
+        }
+        all
     }
 }
 
@@ -199,7 +212,9 @@ impl Roots {
             if self.skipped(name, relative_only) {
                 continue;
             }
-            out = replace_all(&out, root.as_os_str().as_bytes(), &name.marker());
+            for (text, marker) in name.spellings(root) {
+                out = replace_all(&out, &text, &marker);
+            }
         }
         Some(out)
     }
@@ -210,10 +225,12 @@ impl Roots {
         let mut names: Vec<&RootName> = self.entries.iter().map(|(n, _)| n).collect();
         names.dedup();
         for name in names {
-            let marker = name.marker();
-            if memchr::memmem::find(&out, &marker).is_some() {
-                let root = self.root(name)?;
-                out = replace_all(&out, &marker, root.as_os_str().as_bytes());
+            let holds = |marker: &[u8]| memchr::memmem::find(&out, marker).is_some();
+            if !holds(&name.marker()) && !holds(&name.escaped_marker()) {
+                continue;
+            }
+            for (text, marker) in name.spellings(self.root(name)?) {
+                out = replace_all(&out, &marker, &text);
             }
         }
         if out.contains(&SEP) {
@@ -227,7 +244,8 @@ impl Roots {
         self.entries
             .iter()
             .filter(|(n, _)| names.contains(n))
-            .any(|(_, p)| memchr::memmem::find(haystack, p.as_os_str().as_bytes()).is_some())
+            .flat_map(|(name, path)| name.spellings(path))
+            .any(|(text, _)| memchr::memmem::find(haystack, &text).is_some())
     }
 
     /// Digest of the named roots. An absent root counts as the empty path.
@@ -270,5 +288,26 @@ pub fn absolute(cwd: &Path, path: &Path) -> PathBuf {
         path.to_path_buf()
     } else {
         cwd.join(path)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_in_json_keeps_its_doubled_backslashes() {
+        let roots = |dir: &str| {
+            let dir = Path::new(dir);
+            Roots::new(dir, vec![(RootName::new("CWD"), dir.to_owned())])
+        };
+        let text = |dir: &str| format!("{dir}\\a.d: {{\"{}\\\\a.d\"}}", dir.replace('\\', "\\\\"));
+        let (one, two) = (r"C:\w\one", r"C:\w\two");
+        let tokens = roots(one).tokenize_bytes(text(one).as_bytes()).unwrap();
+        assert!(!String::from_utf8_lossy(&tokens).contains("one"));
+        let there = roots(two).expand_bytes(&tokens).unwrap();
+        assert_eq!(String::from_utf8(there).unwrap(), text(two));
+        let names = [RootName::new("CWD")];
+        assert!(roots(one).contains_root_text(br#""C:\\w\\one\\x""#, &names));
     }
 }

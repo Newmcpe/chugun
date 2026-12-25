@@ -4,7 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use chugun_action::error::{Context, Error, Result};
-use chugun_action::files::read_if_present;
+use chugun_action::files::{present, read_if_present};
+use chugun_store::os;
 use toml_edit::{DocumentMut, Item, Table, value};
 
 /// The file of a `.cargo` directory. Cargo reads the name without an extension first.
@@ -85,7 +86,8 @@ pub fn set_wrapper(file: &Path, wrapper: Option<&str>) -> Result<()> {
 
 fn replace(file: &Path, text: &str) -> Result<()> {
     // The file can be a link into a directory of dotfiles, and the link has to stay.
-    let file = fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+    let there = present(os::canonical(file)).context(file.display())?;
+    let file = there.unwrap_or_else(|| file.to_path_buf());
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).context(dir.display())?;
     }

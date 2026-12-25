@@ -1,12 +1,12 @@
 //! Puts a compressed copy in the place of a file.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use chugun_action::files::present;
 use chugun_action::snapshot::Fingerprint;
-use rustix::fs::{CWD, RenameFlags, renameat_with};
+use chugun_store::os;
 
 use crate::disk;
 
@@ -42,10 +42,8 @@ impl<'a> Ready<'a> {
 
     fn compare(file: &'a Loose, copy: PathBuf, before: Fingerprint) -> io::Result<Option<Self>> {
         let meta = fs::metadata(&file.path)?;
-        // An open for writing would unpack the copy, so both calls take the path or a
-        // read-only descriptor.
         fs::set_permissions(&copy, meta.permissions())?;
-        File::open(&copy)?.set_modified(meta.modified()?)?;
+        os::set_modified(&copy, meta.modified()?)?;
         let same = disk::same_bytes(&file.path, &copy)? && Fingerprint::of(&file.path)? == before;
         Ok(same.then_some(Self { file, copy, before }))
     }
@@ -64,7 +62,8 @@ impl<'a> Ready<'a> {
         Ok((space(&self.file.path)?, space(&self.copy)?))
     }
 
-    /// Replaces the file under each of its names. The caller makes sure that no build runs.
+    /// Replaces the file under each of its names. A plain rename would bring back a file that `rm` or
+    /// `cargo clean` deleted a moment ago, so each step is an exchange. The caller makes sure that no build runs.
     /// Returns false when the file changed since the check.
     ///
     /// # Errors
@@ -77,16 +76,11 @@ impl<'a> Ready<'a> {
         for (i, name) in self.file.other_names.iter().enumerate() {
             let link = self.copy.with_extension(format!("link{i}"));
             fs::hard_link(&self.copy, &link)?;
-            exchange(&link, name)?;
+            os::exchange(&link, name)?;
         }
-        exchange(&self.copy, &self.file.path)?;
+        os::exchange(&self.copy, &self.file.path)?;
         Ok(true)
     }
-}
-
-/// A plain rename would bring back a file that `rm` or `cargo clean` deleted a moment ago.
-fn exchange(copy: &Path, name: &Path) -> io::Result<()> {
-    Ok(renameat_with(CWD, copy, CWD, name, RenameFlags::EXCHANGE)?)
 }
 
 /// Brings the copies to the disk, so that a power loss after the rename leaves no empty file.
@@ -94,14 +88,16 @@ fn exchange(copy: &Path, name: &Path) -> io::Result<()> {
 /// # Errors
 /// Returns an error when a copy cannot be written out.
 pub fn settle(ready: &[Ready<'_>]) -> io::Result<()> {
-    let mut last = None;
+    // Only a handle that can write brings a file to the disk there, and such an open unpacks it.
+    // After a power loss, a file can then be as damaged as one that rustc just wrote.
+    if cfg!(windows) {
+        return Ok(());
+    }
     for copy in ready {
-        let file = File::open(&copy.copy)?;
-        rustix::fs::fsync(&file)?;
-        last = Some(file);
+        os::sync_file(&copy.copy)?;
     }
     // One full flush covers the cache of the drive for all of them.
-    last.map_or(Ok(()), |file| file.sync_all())
+    ready.last().map_or(Ok(()), |last| os::flush(&last.copy))
 }
 
 #[cfg(test)]
@@ -136,6 +132,15 @@ mod tests {
             Ready::check(&self.file, self.copy(bytes), before).unwrap()
         }
 
+        /// Writes until the time of the file moves on. Two writes in one tick of the file system look
+        /// the same.
+        fn write_later(&self, bytes: &str) {
+            let before = Fingerprint::of(&self.file.path).unwrap();
+            while Fingerprint::of(&self.file.path).unwrap() == before {
+                fs::write(&self.file.path, bytes).unwrap();
+            }
+        }
+
         fn text(&self) -> [String; 2] {
             ["file", "name"].map(|name| fs::read_to_string(self.dir.path().join(name)).unwrap())
         }
@@ -166,7 +171,7 @@ mod tests {
     fn a_file_that_changes_or_goes_after_the_check_stays() {
         let case = Case::new();
         let ready = case.check("bytes").unwrap();
-        fs::write(&case.file.path, "newer").unwrap();
+        case.write_later("newer");
         assert!(!ready.place().unwrap());
         assert_eq!(case.text(), ["newer", "newer"]);
 
@@ -178,11 +183,11 @@ mod tests {
 
         let case = Case::new();
         let before = Fingerprint::of(&case.file.path).unwrap();
-        fs::write(&case.file.path, "bytes").unwrap();
+        case.write_later("bytes");
         let ready = Ready::check(&case.file, case.copy("bytes"), before).unwrap();
         assert!(ready.is_none(), "a write since the first look");
         fs::remove_file(&case.file.path).unwrap();
-        let gone = exchange(&case.copy("bytes"), &case.file.path).unwrap_err();
+        let gone = os::exchange(&case.copy("bytes"), &case.file.path).unwrap_err();
         assert_eq!(gone.kind(), io::ErrorKind::NotFound);
         assert!(!case.file.path.exists());
         assert!(

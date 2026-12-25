@@ -1,3 +1,5 @@
+use std::path::MAIN_SEPARATOR_STR;
+
 use proptest::prelude::*;
 
 use crate::index::{IndexView, build};
@@ -6,7 +8,11 @@ use crate::model::{
     TypeKind, TypeRow, UnitKind, UseKind, UseRow, Vis,
 };
 
-const PATH: &str = "/virtual/a.rs";
+const PATH: &str = if cfg!(windows) {
+    r"C:\virtual\a.rs"
+} else {
+    "/virtual/a.rs"
+};
 
 struct Builder {
     names: Names,
@@ -252,8 +258,11 @@ fn files_are_found_when_component_order_differs_from_byte_order() {
         b.def("c::A", "A", DefKind::Struct, 1, 2);
         b.done()
     };
-    let index = view(&[unit("/v/a/x.rs"), unit("/v/a-b/x.rs"), unit("/v/a.rs")]);
-    for path in ["/v/a/x.rs", "/v/a-b/x.rs", "/v/a.rs"] {
+    let root = if cfg!(windows) { "C:" } else { "" };
+    let paths = ["/v/a/x.rs", "/v/a-b/x.rs", "/v/a.rs"];
+    let paths = paths.map(|path| format!("{root}{path}").replace('/', MAIN_SEPARATOR_STR));
+    let index = view(&paths.each_ref().map(|path| unit(path)));
+    for path in &paths {
         assert!(index.file_by_path(path).unwrap().is_some(), "{path}");
     }
 }

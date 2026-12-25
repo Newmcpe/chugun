@@ -8,12 +8,12 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use chugun_action::bytes::split_once;
 use chugun_action::error::{Context, Error, Result};
 use chugun_action::snapshot::Nanos;
+use chugun_store::os;
 
 use crate::link::Linkers;
 
@@ -48,14 +48,19 @@ impl Scratch {
         &self.0
     }
 
-    #[must_use]
-    pub fn flag(&self, linkers: Linkers) -> OsString {
-        let mut flag = OsString::from(match linkers {
-            Linkers::Ld64 => "-Clink-arg=-Wl,-dependency_info,",
-            Linkers::Gnu => "-Clink-arg=-Wl,--dependency-file=",
-        });
-        flag.push(&self.0);
-        flag
+    /// The argument that makes the linker write the report.
+    ///
+    /// # Errors
+    /// Returns an error when this program does not know its own path.
+    pub fn flag(&self, linkers: Linkers) -> Result<OsString> {
+        let (flag, value) = match linkers {
+            Linkers::Ld64 => ("-Clink-arg=-Wl,-dependency_info,", self.0.clone()),
+            Linkers::Gnu => ("-Clink-arg=-Wl,--dependency-file=", self.0.clone()),
+            Linkers::Msvc => ("-Clinker=", std::env::current_exe()?),
+        };
+        let mut flag = OsString::from(flag);
+        flag.push(value);
+        Ok(flag)
     }
 }
 
@@ -76,6 +81,10 @@ impl LinkReport {
         match linkers {
             Linkers::Ld64 => Self::records(bytes),
             Linkers::Gnu => Self::rules(bytes),
+            Linkers::Msvc => serde_json::from_slice(bytes).ok().map(|inputs| Self {
+                inputs,
+                not_found: Vec::new(),
+            }),
         }
     }
 
@@ -108,12 +117,12 @@ impl LinkReport {
         while let Some((&opcode, tail)) = rest.split_first() {
             let (text, after) = split_once(tail, b"\0")?;
             rest = after;
-            let path = || PathBuf::from(OsString::from_vec(text.to_vec()));
+            let path = os::bytes_to_os(text.to_vec()).map(PathBuf::from);
             match opcode {
                 VERSION => versions += 1,
                 OUTPUT => outputs += 1,
-                INPUT if !text.is_empty() => report.inputs.push(path()),
-                NOT_FOUND if !text.is_empty() => report.not_found.push(path()),
+                INPUT if !text.is_empty() => report.inputs.push(path?),
+                NOT_FOUND if !text.is_empty() => report.not_found.push(path?),
                 _ => return None,
             }
         }

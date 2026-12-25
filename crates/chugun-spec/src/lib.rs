@@ -11,10 +11,10 @@ mod run;
 mod state;
 
 use std::ffi::OsString;
-use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode, Stdio};
 
 use chugun_action::services::store_root;
+use chugun_store::os;
 
 pub(crate) use plan::Kind;
 
@@ -27,14 +27,14 @@ pub fn launch(command: &str, user: &[OsString]) {
     }
     let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
     let started = std::env::current_exe().and_then(|chugun| {
-        Command::new(chugun)
+        let mut command = Command::new(chugun);
+        command
             .args(["spec", "run", "--kinds", &names.join(","), "--"])
             .args(user)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()
+            .stderr(Stdio::null());
+        os::detach(&mut command).spawn()
     });
     if let Err(e) = started {
         eprintln!("chugun: no pre-run started: {e}");
@@ -46,7 +46,7 @@ pub fn launch(command: &str, user: &[OsString]) {
 pub fn cancel_here() {
     let here = store_root()
         .ok()
-        .zip(std::env::current_dir().and_then(|c| c.canonicalize()).ok());
+        .zip(std::env::current_dir().and_then(os::canonical).ok());
     if let Some((store, cwd)) = here
         && let Ok(dir) = state::Dir::open(&store, &cwd)
     {
@@ -87,7 +87,7 @@ fn cancel_command(args: &[String]) -> ExitCode {
     };
     let all = args.iter().any(|a| a == "--all");
     let here = std::env::current_dir()
-        .and_then(|c| c.canonicalize())
+        .and_then(os::canonical)
         .ok()
         .and_then(|cwd| state::Dir::open(&store, &cwd).ok());
     let only = if all { None } else { here.as_ref() };

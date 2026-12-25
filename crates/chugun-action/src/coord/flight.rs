@@ -1,14 +1,21 @@
 use std::fs::File;
+use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::Instant;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::stats::{Stat, Stats};
-use super::{Coord, open_lock_file, trace};
+use super::{Coord, exclusive, open_lock_file, trace};
 use crate::digest::K1;
 use crate::error::{Context, Result};
 
 /// The flight lock of one key. The holder is the only process that compiles the key.
-pub struct Flight(File, File);
+pub struct Flight {
+    lock: File,
+    live: PathBuf,
+}
+
+const ORPHAN_LOOK: Duration = Duration::from_millis(20);
 
 /// Proof of the exclusive flight lock. The lock ends on drop or on process death.
 pub struct Owner {
@@ -30,20 +37,6 @@ impl Owner {
     pub fn child_stdin(&self) -> Result<Stdio> {
         self.live.try_clone().map(Stdio::from).context("live lock")
     }
-
-    fn await_orphans(&self, stats: &Stats) -> Result<()> {
-        match self.live.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                let start = Instant::now();
-                self.live.lock().context("live lock")?;
-                stats.add(Stat::OrphanWait(start.elapsed()));
-            }
-            Err(std::fs::TryLockError::Error(e)) => return Err(e).context("live lock"),
-        }
-        trace::event(format_args!("live"));
-        Ok(())
-    }
 }
 
 pub enum Resolved {
@@ -56,8 +49,8 @@ impl Coord {
     /// Returns an error when the lock file cannot be opened.
     pub fn flight(&self, k1: &K1) -> Result<Flight> {
         let lock = open_lock_file(&self.key_file("flight", k1, "lock"))?;
-        let live = open_lock_file(&self.key_file("flight", k1, "live"))?;
-        Ok(Flight(lock, live))
+        let live = self.key_file("flight", k1, "live");
+        Ok(Flight { lock, live })
     }
 
     /// # Errors
@@ -77,20 +70,39 @@ impl Flight {
     ///
     /// # Errors
     /// Returns an error when the lock call fails.
-    pub(crate) fn claim(self, stats: &Stats) -> Result<Owner> {
-        match self.0.try_lock() {
+    fn claim(&self, stats: &Stats) -> Result<()> {
+        match self.lock.try_lock() {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
                 let start = Instant::now();
-                self.0.lock().context("flight lock")?;
+                self.lock.lock().context("flight lock")?;
                 stats.add(Stat::FlightWait(start.elapsed()));
             }
             Err(std::fs::TryLockError::Error(e)) => return Err(e).context("flight lock"),
         }
         trace::event(format_args!("claim won"));
+        Ok(())
+    }
+
+    /// Waits for the rustc of an owner that died. Only a call that holds the flight lock gets
+    /// here, so nobody else takes the live lock between two looks.
+    fn await_orphans(self, stats: &Stats) -> Result<Owner> {
+        let start = Instant::now();
+        let mut waited = false;
+        let live = loop {
+            if let Some(live) = exclusive(&self.live).context("live lock")? {
+                break live;
+            }
+            waited = true;
+            thread::sleep(ORPHAN_LOOK);
+        };
+        if waited {
+            stats.add(Stat::OrphanWait(start.elapsed()));
+        }
+        trace::event(format_args!("live"));
         Ok(Owner {
-            _file: self.0,
-            live: self.1,
+            _file: self.lock,
+            live,
         })
     }
 }
@@ -108,14 +120,13 @@ pub fn resolve(
     if traced(lookup, "lookup")? {
         return Ok(Resolved::Hit);
     }
-    let owner = flight.claim(stats)?;
+    flight.claim(stats)?;
     if traced(lookup, "recheck")? {
-        drop(owner);
+        drop(flight);
         trace::event(format_args!("release"));
         return Ok(Resolved::Hit);
     }
-    owner.await_orphans(stats)?;
-    Ok(Resolved::Compile(owner))
+    flight.await_orphans(stats).map(Resolved::Compile)
 }
 
 fn traced(lookup: &mut dyn FnMut() -> Result<bool>, step: &str) -> Result<bool> {

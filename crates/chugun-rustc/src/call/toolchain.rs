@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::env::consts::{DLL_PREFIX, EXE_SUFFIX};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,6 +8,7 @@ use std::process::Command;
 use chugun_action::digest::{Digest, KeyHasher};
 use chugun_action::error::{Context, Error, Result};
 use chugun_action::snapshot::{DigestCache, Fingerprint, Nanos};
+use chugun_store::os;
 
 #[derive(Clone, Debug)]
 pub struct Toolchain {
@@ -144,6 +146,12 @@ impl Toolchain {
         Ok(identity)
     }
 
+    /// A program of the toolchain, such as `clippy-driver`.
+    #[must_use]
+    pub fn tool(&self, name: &str) -> PathBuf {
+        self.sysroot.join("bin").join(format!("{name}{EXE_SUFFIX}"))
+    }
+
     /// The memo file for the stat fingerprints of `files`, and whether each file was older
     /// than the racy margin. Only a memo of settled files is written.
     fn memo_entry(&self, files: &BTreeSet<PathBuf>, memo_dir: &Path) -> Result<(PathBuf, bool)> {
@@ -162,14 +170,17 @@ impl Toolchain {
 
     fn identity_files(&self, target: Option<&str>) -> Result<BTreeSet<PathBuf>> {
         let mut files = BTreeSet::new();
-        files.insert(self.sysroot.join("bin").join("rustc"));
+        files.insert(self.tool("rustc"));
         let lib = self.sysroot.join("lib");
-        for entry in fs::read_dir(&lib).context(lib.display())?.flatten() {
-            if entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("librustc_driver")
-            {
+        // Windows looks for the libraries of a program beside it.
+        let drivers = if cfg!(windows) {
+            self.sysroot.join("bin")
+        } else {
+            lib.clone()
+        };
+        let driver = format!("{DLL_PREFIX}rustc_driver");
+        for entry in fs::read_dir(&drivers).context(drivers.display())?.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&driver) {
                 files.insert(entry.path());
             }
         }
@@ -215,7 +226,7 @@ fn cache_entry(rustc: &OsStr, cache_dir: &Path) -> Option<PathBuf> {
 /// while its own file stays the same, so its answer is good for one call only. A file in the store of
 /// Nix never changes, and what it starts is in the store too.
 fn is_the_compiler(rustc: &OsStr, sysroot: &Path) -> bool {
-    let (Ok(rustc), Ok(sysroot)) = (fs::canonicalize(rustc), fs::canonicalize(sysroot)) else {
+    let (Ok(rustc), Ok(sysroot)) = (os::canonical(rustc), os::canonical(sysroot)) else {
         return false;
     };
     rustc.parent() == Some(&sysroot.join("bin")) || rustc.starts_with("/nix/store")
@@ -234,6 +245,7 @@ fn run_text(rustc: &OsStr, args: &[&str]) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::env::consts::DLL_PREFIX;
     use std::fs::{self, File};
 
     use chugun_action::digest::Digest;
@@ -268,8 +280,11 @@ mod tests {
         let std_lib = sysroot.join("lib/rustlib/host/lib/libstd.rlib");
         fs::create_dir_all(std_lib.parent().unwrap()).unwrap();
         fs::create_dir_all(sysroot.join("bin")).unwrap();
-        fs::write(sysroot.join("bin/rustc"), b"rustc").unwrap();
-        fs::write(sysroot.join("lib/librustc_driver-1.so"), b"driver").unwrap();
+        let driver = if cfg!(windows) { "bin" } else { "lib" };
+        let driver = sysroot
+            .join(driver)
+            .join(format!("{DLL_PREFIX}rustc_driver-1"));
+        fs::write(driver, b"driver").unwrap();
         fs::write(&std_lib, b"std one").unwrap();
         let toolchain = Toolchain {
             version_text: "rustc 1.0.0".to_owned(),
@@ -277,6 +292,7 @@ mod tests {
             host: "host".to_owned(),
             channel: Channel::Stable,
         };
+        fs::write(toolchain.tool("rustc"), b"rustc").unwrap();
         let cache = DigestCache::new(dir.path().join("statcache"));
         let memo = dir.path().join("memo");
         let real = toolchain.identity(None, &cache, &memo).unwrap();

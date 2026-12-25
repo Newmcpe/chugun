@@ -11,6 +11,7 @@ use crate::args::{Opt, Unit};
 use crate::policy::RustcPolicy;
 use crate::toolchain::Toolchain;
 use chugun_action::digest::KeyHasher;
+use chugun_store::os;
 use chugun_watch::elf;
 
 /// Variables that change what the compiler driver or the linker does.
@@ -58,12 +59,7 @@ pub(super) fn identify(
     find: &Finder<'_>,
 ) -> Result<Vec<PathBuf>, RustcPolicy> {
     super::check_unset(UNBOUNDED_ENV)?;
-    for opt in &unit.opts {
-        check_option(opt)?;
-        if opt.flag == "-l" && super::static_library(opt.value_str()).is_none() {
-            super::library_name(opt.value_str())?;
-        }
-    }
+    super::check_options(unit, check_option)?;
     let driver = find.driver(h, unit)?;
     // clang names the configuration files that it read.
     for file in driver
@@ -102,19 +98,7 @@ pub(super) fn identify(
     if let Some(given) = std::env::var_os("LIBRARY_PATH") {
         dirs.extend(std::env::split_paths(&given));
     }
-    dirs.extend(
-        unit.link_dirs
-            .iter()
-            .filter(|d| d.is_native_dir())
-            .map(|d| d.path.clone()),
-    );
-    dirs.push(
-        toolchain
-            .sysroot
-            .join("lib/rustlib")
-            .join(&toolchain.host)
-            .join("lib"),
-    );
+    dirs.extend(super::rust_search(unit, toolchain));
     Ok(dirs)
 }
 
@@ -261,7 +245,7 @@ fn check_link_arg(arg: &str) -> Result<(), RustcPolicy> {
 /// for all paths in it.
 #[must_use]
 pub fn probes(inputs: &BTreeSet<PathBuf>, search: &[PathBuf]) -> BTreeSet<PathBuf> {
-    let real = |p: &Path| p.canonicalize().ok();
+    let real = |p: &Path| os::canonical(p).ok();
     let (mut dirs, mut probed) = (BTreeSet::new(), BTreeSet::new());
     for dir in search {
         match real(dir) {
@@ -302,7 +286,7 @@ fn other_kind(name: &OsStr) -> Option<OsString> {
     Some(other.into())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -354,7 +338,7 @@ mod tests {
     #[test]
     fn a_probe_names_each_other_place_of_a_library_that_was_found() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
+        let root = os::canonical(dir.path()).unwrap();
         for sub in ["a", "b", "elsewhere"] {
             std::fs::create_dir(root.join(sub)).unwrap();
         }

@@ -1,8 +1,7 @@
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io::Read as _;
-use std::os::unix::process::CommandExt;
+use std::io::{self, Read as _};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -21,6 +20,7 @@ use chugun_action::run;
 use chugun_action::services::Services;
 use chugun_action::snapshot::{Answer, Nanos, Snapshot};
 use chugun_action::worktree::Manifests;
+use chugun_store::os::{self, Offspring};
 use chugun_watch::Watch;
 
 use crate::allowlist::Allowlist;
@@ -31,7 +31,7 @@ use crate::gather::{self, Gather, Gathered};
 use crate::incremental::State;
 use crate::key::{self, DriverKey, DriverKind};
 use crate::lineage::{Dependency, Lineage};
-use crate::link::{self, LinkInput, Linkers};
+use crate::link::{self, LinkInput, Linkers, msvc};
 use crate::link_report::Scratch;
 use crate::macros::observe;
 use crate::manifest;
@@ -320,13 +320,10 @@ fn start_collection(coord: &Coord, log: &Log) {
         return;
     }
     let started = std::env::current_exe().and_then(|chugun| {
-        Command::new(chugun)
-            .args(["gc", "--auto"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn()
+        let mut command = Command::new(chugun);
+        command.args(["gc", "--auto"]).stdin(Stdio::null());
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        os::detach(&mut command).spawn()
     });
     if let Err(e) = started {
         log.event(Event::Collected, "gc", &format_args!("not started: {e}"));
@@ -590,7 +587,7 @@ fn clippy_identity(
         return Err(RustcPolicy::ClippyEmptyConfDir.into());
     }
     if let Some(sysroot) = std::env::var_os("SYSROOT")
-        && std::fs::canonicalize(&sysroot).ok() != std::fs::canonicalize(&toolchain.sysroot).ok()
+        && os::canonical(&sysroot).ok() != os::canonical(&toolchain.sysroot).ok()
     {
         return Err(RustcPolicy::ClippySysrootOverride.into());
     }
@@ -603,14 +600,8 @@ fn clippy_identity(
 
 fn with_lookup<T>(s: &Session<'_>, f: impl FnOnce(&Lookup<'_>) -> T) -> T {
     let expected: BTreeSet<String> = s.unit.output_names().into_iter().map(|(_, n)| n).collect();
-    let object_prefix = format!("{}.", s.unit.executable_name());
     let sidecar = s.sidecar_name();
-    let optional = |name: &str| {
-        sidecar.as_deref() == Some(name)
-            || s.unit.is_executable()
-                && name.starts_with(&object_prefix)
-                && name.ends_with(".rcgu.o")
-    };
+    let optional = |name: &str| sidecar.as_deref() == Some(name) || s.unit.is_companion(name);
     let derived = |spec: &SpecId| {
         if spec.0 == clippy::CONF_SPEC {
             return clippy::conf_digest(&clippy::start_dir(s.cwd), &s.services.digests);
@@ -720,12 +711,12 @@ fn target_root(out_dir: &Path) -> Option<PathBuf> {
 fn cargo_home() -> Option<PathBuf> {
     std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".cargo")))
+        .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))
 }
 
 fn pwd_alias(cwd: &Path) -> Option<PathBuf> {
     let pwd = PathBuf::from(std::env::var_os("PWD")?);
-    (pwd != cwd && pwd.canonicalize().ok().as_deref() == Some(cwd)).then_some(pwd)
+    (pwd != cwd && os::canonical(&pwd).ok().as_deref() == Some(cwd)).then_some(pwd)
 }
 
 fn stdin_of(p: &Prepared<'_>) -> Result<Stdio> {
@@ -739,6 +730,26 @@ fn forward_captured(run: &run::Run) {
     use std::io::Write as _;
     let _ = std::io::stdout().write_all(run.stdout.as_deref().unwrap_or_default());
     let _ = std::io::stderr().write_all(run.stderr.as_deref().unwrap_or_default());
+}
+
+/// Why the run of a driver without a fence is not published. `None` when the driver started no
+/// other program.
+fn why_unfenced(offspring: io::Result<Offspring>) -> Option<Unpublished> {
+    match offspring.and_then(|started| started.count()) {
+        Ok(1) => None,
+        Ok(_) => Some(Unpublished::ClippyForked),
+        // The system has no such count, or it gave no answer.
+        Err(_) => Some(Unpublished::ClippyUnfenced),
+    }
+}
+
+/// The variables that make the linker report its input files.
+fn linker_env(link: Option<&(Scratch, &LinkInput)>) -> Vec<(OsString, OsString)> {
+    let env = link.and_then(|(file, link)| {
+        let program = link.program.as_ref()?;
+        Some(msvc::environment(file.path(), program))
+    });
+    env.unwrap_or_default()
 }
 
 fn run_and_publish(
@@ -757,15 +768,18 @@ fn run_and_publish(
         .map(|link| Ok::<_, Error>((Scratch::create(&s.services.root)?, link)))
         .transpose()?;
     let report = scratch.as_ref().map(|(file, link)| file.flag(link.linkers));
+    let report = report.transpose()?;
+    let link_env = linker_env(scratch.as_ref());
     run_args.extend(compile_args(s, rest, report));
     let run_start = Nanos::now();
     let program = p.driver.unwrap_or(rustc);
     let clippy = p.driver.filter(|_| !p.workspace_driver);
     let fenced = clippy.filter(|_| !s.unit.is_linked() && sandbox::is_available());
-    let mut unpublished =
-        (clippy.is_some() && fenced.is_none()).then_some(Unpublished::ClippyUnfenced);
+    let offspring = (clippy.is_some() && fenced.is_none()).then(Offspring::watch);
+    let mut unpublished = None;
     let before_line = |line: &[u8]| keep_dependencies(s, line, &p.gathered.dependencies);
     let tool = |env: &run::Env| -> Result<run::Run> {
+        let env = &[env, &link_env].concat();
         let (stdin, slot) = (stdin_of(p)?, p.slot.handover()?);
         run::tee(program, &run_args, env, stdin, slot, &before_line).context("start rustc")
     };
@@ -787,6 +801,7 @@ fn run_and_publish(
         forward_captured(&run);
         Ok(run)
     })?;
+    unpublished = unpublished.or_else(|| offspring.and_then(why_unfenced));
     let exit = if run.code == Some(0) { "ok" } else { "fail" };
     coord::trace::event(format_args!("exit {exit}"));
     let Some(code) = run.code else {

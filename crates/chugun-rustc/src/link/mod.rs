@@ -3,18 +3,20 @@
 
 pub mod gnu;
 mod ld64;
+pub mod msvc;
 
 use std::ffi::{OsStr, OsString};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::args::{LinkDir, Opt, Unit};
+use crate::lineage::is_archive;
 use crate::policy::{RustcPolicy, Unsupported};
 use crate::toolchain::Toolchain;
 use chugun_action::digest::{Digest, KeyHasher};
 use chugun_action::roots::absolute;
 use chugun_action::snapshot::DigestCache;
+use chugun_store::os;
 
 const UNBOUNDED_ENV: &[&str] = &["COMPILER_PATH", "GCC_EXEC_PREFIX"];
 
@@ -25,6 +27,8 @@ pub enum Linkers {
     Ld64,
     /// The linkers of a GNU system: ld, gold, lld and mold.
     Gnu,
+    /// `link.exe` of Visual Studio.
+    Msvc,
 }
 
 impl Linkers {
@@ -34,6 +38,8 @@ impl Linkers {
             Some(Self::Ld64)
         } else if host.ends_with("-linux-gnu") {
             Some(Self::Gnu)
+        } else if cfg!(windows) && host.ends_with("-windows-msvc") {
+            Some(Self::Msvc)
         } else {
             None
         }
@@ -46,6 +52,8 @@ pub struct LinkInput {
     /// The directories of a library search, for a linker whose report does not name the paths
     /// that it did not find.
     pub search: Vec<PathBuf>,
+    /// The program that links when chugun takes its place for rustc.
+    pub program: Option<PathBuf>,
 }
 
 fn unbounded(what: impl Into<String>) -> RustcPolicy {
@@ -74,15 +82,20 @@ pub fn identify(
     let mut h = KeyHasher::new("link-identity/v1");
     library_path(&mut h)?;
     let find = Finder { cwd, cache };
-    let search = match linkers {
+    let (program, search) = match linkers {
         Linkers::Ld64 => {
             ld64::identify(&mut h, unit, toolchain, &find)?;
-            Vec::new()
+            (None, Vec::new())
         }
         Linkers::Gnu => {
             h.str("linkers", "gnu/v1");
             strip_identity(&mut h, unit, toolchain, &find)?;
-            gnu::identify(&mut h, unit, toolchain, &find)?
+            (None, gnu::identify(&mut h, unit, toolchain, &find)?)
+        }
+        Linkers::Msvc => {
+            h.str("linkers", "msvc/v1");
+            let (program, search) = msvc::identify(&mut h, unit, toolchain, &find)?;
+            (Some(program), search)
         }
     };
     wrapper_environment(&mut h);
@@ -90,6 +103,7 @@ pub fn identify(
         identity: h.finish(),
         linkers,
         search,
+        program,
     })
 }
 
@@ -131,6 +145,8 @@ fn static_library(spec: &str) -> Option<String> {
     let verbatim = modifiers.split(',').any(|m| m == "+verbatim");
     Some(if verbatim {
         name.to_owned()
+    } else if cfg!(windows) {
+        format!("{name}.lib")
     } else {
         format!("lib{name}.a")
     })
@@ -140,7 +156,7 @@ fn static_file(dirs: &[LinkDir], cwd: &Path, file: &str) -> Option<PathBuf> {
     dirs.iter()
         .filter(|d| d.is_native_dir())
         .map(|d| absolute(cwd, &d.path).join(file))
-        .find(|p| p.is_file() && p.extension().is_some_and(|e| e == "a"))
+        .find(|p| p.is_file() && is_archive(p))
 }
 
 fn check_target(unit: &Unit, toolchain: &Toolchain) -> Result<Linkers, RustcPolicy> {
@@ -233,7 +249,7 @@ impl Finder<'_> {
     fn program(&self, name: &OsStr) -> Option<PathBuf> {
         let executable = |p: &Path| {
             p.metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                .is_ok_and(|m| m.is_file() && os::is_executable(p, &m))
         };
         if Path::new(name).components().count() > 1 {
             let path = absolute(self.cwd, Path::new(name));
@@ -273,6 +289,30 @@ fn strip_identity(
     let tools = [Some(objcopy), Some("/usr/bin/strip".into()), real_strip];
     for tool in tools.into_iter().flatten().filter(|p| p.is_file()) {
         find.digest(h, "strip-tool", &tool)?;
+    }
+    Ok(())
+}
+
+/// The directories where rustc makes each linker look: the ones of the options, and the library
+/// directory of the toolchain.
+fn rust_search(unit: &Unit, toolchain: &Toolchain) -> Vec<PathBuf> {
+    let native = unit.link_dirs.iter().filter(|dir| dir.is_native_dir());
+    let mut dirs: Vec<PathBuf> = native.map(|dir| dir.path.clone()).collect();
+    let own = toolchain.sysroot.join("lib/rustlib").join(&toolchain.host);
+    dirs.push(own.join("lib"));
+    dirs
+}
+
+/// Applies the rules of one linker to each option, and names each library that a search has to find.
+fn check_options(
+    unit: &Unit,
+    check: impl Fn(&Opt) -> Result<(), RustcPolicy>,
+) -> Result<(), RustcPolicy> {
+    for opt in &unit.opts {
+        check(opt)?;
+        if opt.flag == "-l" && static_library(opt.value_str()).is_none() {
+            library_name(opt.value_str())?;
+        }
     }
     Ok(())
 }

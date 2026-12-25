@@ -1,5 +1,9 @@
+use chugun_store::os;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(unix)]
+use std::os::unix::fs::symlink;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -21,11 +25,11 @@ impl Fixture {
     }
 
     fn path(&self, name: &str) -> PathBuf {
-        self.dir.path().canonicalize().unwrap().join(name)
+        os::canonical(self.dir.path()).unwrap().join(name)
     }
 
     fn config(&self) -> PathBuf {
-        self.path("home/config.toml")
+        self.path("home").join("config.toml")
     }
 
     fn text(&self) -> String {
@@ -49,7 +53,12 @@ impl Fixture {
     }
 
     fn line(&self) -> String {
-        format!("rustc-wrapper = \"{}\"", self.path("chugun").display())
+        // TOML takes a text with backslashes as it is only in single quotes.
+        let quote = if cfg!(windows) { '\'' } else { '"' };
+        format!(
+            "rustc-wrapper = {quote}{}{quote}",
+            self.path("chugun").display()
+        )
     }
 }
 
@@ -62,13 +71,18 @@ fn said(out: &Output) -> String {
 fn init_adds_one_line_and_remove_takes_it_out() {
     let text = "# mine\n[build]\njobs = 4 # four\n\n[net]\noffline = true\n";
     let f = Fixture::new(Some(text));
-    fs::set_permissions(f.config(), fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(unix)]
+    fs::set_permissions(
+        f.config(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o600),
+    )
+    .unwrap();
+    let before = os::mode_bits(&fs::metadata(f.config()).unwrap());
     assert!(f.run(&["init"]).status.success());
     let line = f.line();
     let expected = text.replace("# four\n", &format!("# four\n{line}\n"));
     assert_eq!(f.text(), expected);
-    let mode = fs::metadata(f.config()).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(os::mode_bits(&fs::metadata(f.config()).unwrap()), before);
     assert!(said(&f.run(&["init"])).contains("already uses"));
     assert_eq!(f.text(), expected);
     assert!(f.run(&["init", "--remove"]).status.success());
@@ -127,5 +141,6 @@ fn doctor_names_the_wrapper_and_sees_a_hit() {
     let out = other.env("RUSTC_WRAPPER", "sccache").output().unwrap();
     assert!(said(&out).contains("sccache is not chugun, from RUSTC_WRAPPER"));
     let out = f.run(&["doctor"]);
-    assert!(said(&out).contains("home/config.toml"), "{}", said(&out));
+    let config = f.config().display().to_string();
+    assert!(said(&out).contains(&config), "{}", said(&out));
 }

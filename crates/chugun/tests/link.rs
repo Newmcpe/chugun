@@ -1,9 +1,13 @@
+mod flags;
+mod program;
+
 use std::collections::BTreeMap;
+use std::env::consts::EXE_SUFFIX;
 use std::fs;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use chugun_store::os::{self, Stat};
 use tempfile::TempDir;
 
 const NIGHTLY: &str = "nightly-2026-09-02";
@@ -68,16 +72,16 @@ fn workspace(root: &Path, base_value: u32) {
         "fn main() {\n\
          println!(\"cargo:rerun-if-env-changed=CHUGUN_TEST_LIBRARY\");\n\
          println!(\"cargo:rerun-if-env-changed=CHUGUN_TEST_NUMBER\");\n\
-         let mac = std::env::var(\"CARGO_CFG_TARGET_OS\").unwrap() == \"macos\";\n\
-         let (library, option) = if mac {\n\
-             (\"framework=CoreFoundation\", \"-headerpad,\")\n\
-         } else {\n\
-             (\"dylib=m\", \"-z,stack-size=\")\n\
+         let system = std::env::var(\"CARGO_CFG_TARGET_OS\").unwrap();\n\
+         let (library, option) = match system.as_str() {\n\
+             \"macos\" => (\"framework=CoreFoundation\", \"-Wl,-headerpad,\"),\n\
+             \"windows\" => (\"dylib=user32\", \"/STACK:\"),\n\
+             _ => (\"dylib=m\", \"-Wl,-z,stack-size=\"),\n\
          };\n\
          let library = std::env::var(\"CHUGUN_TEST_LIBRARY\").unwrap_or_else(|_| library.into());\n\
          println!(\"cargo:rustc-link-lib={library}\");\n\
          let number = std::env::var(\"CHUGUN_TEST_NUMBER\").unwrap_or_else(|_| \"0x400000\".into());\n\
-         println!(\"cargo:rustc-link-arg-bins=-Wl,{option}{number}\");\n}\n",
+         println!(\"cargo:rustc-link-arg-bins={option}{number}\");\n}\n",
     );
 }
 
@@ -150,7 +154,8 @@ fn link_outputs(root: &Path) -> BTreeMap<String, Vec<u8>> {
         for entry in fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            let executable = path.is_file() && fs::metadata(&path).unwrap().mode() & 0o111 != 0;
+            let executable =
+                path.is_file() && os::is_executable(&path, &fs::metadata(&path).unwrap());
             if path.is_dir() {
                 stack.push(path);
             } else if (executable || name.ends_with(".rcgu.o")) && !name.starts_with("build_script")
@@ -169,24 +174,17 @@ fn contains(haystack: &[u8], needle: &Path) -> bool {
 }
 
 fn plain_with_chugun_flags(base: &Path, root: &Path, store: &Path) {
-    let shim = base.join("plain-flags.sh");
-    let profile = root.join("target/debug");
-    fs::write(
-        &shim,
-        format!(
-            "#!/bin/sh\nr=\"$1\"; shift\nexec \"$r\" --remap-path-prefix={cwd}=/chugun/cwd \
-             --remap-path-prefix={profile}=/chugun/target {link} \"$@\"\n",
-            cwd = root.display(),
-            profile = profile.display(),
-            link = if cfg!(target_os = "macos") {
-                format!("-Clink-arg=-Wl,-oso_prefix,{}/", profile.display())
-            } else {
-                String::new()
-            },
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&shim, PermissionsExt::from_mode(0o755)).unwrap();
+    let profile = root.join("target").join("debug");
+    let mut flags = vec![
+        format!("--remap-path-prefix={}=/chugun/cwd", root.display()),
+        format!("--remap-path-prefix={}=/chugun/target", profile.display()),
+    ];
+    if cfg!(target_os = "macos") {
+        flags.push(format!("-Clink-arg=-Wl,-oso_prefix,{}/", profile.display()));
+    } else if cfg!(windows) {
+        flags.push("-Clink-arg=/Brepro".to_owned());
+    }
+    let shim = flags::wrapper(&base.join("plain-flags"), &flags);
     let plain = Cargo {
         wrapper: &shim,
         store,
@@ -199,10 +197,10 @@ fn plain_with_chugun_flags(base: &Path, root: &Path, store: &Path) {
 #[test]
 fn executables_hit_in_another_worktree_and_equal_a_plain_build() {
     let dir = TempDir::new().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = os::canonical(dir.path()).unwrap();
     let store = base.join("store");
-    let one = base.join("one/ws");
-    let two = base.join("a-longer-directory-name/ws");
+    let one = base.join("one").join("ws");
+    let two = base.join("a-longer-directory-name").join("ws");
     workspace(&one, 1);
     workspace(&two, 1);
     let cargo = Cargo {
@@ -250,7 +248,7 @@ fn executables_hit_in_another_worktree_and_equal_a_plain_build() {
 #[test]
 fn a_hit_leaves_an_equal_executable_in_place() {
     let dir = TempDir::new().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = os::canonical(dir.path()).unwrap();
     let root = base.join("ws");
     let store = base.join("store");
     workspace(&root, 1);
@@ -261,7 +259,7 @@ fn a_hit_leaves_an_equal_executable_in_place() {
     };
     cargo.build_all(&root, &[]);
     let exe = executable_path(&root, "it-");
-    let before = fs::metadata(&exe).unwrap();
+    let before = Stat::of(&exe).unwrap();
 
     let source = root.join("app/tests/it.rs");
     let text = fs::read_to_string(&source).unwrap();
@@ -270,12 +268,12 @@ fn a_hit_leaves_an_equal_executable_in_place() {
     cargo.build_all(&root, &[]);
 
     assert!(has(&events(&store, seen), "hit", "it"));
-    let after = fs::metadata(&exe).unwrap();
+    let after = Stat::of(&exe).unwrap();
     assert_eq!(
-        (before.ino(), before.mtime_nsec()),
-        (after.ino(), after.mtime_nsec())
+        (before.inode(), before.modified_ns),
+        (after.inode(), after.modified_ns)
     );
-    assert_eq!(after.permissions().mode() & 0o111, 0o111);
+    assert!(os::is_executable(&exe, &fs::metadata(&exe).unwrap()));
 }
 
 fn executable_path(root: &Path, prefix: &str) -> PathBuf {
@@ -285,7 +283,8 @@ fn executable_path(root: &Path, prefix: &str) -> PathBuf {
         .map(|rel| profile.join(rel))
         .find(|p| {
             let name = p.file_name().unwrap().to_string_lossy();
-            name.starts_with(prefix) && !name.contains('.')
+            let name = name.strip_suffix(EXE_SUFFIX);
+            name.is_some_and(|name| name.starts_with(prefix) && !name.contains('.'))
         })
         .unwrap()
 }
@@ -293,7 +292,7 @@ fn executable_path(root: &Path, prefix: &str) -> PathBuf {
 #[test]
 fn a_changed_link_argument_or_dependency_misses() {
     let dir = TempDir::new().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = os::canonical(dir.path()).unwrap();
     let root = base.join("ws");
     let store = base.join("store");
     workspace(&root, 1);
@@ -349,9 +348,9 @@ fn a_nightly_record_reads_every_rlib_that_the_link_loaded() {
         return;
     }
     let dir = TempDir::new().unwrap();
-    let base = dir.path().canonicalize().unwrap();
-    let one = base.join("one/ws");
-    let two = base.join("a-longer-directory-name/ws");
+    let base = os::canonical(dir.path()).unwrap();
+    let one = base.join("one").join("ws");
+    let two = base.join("a-longer-directory-name").join("ws");
     let store = base.join("store");
     workspace(&one, 1);
     workspace(&two, 1);
@@ -378,7 +377,7 @@ fn a_nightly_record_reads_every_rlib_that_the_link_loaded() {
             .skip(1)
             .map(|rest| rest.split('"').next().unwrap())
             .any(|p| {
-                p.starts_with("$TARGET/build/")
+                (p.starts_with("$TARGET/build/") || p.starts_with(r"$TARGET/build\\"))
                     && p.contains(linked)
                     && Path::new(p).extension().is_some_and(|e| e == "rlib")
             });
@@ -410,12 +409,12 @@ const FRAMEWORK_TBD: &str = "System/Library/Frameworks/CoreFoundation.framework/
 #[test]
 fn a_changed_framework_file_of_the_sdk_misses() {
     let dir = TempDir::new().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = os::canonical(dir.path()).unwrap();
     let root = base.join("ws");
     let store = base.join("store");
     let sdk = base.join("sdk");
     // One clone of the directory: a clone of each of its 50000 files takes half a minute.
-    chugun_store::clone_file(&sdk_path().canonicalize().unwrap(), &sdk).unwrap();
+    chugun_store::clone_file(&os::canonical(sdk_path()).unwrap(), &sdk).unwrap();
     workspace(&root, 1);
     let cargo = Cargo {
         wrapper: chugun(),
@@ -460,7 +459,7 @@ fn a_changed_framework_file_of_the_sdk_misses() {
 #[test]
 fn another_file_for_a_system_library_misses() {
     let dir = TempDir::new().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = os::canonical(dir.path()).unwrap();
     let root = base.join("ws");
     let store = base.join("store");
     let library = |place: &str, kind: &str, value: u32| {

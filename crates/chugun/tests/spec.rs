@@ -1,8 +1,9 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+use chugun_store::os;
 use tempfile::TempDir;
 
 const NEEDLESS_RETURN: &str = "pub fn a() -> u32 {\n    return 1;\n}\n";
@@ -15,7 +16,7 @@ struct Ws {
 
 fn workspace(build_script: Option<&str>) -> Ws {
     let dir = TempDir::new().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = os::canonical(dir.path()).unwrap();
     let root = base.join("ws");
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(
@@ -184,6 +185,8 @@ fn cancel_stops_a_running_pre_run_and_it_publishes_nothing() {
     assert_eq!(count(&ws, "spec-cancel"), 1);
 }
 
+/// Windows has no load average.
+#[cfg(unix)]
 #[test]
 fn a_busy_machine_skips_the_pre_run() {
     let ws = workspace(None);
@@ -194,5 +197,5 @@ fn a_busy_machine_skips_the_pre_run() {
     assert!(out.status.success());
     assert_eq!(count(&ws, "spec-skip"), 1, "{:?}", log(&ws));
     assert_eq!(count(&ws, "spec-run"), 0);
-    assert!(!Path::new(&ws.store).join("actions").exists());
+    assert!(!ws.store.join("actions").exists());
 }

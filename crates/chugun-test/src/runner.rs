@@ -1,8 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,6 +9,7 @@ use chugun_action::coord::Coord;
 use chugun_action::digest::hash_file;
 use chugun_fence::exec::{ExecClone, clone_binary};
 use chugun_fence::{Options, Outcome, Spawn, run};
+use chugun_store::os;
 
 use crate::cache::{Answer, Cache, Index, Kind, Mark, RETRY_EVERY, Verdict};
 use crate::env::{self, Env};
@@ -33,7 +32,7 @@ impl Config {
     #[must_use]
     pub fn from_env() -> Option<Self> {
         let on = |name: &str| std::env::var(name).is_ok_and(|v| v == "1");
-        let store = fs::canonicalize(chugun_action::services::store_root().ok()?).ok()?;
+        let store = os::canonical(chugun_action::services::store_root().ok()?).ok()?;
         Some(Self {
             store,
             publish: on("CHUGUN_TEST_PUBLISH"),
@@ -94,7 +93,7 @@ impl Temp {
             TEMP.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&dir).ok()?;
-        Some(Self(fs::canonicalize(dir).ok()?))
+        Some(Self(os::canonical(dir).ok()?))
     }
 }
 
@@ -123,9 +122,10 @@ pub fn main(args: &[OsString]) -> ExitCode {
 }
 
 fn exec_plain(inv: &Invocation) -> i32 {
-    let err = Command::new(&inv.binary).args(&inv.args).exec();
-    eprintln!("chugun test-runner: {}: {err}", inv.binary.display());
-    127
+    os::replace_process(Command::new(&inv.binary).args(&inv.args)).unwrap_or_else(|e| {
+        eprintln!("chugun test-runner: {}: {e}", inv.binary.display());
+        127
+    })
 }
 
 fn emit(stdout: &[u8], stderr: &[u8]) {
@@ -179,7 +179,7 @@ struct Context<'a> {
 
 fn cached(cfg: &Config, inv: &Invocation) -> Option<i32> {
     let cwd = std::env::current_dir().ok()?;
-    let binary = fs::canonicalize(&inv.binary).ok()?;
+    let binary = os::canonical(&inv.binary).ok()?;
     let inv = Invocation {
         binary,
         args: inv.args.clone(),
@@ -276,7 +276,7 @@ fn cached(cfg: &Config, inv: &Invocation) -> Option<i32> {
 
 fn args_text(args: &[OsString]) -> Vec<String> {
     args.iter()
-        .map(|a| String::from_utf8_lossy(a.as_bytes()).into_owned())
+        .map(|a| String::from_utf8_lossy(a.as_encoded_bytes()).into_owned())
         .collect()
 }
 

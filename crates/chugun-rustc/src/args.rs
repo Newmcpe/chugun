@@ -1,7 +1,6 @@
-use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX, EXE_SUFFIX};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::policy::Unsupported;
@@ -185,12 +184,12 @@ pub fn serial_frontend(args: &[OsString]) -> Vec<OsString> {
     let mut out = Vec::with_capacity(args.len());
     let mut it = args.iter().peekable();
     while let Some(arg) = it.next() {
-        let bytes = arg.as_bytes();
+        let bytes = arg.as_encoded_bytes();
         if bytes.starts_with(b"-Zthreads=") || bytes.starts_with(b"--jobs-frontend=") {
             continue;
         }
         let joined = |next: Option<&&OsString>, prefix: &[u8]| {
-            next.is_some_and(|n| n.as_bytes().starts_with(prefix))
+            next.is_some_and(|n| n.as_encoded_bytes().starts_with(prefix))
         };
         if (bytes == b"-Z" && joined(it.peek(), b"threads=")) || bytes == b"--jobs-frontend" {
             it.next();
@@ -209,7 +208,7 @@ pub fn with_out_dir(args: &[OsString], dir: &Path) -> Vec<OsString> {
     while let Some(arg) = it.next() {
         if arg == "--out-dir" {
             it.next();
-        } else if !arg.as_bytes().starts_with(b"--out-dir=") {
+        } else if !arg.as_encoded_bytes().starts_with(b"--out-dir=") {
             out.push(arg.clone());
             continue;
         }
@@ -527,6 +526,19 @@ impl Unit {
         format!("{}{}", self.crate_name, self.extra_filename)
     }
 
+    /// True for a file that a link leaves beside its output: an object file that a debug map names,
+    /// and with MSVC the debug information and the import library.
+    #[must_use]
+    pub fn is_companion(&self, name: &str) -> bool {
+        let Some(rest) = name.strip_prefix(&self.executable_name()) else {
+            return false;
+        };
+        self.is_executable() && rest.starts_with('.') && rest.ends_with(".rcgu.o")
+            || cfg!(windows)
+                && self.is_linked()
+                && [".pdb", ".lib", ".exp", ".dll.lib", ".dll.exp"].contains(&rest)
+    }
+
     /// A name that no other unit of the target directory has. Since the layout with one directory
     /// for each unit, Cargo gives a build script or a program no extra file name.
     #[must_use]
@@ -566,7 +578,7 @@ impl Unit {
             .iter()
             .map(|e| {
                 let name = match e {
-                    Emit::Link if self.is_executable() => stem.clone(),
+                    Emit::Link if self.is_executable() => format!("{stem}{EXE_SUFFIX}"),
                     Emit::Link if self.kind == UnitKind::ProcMacro => dylib_name(&stem),
                     Emit::Link => format!("lib{stem}.rlib"),
                     Emit::Metadata => format!("lib{stem}.rmeta"),

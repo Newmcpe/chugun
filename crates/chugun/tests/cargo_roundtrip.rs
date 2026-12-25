@@ -1,8 +1,12 @@
+mod flags;
+mod program;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 use std::time::SystemTime;
 
+use chugun_store::os;
 use tempfile::TempDir;
 
 fn write(root: &Path, rel: &str, text: &str) {
@@ -162,10 +166,10 @@ fn contains(haystack: &[u8], needle: &Path) -> bool {
 #[test]
 fn workspace_members_share_across_worktrees_and_stay_correct() {
     let dir = TempDir::new().unwrap();
-    let base = dir.path().canonicalize().unwrap();
+    let base = os::canonical(dir.path()).unwrap();
     let store = base.join("store");
-    let one = base.join("one/ws");
-    let two = base.join("another-longer-name/ws");
+    let one = base.join("one").join("ws");
+    let two = base.join("another-longer-name").join("ws");
     workspace(&one);
     workspace(&two);
 
@@ -198,16 +202,12 @@ fn workspace_members_share_across_worktrees_and_stay_correct() {
             .any(|(_, b)| contains(b, &two.join("c")))
     );
 
-    let shim = base.join("remap-only.sh");
-    fs::write(
-        &shim,
-        format!(
-            "#!/bin/sh\nr=\"$1\"; shift\nexec \"$r\" --remap-path-prefix={}=/chugun/cwd \"$@\"\n",
-            two.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let profile = two.join("target").join("debug");
+    let remaps = [
+        format!("--remap-path-prefix={}=/chugun/cwd", two.display()),
+        format!("--remap-path-prefix={}=/chugun/target", profile.display()),
+    ];
+    let shim = flags::wrapper(&base.join("remap-only"), &remaps);
     cargo(&two, &store, &["clean"]);
     cargo_with(&shim, &two, &store, &["build"]);
     for (krate, hit) in ["a", "b", "c"].iter().zip(&hit_bytes) {
@@ -277,7 +277,7 @@ fn read_gap_edit_through_types_never_hits_and_returning_hits() {
         return;
     }
     let dir = TempDir::new().unwrap();
-    let root = dir.path().canonicalize().unwrap().join("ws");
+    let root = os::canonical(dir.path()).unwrap().join("ws");
     let store = dir.path().join("store");
     let build = || {
         let chugun = Path::new(env!("CARGO_BIN_EXE_chugun"));

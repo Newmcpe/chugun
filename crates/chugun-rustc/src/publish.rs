@@ -3,7 +3,6 @@ use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -37,6 +36,7 @@ use chugun_action::snapshot::{
     Answer, Batch, Fingerprint, Nanos, Refusal, Snapshot, Stamps, reread,
 };
 use chugun_action::swap;
+use chugun_store::os;
 use chugun_watch::{Access, Event};
 
 pub struct Miss<'a> {
@@ -958,19 +958,24 @@ fn store_outputs(s: &Session<'_>, m: &Miss<'_>) -> Gate<Stored> {
             Emit::Metadata => names.push((Role::new("rmeta"), Exposure::Interface, name)),
         }
     }
-    if s.unit.is_executable() {
-        names.extend(
-            object_names(s, m)
-                .into_iter()
-                .map(|n| (Role::new("obj"), Exposure::Auxiliary, n)),
-        );
-    }
+    names.extend(companions(s, m).into_iter().map(|name| {
+        let role = if Path::new(&name)
+            .extension()
+            .is_some_and(|kind| kind == "pdb")
+        {
+            Role::VARIES
+        } else {
+            "obj"
+        };
+        (Role::new(role), Exposure::Auxiliary, name)
+    }));
     names.extend(sidecar_name(s, m).map(|n| (Role::new("sidecar"), Exposure::Interface, n)));
     for (role, exposure, name) in names {
         let path = s.out_dir.join(&name);
         if !path.is_file() {
             return Err(Unpublished::OutputMissing(name).into());
         }
+        let varies = role.as_str() == Role::VARIES;
         let key = s.services.store.publish(&path)?;
         let meta = fs::metadata(&path).context(path.display())?;
         outputs.push(Output {
@@ -980,19 +985,23 @@ fn store_outputs(s: &Session<'_>, m: &Miss<'_>) -> Gate<Stored> {
             name,
             blob: BlobKey(key),
             size: meta.len(),
-            executable: s.unit.is_linked() && meta.permissions().mode() & 0o111 != 0,
+            executable: s.unit.is_linked() && os::is_executable(&path, &meta),
             keep: s.unit.is_executable(),
         });
-        paths.push(path);
+        if !varies {
+            paths.push(path);
+        }
     }
     Ok((outputs, paths))
 }
 
 /// With `-C split-debuginfo=unpacked`, rustc leaves the object files of the executable next to
-/// it, and the debug map of the executable names them. Only a file that this run wrote counts,
-/// so an object of an earlier build with another content hash stays out.
-fn object_names(s: &Session<'_>, m: &Miss<'_>) -> Vec<String> {
-    let prefix = format!("{}.", s.unit.executable_name());
+/// it, and the debug map of the executable names them. MSVC leaves files too. Only a file that this
+/// run wrote counts, so an object of an earlier build with another content hash stays out.
+fn companions(s: &Session<'_>, m: &Miss<'_>) -> Vec<String> {
+    if !s.unit.is_linked() {
+        return Vec::new();
+    }
     let Ok(listing) = fs::read_dir(&s.out_dir) else {
         return Vec::new();
     };
@@ -1001,7 +1010,7 @@ fn object_names(s: &Session<'_>, m: &Miss<'_>) -> Vec<String> {
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
             let fresh = Fingerprint::of(&e.path()).ok()?.ctime_ns() >= m.run_start.0;
-            (name.starts_with(&prefix) && name.ends_with(".rcgu.o") && fresh).then_some(name)
+            (s.unit.is_companion(&name) && fresh).then_some(name)
         })
         .collect();
     names.sort();
@@ -1045,7 +1054,8 @@ fn rlib_exposure(s: &Session<'_>) -> Exposure {
 /// Class 6.4, post-run part: a root that K1 does not pin must not sit in the artifact
 /// unless the record pins it too. With a remapped working directory, the key does not pin it,
 /// so its path in an output (for example from `env!("CARGO_MANIFEST_DIR")`) pins the record.
-/// `texts` are the tokenized text outputs.
+/// `texts` are the tokenized text outputs. A PDB file always names the object files of its link, and
+/// only a debugger reads it, so a path there pins nothing.
 fn leak_fact(s: &Session<'_>, paths: &[PathBuf], texts: &[&[u8]]) -> Gate<Option<Read>> {
     let floating = [RootName::new(session::TARGET), RootName::new(session::OUT)];
     let test_tmp = [RootName::new(session::TEST_TMP)];
