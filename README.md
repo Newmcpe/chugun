@@ -37,7 +37,7 @@ The first build is slower with chugun, because it hashes and stores everything i
 
 ## Install
 
-On a Mac with Apple silicon (Homebrew):
+With Homebrew, on a Mac with Apple silicon or on Linux:
 
 ```bash
 brew install PfauLabs/tap/chugun
@@ -97,7 +97,7 @@ Here globset was compiled and stored, then a second worktree got it from the sto
 
 chugun recompiles whenever it can't prove that nothing changed. It looks at the sources, the flags, the environment variables rustc read, the toolchain and every dependency.
 
-Proc macros can read files without telling Cargo. On macOS chugun watches the system calls a macro makes while rustc runs, and checks those files and variables again before it reuses the result. If the macro looks at the clock or writes something, that crate isn't cached.
+Proc macros can read files without telling Cargo. chugun watches the system calls a macro makes while rustc runs, and checks those files and variables again before it reuses the result. If the macro looks at the clock or writes something, that crate isn't cached.
 
 If chugun itself fails, plain rustc runs. To test the cache against your own code, build with `CHUGUN_AUDIT=1 CARGO_INCREMENTAL=0`. rustc then runs for every crate, and chugun compares its output with what the store has.
 
@@ -120,7 +120,7 @@ compress = true   # false turns compression off
 
 ## Limits
 
-chugun is young and mostly used on macOS. On Linux it compresses nothing, and it needs glibc to watch macros and to cache executables. ext4 has no clones, so copies take real space. Windows isn't supported.
+chugun is young and mostly used on macOS. On Linux it needs glibc to watch macros and to cache executables. It doesn't compress `target/` there, and on ext4, which has no clones, every worktree takes its full space. Only the store gets compressed. Windows isn't supported.
 
 The cache is local. To share builds between machines or with CI, use sccache.
 
@@ -134,7 +134,7 @@ If you only ever work in one checkout, you'll notice chugun after `cargo clean` 
 
 `chugun help` lists everything. Two that are easy to miss:
 
-- `chugun test` runs nextest and can replay results of tests whose inputs didn't change. The replay is off by default and needs macOS 27, see [`docs/TEST_CACHE.md`](docs/TEST_CACHE.md).
+- `chugun test` runs nextest and can replay results of tests whose inputs didn't change. The replay is off by default and needs macOS 27 or Linux, see [`docs/TEST_CACHE.md`](docs/TEST_CACHE.md).
 - `chugun q def src/lib.rs:10:5` and `chugun q refs` answer "where is this defined" and "who uses it" from the compiler's own data. Both need the extra `chugun-rx` binary, see [`docs/CHUGUN_RX.md`](docs/CHUGUN_RX.md).
 
 ## Working on chugun

@@ -17,9 +17,45 @@ use std::process::{Command, Output};
 use std::sync::mpsc;
 use std::thread;
 
-use crate::Rules;
 use crate::filter;
-use crate::rules::Access;
+use crate::{Rules, WRITE_LITERALS};
+
+/// The kind of access that a system call makes to a path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Access {
+    Read,
+    Write,
+    /// A metadata read or an existence check.
+    Exists,
+    /// An open of a directory to read its entries.
+    List,
+    Exec,
+}
+
+/// Whether the fence lets a process make `access` to the absolute, resolved `path`.
+fn allows(rules: &Rules, path: &Path, access: Access) -> bool {
+    if rules.denied_trees.iter().any(|t| path.starts_with(t))
+        || rules.denied_files.iter().any(|f| path == f)
+    {
+        return false;
+    }
+    let writable = rules.write_trees.iter().any(|t| path.starts_with(t))
+        || WRITE_LITERALS.iter().any(|l| path == Path::new(l));
+    let granted = writable
+        || rules.read_literals.iter().any(|l| path == l)
+        || rules.read_trees.iter().any(|t| path.starts_with(t));
+    // Another program reads files of its own.
+    let readable = granted || !rules.deny_fork;
+    match access {
+        Access::Exec => path == rules.exec || !rules.deny_fork,
+        Access::Write => writable,
+        Access::Read => readable,
+        Access::List => writable || (readable && rules.listing),
+        Access::Exists => {
+            granted || !rules.deny_existence || rules.exist_literals.iter().any(|l| path == l)
+        }
+    }
+}
 
 const PATH_MAX: usize = 4096;
 const POLL_MS: i32 = 50;
@@ -32,24 +68,21 @@ struct PathCall {
     access: Access,
 }
 
-/// The path system calls of `x86_64` and the argument that holds each path. Descriptor calls
-/// such as `read` and `fstat` stay in the kernel.
-const PATH_CALLS: &[PathCall] = &[
-    call(libc::SYS_open, None, 0, Access::Read),
+/// The path system calls and the argument that holds each path. Descriptor calls such as `read`
+/// and `fstat` stay in the kernel.
+fn path_calls() -> impl Iterator<Item = &'static PathCall> {
+    COMMON_CALLS.iter().chain(OLD_CALLS)
+}
+
+const COMMON_CALLS: &[PathCall] = &[
     call(libc::SYS_openat, Some(0), 1, Access::Read),
     call(libc::SYS_openat2, Some(0), 1, Access::Read),
-    call(libc::SYS_creat, None, 0, Access::Write),
     call(libc::SYS_execve, None, 0, Access::Exec),
     call(libc::SYS_execveat, Some(0), 1, Access::Exec),
-    call(libc::SYS_stat, None, 0, Access::Exists),
-    call(libc::SYS_lstat, None, 0, Access::Exists),
     call(libc::SYS_newfstatat, Some(0), 1, Access::Exists),
     call(libc::SYS_statx, Some(0), 1, Access::Exists),
-    call(libc::SYS_statfs, None, 0, Access::Exists),
-    call(libc::SYS_access, None, 0, Access::Exists),
     call(libc::SYS_faccessat, Some(0), 1, Access::Exists),
     call(libc::SYS_faccessat2, Some(0), 1, Access::Exists),
-    call(libc::SYS_readlink, None, 0, Access::Exists),
     call(libc::SYS_readlinkat, Some(0), 1, Access::Exists),
     call(libc::SYS_getxattr, None, 0, Access::Exists),
     call(libc::SYS_lgetxattr, None, 0, Access::Exists),
@@ -58,39 +91,52 @@ const PATH_CALLS: &[PathCall] = &[
     call(libc::SYS_chdir, None, 0, Access::Exists),
     call(libc::SYS_inotify_add_watch, None, 1, Access::Exists),
     call(libc::SYS_truncate, None, 0, Access::Write),
-    call(libc::SYS_mkdir, None, 0, Access::Write),
     call(libc::SYS_mkdirat, Some(0), 1, Access::Write),
-    call(libc::SYS_rmdir, None, 0, Access::Write),
-    call(libc::SYS_unlink, None, 0, Access::Write),
     call(libc::SYS_unlinkat, Some(0), 1, Access::Write),
-    call(libc::SYS_rename, None, 0, Access::Write),
-    call(libc::SYS_rename, None, 1, Access::Write),
     call(libc::SYS_renameat, Some(0), 1, Access::Write),
     call(libc::SYS_renameat, Some(2), 3, Access::Write),
     call(libc::SYS_renameat2, Some(0), 1, Access::Write),
     call(libc::SYS_renameat2, Some(2), 3, Access::Write),
-    call(libc::SYS_link, None, 0, Access::Write),
-    call(libc::SYS_link, None, 1, Access::Write),
     call(libc::SYS_linkat, Some(0), 1, Access::Write),
     call(libc::SYS_linkat, Some(2), 3, Access::Write),
-    call(libc::SYS_symlink, None, 1, Access::Write),
     call(libc::SYS_symlinkat, Some(1), 2, Access::Write),
     call(libc::SYS_setxattr, None, 0, Access::Write),
     call(libc::SYS_lsetxattr, None, 0, Access::Write),
     call(libc::SYS_removexattr, None, 0, Access::Write),
     call(libc::SYS_lremovexattr, None, 0, Access::Write),
+    call(libc::SYS_utimensat, Some(0), 1, Access::Write),
+    call(libc::SYS_fchmodat, Some(0), 1, Access::Write),
+    call(libc::SYS_fchownat, Some(0), 1, Access::Write),
+    call(libc::SYS_mknodat, Some(0), 1, Access::Write),
+];
+
+/// Calls that later architectures do not have.
+#[cfg(target_arch = "x86_64")]
+const OLD_CALLS: &[PathCall] = &[
+    call(libc::SYS_open, None, 0, Access::Read),
+    call(libc::SYS_creat, None, 0, Access::Write),
+    call(libc::SYS_stat, None, 0, Access::Exists),
+    call(libc::SYS_lstat, None, 0, Access::Exists),
+    call(libc::SYS_access, None, 0, Access::Exists),
+    call(libc::SYS_readlink, None, 0, Access::Exists),
+    call(libc::SYS_mkdir, None, 0, Access::Write),
+    call(libc::SYS_rmdir, None, 0, Access::Write),
+    call(libc::SYS_unlink, None, 0, Access::Write),
+    call(libc::SYS_rename, None, 0, Access::Write),
+    call(libc::SYS_rename, None, 1, Access::Write),
+    call(libc::SYS_link, None, 0, Access::Write),
+    call(libc::SYS_link, None, 1, Access::Write),
+    call(libc::SYS_symlink, None, 1, Access::Write),
     call(libc::SYS_utime, None, 0, Access::Write),
     call(libc::SYS_utimes, None, 0, Access::Write),
     call(libc::SYS_futimesat, Some(0), 1, Access::Write),
-    call(libc::SYS_utimensat, Some(0), 1, Access::Write),
     call(libc::SYS_chmod, None, 0, Access::Write),
-    call(libc::SYS_fchmodat, Some(0), 1, Access::Write),
     call(libc::SYS_chown, None, 0, Access::Write),
     call(libc::SYS_lchown, None, 0, Access::Write),
-    call(libc::SYS_fchownat, Some(0), 1, Access::Write),
     call(libc::SYS_mknod, None, 0, Access::Write),
-    call(libc::SYS_mknodat, Some(0), 1, Access::Write),
 ];
+#[cfg(target_arch = "aarch64")]
+const OLD_CALLS: &[PathCall] = &[];
 
 /// Calls that reach a file without a path that the supervisor can see. `clone3` keeps its
 /// flags in memory, so the filter cannot tell a thread from a fork; the C library then uses
@@ -101,6 +147,22 @@ const REFUSED: &[i64] = &[
     libc::SYS_name_to_handle_at,
     libc::SYS_open_by_handle_at,
     libc::SYS_fanotify_init,
+];
+
+/// Calls whose answer is no input that a key holds: the free space of a volume, the memory and the
+/// host name of the machine, another process and the network.
+const KILLED: &[i64] = &[
+    libc::SYS_statfs,
+    libc::SYS_fstatfs,
+    libc::SYS_sysinfo,
+    libc::SYS_uname,
+    libc::SYS_socket,
+    libc::SYS_shmget,
+    libc::SYS_semget,
+    libc::SYS_msgget,
+    libc::SYS_mq_open,
+    libc::SYS_ptrace,
+    libc::SYS_process_vm_readv,
 ];
 
 const fn call(nr: i64, dirfd: Option<usize>, path: usize, access: Access) -> PathCall {
@@ -116,7 +178,7 @@ const fn call(nr: i64, dirfd: Option<usize>, path: usize, access: Access) -> Pat
 /// supervisor, refuses a call that hides a path, and kills a fork.
 fn program(deny_fork: bool) -> Vec<libc::sock_filter> {
     let mut p = filter::start();
-    let mut notify: Vec<i64> = PATH_CALLS.iter().map(|c| c.nr).collect();
+    let mut notify: Vec<i64> = path_calls().map(|c| c.nr).collect();
     notify.sort_unstable();
     notify.dedup();
     for n in notify {
@@ -126,6 +188,9 @@ fn program(deny_fork: bool) -> Vec<libc::sock_filter> {
         filter::answer(&mut p, n, filter::NOT_SUPPORTED);
     }
     if deny_fork {
+        for &n in KILLED {
+            filter::answer(&mut p, n, filter::KILL);
+        }
         filter::kill_forks(&mut p);
     }
     filter::allow_the_rest(&mut p);
@@ -357,7 +422,7 @@ fn still_valid(fd: RawFd, id: u64) -> bool {
 
 fn decide(fd: RawFd, req: &libc::seccomp_notif, rules: &Rules) -> bool {
     let nr = i64::from(req.data.nr);
-    for c in PATH_CALLS.iter().filter(|c| c.nr == nr) {
+    for c in path_calls().filter(|c| c.nr == nr) {
         let Some(path) = call_path(req, *c) else {
             return false;
         };
@@ -372,7 +437,7 @@ fn decide(fd: RawFd, req: &libc::seccomp_notif, rules: &Rules) -> bool {
         if path.starts_with(&own) && matches!(access, Access::Read | Access::Exists) {
             continue;
         }
-        if !rules.allows(&path, access) {
+        if !allows(rules, &path, access) {
             return false;
         }
     }
@@ -383,6 +448,7 @@ fn decide(fd: RawFd, req: &libc::seccomp_notif, rules: &Rules) -> bool {
 /// other open reads. The flags of `openat2` are in memory, so it counts as a write.
 fn effective_access(req: &libc::seccomp_notif, c: PathCall) -> Access {
     let flags = match c.nr {
+        #[cfg(target_arch = "x86_64")]
         libc::SYS_open => req.data.args[1],
         libc::SYS_openat => req.data.args[2],
         libc::SYS_openat2 => return Access::Write,
@@ -398,18 +464,24 @@ fn effective_access(req: &libc::seccomp_notif, c: PathCall) -> Access {
     }
 }
 
-/// The target of a path call: a descriptor form with an empty path, or a resolved path.
+/// The target of a path call: a resolved path, or none. A call with an empty path asks about a
+/// descriptor, and a call without a path, which the standard library of Rust makes to find out
+/// whether the kernel has the call, fails.
 enum Target {
-    Descriptor,
+    Nothing,
     Path(PathBuf),
 }
 
 /// The target of the call, or `None` when the path cannot be read.
 fn call_path(req: &libc::seccomp_notif, c: PathCall) -> Option<Target> {
     let pid = req.pid;
-    let raw = read_string(pid, *req.data.args.get(c.path)?)?;
+    let address = *req.data.args.get(c.path)?;
+    if address == 0 {
+        return Some(Target::Nothing);
+    }
+    let raw = read_string(pid, address)?;
     if raw.is_empty() {
-        return Some(Target::Descriptor);
+        return Some(Target::Nothing);
     }
     let path = PathBuf::from(OsString::from_vec(raw));
     if path.is_absolute() {
