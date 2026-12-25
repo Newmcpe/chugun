@@ -2,6 +2,8 @@ mod cargo_cmd;
 mod cargo_config;
 mod mcrs_lint;
 mod setup;
+#[cfg(target_os = "linux")]
+mod volume;
 
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -14,6 +16,7 @@ Usage: chugun <command>
 Commands:
   init       Make each Cargo build of this user go through chugun
   doctor     Test that chugun works here
+  volume     Put the store and the build directories on btrfs (Linux on ext4)
   status     Print hit and miss counts, slot use and waits
   check      Run cargo check with chugun as the rustc wrapper
   clippy     Run cargo clippy with chugun as the rustc wrapper
@@ -56,6 +59,8 @@ fn main() -> ExitCode {
         }
         Some("init") => setup::init(rest),
         Some("doctor") => setup::doctor(rest),
+        #[cfg(target_os = "linux")]
+        Some("volume") => volume::main(rest),
         Some("status") => chugun_action::coord::status::main(),
         Some(sub @ ("check" | "clippy")) => cargo_cmd::run(sub, rest),
         Some("explain") => chugun_rustc::explain_main(rest),

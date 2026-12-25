@@ -1,4 +1,4 @@
-//! The setting `build.rustc-wrapper` in the configuration files of Cargo.
+//! The settings of the table `build` in the configuration files of Cargo.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -7,6 +7,9 @@ use chugun_action::error::{Context, Error, Result};
 use chugun_action::files::{present, read_if_present};
 use chugun_store::os;
 use toml_edit::{DocumentMut, Item, Table, value};
+
+pub const WRAPPER: &str = "rustc-wrapper";
+pub const BUILD_DIR: &str = "build-dir";
 
 /// The file of a `.cargo` directory. Cargo reads the name without an extension first.
 fn file_in(dir: &Path) -> PathBuf {
@@ -52,31 +55,31 @@ fn read(file: &Path) -> Result<DocumentMut> {
     parsed.map_err(|e| Error::new(format!("{}: {e}", file.display())))
 }
 
-fn wrapper_in(document: &DocumentMut) -> Option<&str> {
-    document.get("build")?.get("rustc-wrapper")?.as_str()
+fn setting_in<'a>(document: &'a DocumentMut, name: &str) -> Option<&'a str> {
+    document.get("build")?.get(name)?.as_str()
 }
 
-/// The wrapper that the file sets.
+/// The text that the file gives `name`.
 ///
 /// # Errors
 /// Returns an error when the file exists and is not TOML that chugun can read.
-pub fn wrapper(file: &Path) -> Result<Option<String>> {
-    Ok(wrapper_in(&read(file)?).map(str::to_owned))
+pub fn setting(file: &Path, name: &str) -> Result<Option<String>> {
+    Ok(setting_in(&read(file)?, name).map(str::to_owned))
 }
 
-/// Sets the wrapper, or removes it for `None`. The rest of the file keeps its text.
+/// Sets `name`, or removes it for `None`. The rest of the file keeps its text.
 ///
 /// # Errors
 /// Returns an error when the file cannot be read or replaced. It then stays as it was.
-pub fn set_wrapper(file: &Path, wrapper: Option<&str>) -> Result<()> {
+pub fn set(file: &Path, name: &str, text: Option<&str>) -> Result<()> {
     let mut document = read(file)?;
     let build = document.entry("build").or_insert(Item::Table(Table::new()));
     let build = build
         .as_table_like_mut()
         .ok_or_else(|| Error::new(format!("{}: `build` is not a table", file.display())))?;
-    match wrapper {
-        Some(path) => build.insert("rustc-wrapper", value(path)),
-        None => build.remove("rustc-wrapper"),
+    match text {
+        Some(text) => build.insert(name, value(text)),
+        None => build.remove(name),
     };
     if build.is_empty() {
         document.remove("build");

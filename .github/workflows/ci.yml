@@ -90,6 +90,9 @@ jobs:
         run: cargo nextest run --workspace --locked --no-fail-fast
 
       # The runner has ext4, which cannot compress a file.
+      - name: Test of the volume on ext4
+        run: CHUGUN_TEST_VOLUME=1 cargo nextest run --locked -p chugun --test volume
+
       - name: Tests on btrfs
         run: |
           truncate -s 8G "$RUNNER_TEMP/btrfs"

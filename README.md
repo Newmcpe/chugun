@@ -120,11 +120,32 @@ compress = true   # false turns compression off
 
 `chugun sweep --report target` shows how much space outdated build files of your crates take inside `target/`. Add `--delete` in place of `--report` to remove them.
 
+## File systems
+
+The second build is fast everywhere. The disk space you save depends on the file system of your worktrees:
+
+| File system | Worktrees share files | `target/` is compressed |
+|---|---|---|
+| APFS (macOS) | yes | yes |
+| btrfs | yes | yes |
+| XFS | yes | no |
+| ext4 (Ubuntu, Debian) | no | no |
+| NTFS | no | yes |
+| ReFS (Windows Dev Drive) | yes | no |
+
+If you are on ext4, run this once:
+
+```bash
+chugun volume
+```
+
+It creates a btrfs volume inside a file in `~/.local/share/chugun`, mounts it now and at every boot, and points the store and Cargo's `build-dir` at it. You need btrfs-progs, Cargo 1.91 or later, and your sudo password for the mount. Your worktrees stay where they are, and the finished programs still land in `target/`. For two worktrees of ripgrep this took the disk use from 2.2 GB to 0.6 GB. `chugun volume --remove` undoes it.
+
 ## Limits
 
-chugun is young and mostly used on macOS. On Linux it needs glibc to watch macros and to cache executables. It compresses `target/` there only on btrfs. ext4 has no clones and no compression, so every worktree takes its full space and only the store shrinks. [`docs/COMPACT.md`](docs/COMPACT.md) shows how to keep your worktrees on btrfs inside a file.
+chugun is young and mostly used on macOS. On Linux it needs glibc to watch macros and to cache executables.
 
-On Windows it works with the MSVC toolchain. It can't watch macros there, so a crate stays uncached when one of its macros reads files or variables. NTFS has no clones, so every worktree takes its own space until chugun compresses it. A Dev Drive has clones but no compression.
+On Windows it works with the MSVC toolchain. It can't watch macros there, so a crate stays uncached when one of its macros reads files or variables.
 
 The cache is local. To share builds between machines or with CI, use sccache.
 

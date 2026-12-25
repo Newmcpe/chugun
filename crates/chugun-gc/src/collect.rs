@@ -9,8 +9,7 @@ use chugun_action::error::{Context, Result};
 use chugun_action::files::present;
 use chugun_action::record::{ActionCache, Record, Scan};
 use chugun_action::worktree::{Held, Manifests, older};
-use chugun_store::os;
-use chugun_store::{ContentKey, Store, Verify};
+use chugun_store::{ContentKey, Store, Verify, volume};
 
 use crate::plan::{self, Cap, Entry, Holder, Inputs, LastUse, Need, Reason};
 use crate::report::{CapReport, Kind, Report};
@@ -207,7 +206,7 @@ impl Run {
             .map(|(_, size)| size)
             .sum();
         let usage = self.report.store_before.physical.saturating_sub(unnamed);
-        let free = os::free_bytes(self.store.root())
+        let free = volume::free_bytes(self.store.root())
             .context(self.store.root().display())?
             .saturating_add(unnamed);
         let need = Need {

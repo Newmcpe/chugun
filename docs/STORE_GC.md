@@ -26,7 +26,7 @@ The file is `$XDG_CONFIG_HOME/chugun/config.toml`, or `~/.config/chugun/config.t
 | `compress` | `true` | Compress the store and the target directories in the background, see `docs/COMPACT.md`. |
 | `keep_days` | `3` | Days that a record stays after its last use, or after an edit replaced it. |
 | `cap_gb` | `100` | The size limit of the store in GiB. `CHUGUN_STORE_CAP_GB` replaces it. |
-| `floor_gb` | `20` | The free space of the volume in GiB. `CHUGUN_STORE_FLOOR_GB` replaces it. |
+| `floor_gb` | `20` | The free space of the volume in GiB. For a volume of `chugun volume`, the free space of its disk counts too. `CHUGUN_STORE_FLOOR_GB` replaces it. |
 
 An unknown field or a bad value is an error, and nothing is collected.
 
@@ -36,6 +36,7 @@ An unknown field or a bad value is an error, and nothing is collected.
 - After a hit or a publish, the wrapper appends a line with the time, the `K2` of the record, and the dep-info file of the unit. A unit that stays out of the store, such as an edit of an incremental unit, gets a line without a record.
 - The last line of a unit holds its record while the dep-info file exists. So a removed worktree, `cargo clean` and `chugun sweep` release the records.
 - The line before it holds its record for `keep_days` after the change. A switch back to the earlier source then hits. An executable that a newer record of its group replaces goes at once, because no other compile reads it.
+- On a volume of `chugun volume` (`docs/COMPACT.md`), a collection that deletes first removes the build directories of workspaces that are gone.
 - A collection drops the lines that hold nothing any more.
 - A lease is a live session lease of the coordinator (`docs/COORDINATOR.md`). A leased key is always held. The lease ends after the manifest line is written.
 - A session can also lease a path with `Lease::hold_path`. A collection and `chugun sweep --delete` leave a leased path, and everything under it, alone.

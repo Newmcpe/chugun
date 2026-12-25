@@ -6,6 +6,10 @@ All notable changes to `chugun` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `chugun volume` for Linux on ext4. It puts the store and the build directories of Cargo on a btrfs volume in a file, so worktrees share files there and chugun compresses them. `chugun init` and `chugun doctor` tell about it on ext4.
+
 ### Fixed
 
 - On Linux, chugun did not cache a crate that uses a proc macro linked with mold 3, because it took the names of functions that mold had removed for calls.
