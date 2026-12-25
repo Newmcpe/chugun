@@ -6,6 +6,8 @@ All notable changes to `chugun` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
 ### Added
 
 - chugun runs on Windows with the MSVC toolchain. It caches libraries, executables, tests, build scripts, proc macros and `cargo clippy`, and an edited crate in a new worktree starts from the incremental state of another worktree.
@@ -102,7 +104,8 @@ All notable changes to `chugun` are documented here. The format follows
 - A `Cargo.toml` that chugun cannot read stops the publish of a unit that loads a package-class macro through a dependency.
 - `chugun test` reports a contradicted result that it cannot delete.
 
-[unreleased]: https://github.com/PfauLabs/chugun/compare/v0.3.0...HEAD
+[unreleased]: https://github.com/PfauLabs/chugun/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/PfauLabs/chugun/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/PfauLabs/chugun/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/PfauLabs/chugun/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/PfauLabs/chugun/compare/v0.1.0...v0.2.0
