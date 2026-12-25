@@ -21,7 +21,9 @@ pub const SOURCES: &[&str] = &[
     "chugun-rustc/src/incremental/seed.rs",
     "chugun-rustc/src/key.rs",
     "chugun-rustc/src/lineage.rs",
-    "chugun-rustc/src/link.rs",
+    "chugun-rustc/src/link/gnu.rs",
+    "chugun-rustc/src/link/ld64.rs",
+    "chugun-rustc/src/link/mod.rs",
     "chugun-rustc/src/link_report.rs",
     "chugun-rustc/src/loader.rs",
     "chugun-rustc/src/macros/allowlist.rs",
@@ -33,9 +35,12 @@ pub const SOURCES: &[&str] = &[
     "chugun-rustc/src/policy.rs",
     "chugun-rustc/src/publish.rs",
     "chugun-rustc/src/call/toolchain.rs",
+    "chugun-watch/src/elf.rs",
     "chugun-watch/src/imports.rs",
     "chugun-watch/src/lib.rs",
-    "chugun-watch/src/watch.c",
+    "chugun-watch/src/line.h",
+    "chugun-watch/src/linux.c",
+    "chugun-watch/src/macos.c",
 ];
 
 fn hash_file(hasher: &mut Sha256, name: &str, path: &Path) -> io::Result<()> {

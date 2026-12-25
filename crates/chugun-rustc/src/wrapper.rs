@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
+use std::io::Read as _;
 use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -29,7 +31,7 @@ use crate::gather::{self, Gather, Gathered};
 use crate::incremental::State;
 use crate::key::{self, DriverKey, DriverKind};
 use crate::lineage::{Dependency, Lineage};
-use crate::link::{self, LinkInput};
+use crate::link::{self, LinkInput, Linkers};
 use crate::link_report::Scratch;
 use crate::macros::observe;
 use crate::manifest;
@@ -153,7 +155,7 @@ fn proc_macro_args(rustc: &OsString, rest: &[OsString]) -> Option<Vec<OsString>>
     spellings.extend(pwd_alias(&cwd));
     let target = target_root(&out_dir);
     let mut flags = mode.flags(&spellings, target.as_deref());
-    if toolchain.host.ends_with("-apple-darwin") {
+    if Linkers::of(&toolchain.host) == Some(Linkers::Ld64) {
         let file = call.file_name()?;
         flags.extend(macro_link_flags(
             target.as_deref().unwrap_or(&out_dir),
@@ -184,9 +186,7 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
     let services = Services::open().map_err(internal(Stage::Setup))?;
     let toolchain = Toolchain::probe(rustc, &unit.crate_name.to_string(), &services.probe_dir())
         .map_err(internal(Stage::Setup))?;
-    let cwd = std::env::current_dir()
-        .context("current directory")
-        .map_err(internal(Stage::Setup))?;
+    let cwd = working_directory()?;
     let cargo_home = cargo_home();
     let out_dir = absolute(&cwd, &unit.out_dir);
     let path_mode = PathMode::choose(&unit.opts, &unit.input, &cwd, cargo_home.as_deref());
@@ -270,6 +270,7 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
         k1,
         allowlist: &allowlist,
         gathered,
+        link: link.as_ref(),
         driver: call.driver,
         clippy_conf: setup.clippy_conf,
         workspace_driver: setup.declared.is_some(),
@@ -278,6 +279,12 @@ fn attempt(call: &Call<'_>) -> std::result::Result<Outcome, Fallback> {
     let outcome = run_and_publish(&session, rustc, rest, &prepared).map_err(internal(Stage::Setup));
     release(slot, flight);
     outcome
+}
+
+fn working_directory() -> std::result::Result<PathBuf, Fallback> {
+    std::env::current_dir()
+        .context("current directory")
+        .map_err(internal(Stage::Setup))
 }
 
 fn report_hit(s: &Session<'_>, rest: &[OsString], k1: &K1, known: &[(PathBuf, Digest)]) {
@@ -341,6 +348,7 @@ struct Prepared<'a> {
     k1: chugun_action::digest::K1,
     allowlist: &'a Allowlist,
     gathered: Gathered,
+    link: Option<&'a LinkInput>,
     driver: Option<&'a OsString>,
     clippy_conf: Option<Digest>,
     workspace_driver: bool,
@@ -356,6 +364,8 @@ fn injected_args(s: &Session<'_>) -> Vec<OsString> {
         spellings.extend(pwd_alias(s.cwd));
         s.path_mode.flags(&spellings, target)
     };
+    // Only the linker of macOS writes these paths.
+    let target = target.filter(|_| Linkers::of(&s.toolchain.host) == Some(Linkers::Ld64));
     match (s.unit.kind, target) {
         (UnitKind::Executable { .. }, Some(target)) => flags.push(oso_prefix(target)),
         (UnitKind::ProcMacro, Some(target)) => {
@@ -380,9 +390,9 @@ fn cwd_remap(
 }
 
 /// The arguments of the compile after the path of rustc.
-fn compile_args(s: &Session<'_>, rest: &[OsString], scratch: Option<&Scratch>) -> Vec<OsString> {
+fn compile_args(s: &Session<'_>, rest: &[OsString], report: Option<OsString>) -> Vec<OsString> {
     let mut args = injected_args(s);
-    args.extend(scratch.map(Scratch::flag));
+    args.extend(report);
     args.extend(
         s.portable_out_dir()
             .map_or_else(|| rest.to_vec(), |dir| args::with_out_dir(rest, dir)),
@@ -742,12 +752,12 @@ fn run_and_publish(
         snapshot.record(file);
     }
     let mut run_args: Vec<OsString> = p.driver.map(|_| rustc.clone()).into_iter().collect();
-    let scratch = s
-        .unit
-        .is_linked()
-        .then(|| Scratch::create(&s.services.root))
+    let scratch = p
+        .link
+        .map(|link| Ok::<_, Error>((Scratch::create(&s.services.root)?, link)))
         .transpose()?;
-    run_args.extend(compile_args(s, rest, scratch.as_ref()));
+    let report = scratch.as_ref().map(|(file, link)| file.flag(link.linkers));
+    run_args.extend(compile_args(s, rest, report));
     let run_start = Nanos::now();
     let program = p.driver.unwrap_or(rustc);
     let clippy = p.driver.filter(|_| !p.workspace_driver);
@@ -759,7 +769,7 @@ fn run_and_publish(
         let (stdin, slot) = (stdin_of(p)?, p.slot.handover()?);
         run::tee(program, &run_args, env, stdin, slot, &before_line).context("start rustc")
     };
-    let watch = watch(s)?;
+    let watch = watch(s, program)?;
     let is_first = s.incremental.as_ref().is_none_or(State::is_first);
     let run = run_with_state(s, p.audited.is_none(), &mut |env| {
         let Some(driver) = fenced else {
@@ -768,8 +778,7 @@ fn run_and_publish(
         let run = run_watched(watch.as_ref(), env, |env| {
             let fenced = sandbox::wrap(driver, &run_args, env);
             let (stdin, slot) = (stdin_of(p)?, p.slot.handover()?);
-            run::capture(&fenced.program, &fenced.args, &fenced.env, stdin, slot)
-                .context("start clippy-driver")
+            fenced.run(stdin, slot).context("start clippy-driver")
         })?;
         if run.code.is_none() {
             unpublished = Some(Unpublished::ClippyForked);
@@ -829,7 +838,7 @@ fn run_and_publish(
         dependencies: &p.gathered.dependencies,
         dylibs: &p.gathered.dylibs,
         watched: watch.as_ref().and_then(Watch::events),
-        link_report: scratch.as_ref().map(Scratch::path),
+        link: scratch.as_ref().map(|(file, link)| (file.path(), *link)),
         clippy_conf: p.clippy_conf,
         rustc_dep_info: rustc_dep_info.as_deref(),
     };
@@ -854,13 +863,24 @@ fn run_watched(
 }
 
 /// Watches the macros of a unit that can load one.
-fn watch(s: &Session<'_>) -> Result<Option<Watch>> {
-    let off = std::env::var_os("CHUGUN_WATCH").is_some_and(|v| v == "off");
+///
+/// With System Integrity Protection off, macOS passes the library on to the system tools that a
+/// script starts, and each one stops, because the library is not built for `arm64e`. With the
+/// protection on, the library gets lost in a script. So a script gets no library.
+fn watch(s: &Session<'_>, program: &OsString) -> Result<Option<Watch>> {
+    let off = std::env::var_os("CHUGUN_WATCH").is_some_and(|v| v == "off")
+        || (cfg!(target_os = "macos") && is_script(Path::new(program)));
     if off || s.unit.externs.iter().all(|e| e.path.is_none()) {
         return Ok(None);
     }
     let root = &s.services.root;
     Watch::prepare(root, &s.toolchain.sysroot, &s.toolchain.host).context("watch the macros")
+}
+
+fn is_script(program: &Path) -> bool {
+    let mut head = [0u8; 2];
+    let read = File::open(program).and_then(|mut file| file.read_exact(&mut head));
+    read.is_ok() && head == *b"#!"
 }
 
 fn is_metadata_notice(line: &[u8]) -> bool {
