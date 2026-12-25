@@ -6,6 +6,8 @@ All notable changes to `chugun` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-25
+
 ### Fixed
 
 - On Linux on x86-64 with glibc older than 2.36, such as Ubuntu 22.04, `cargo clippy` failed with `error finding Clippy's configuration file`, and a build with `sqlx::migrate!` failed with `error canonicalizing migration directory`.
@@ -121,7 +123,8 @@ All notable changes to `chugun` are documented here. The format follows
 - A `Cargo.toml` that chugun cannot read stops the publish of a unit that loads a package-class macro through a dependency.
 - `chugun test` reports a contradicted result that it cannot delete.
 
-[unreleased]: https://github.com/PfauLabs/chugun/compare/v0.4.1...HEAD
+[unreleased]: https://github.com/PfauLabs/chugun/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/PfauLabs/chugun/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/PfauLabs/chugun/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/PfauLabs/chugun/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/PfauLabs/chugun/compare/v0.2.1...v0.3.0
