@@ -29,6 +29,7 @@ Two fresh worktrees of one commit, `cargo test --no-run` in the first and then i
 | `BurntSushi/ripgrep` | 4.2 s | **1.0 s** | 774 MB | **166 MB** |
 | `helix-editor/helix` | 32 s | **4.1 s** | 6.5 GB | **1.1 GB** |
 | `astral-sh/uv` | 74 s | **54 s** | 18.8 GB | **5.4 GB** |
+| `PfauLabs/mcrs` | 242 s | **22 s** | 14.5 GB | **3.0 GB** |
 
 Times are the median of three runs on an 18-core Apple M5 Pro with Rust 1.100.1, and a single run can be off by half. Disk is what both `target/` directories take together. For chugun it includes the store, after the background compression has run.
 
