@@ -10,6 +10,14 @@ All notable changes to `chugun` are documented here. The format follows
 
 - chugun caches crates that use the derive macros of borsh (1.5.7 to 1.9.0) on macOS and Linux. Most crates of a Solana project depend on them.
 
+### Fixed
+
+- On Windows, `chugun mcrs-lint install` wrote an sh script, which Cargo cannot run. It now writes `rustc-wrapper.exe`, which builds and runs the lint driver as the script does.
+- On Windows, a `workspace-wrapper` entry of `chugun.toml` now finds a script that it names without `.exe`, so one file serves Unix and Windows.
+- On Windows, `chugun spec cancel` did not end a process of a pre-run whose parent had already ended. A pre-run is now in a job object, and a cancel ends the job.
+- On Windows, chugun started pre-runs also when all CPUs were busy, because it did not measure the load.
+- On Windows, a link with `-C link-arg=/PDBALTPATH:...` was not cached. This argument reads no file, so chugun now caches such a link.
+
 ## [0.4.2] - 2026-12-25
 
 ### Fixed
