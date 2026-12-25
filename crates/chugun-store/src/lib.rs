@@ -5,6 +5,7 @@ mod key;
 pub mod os;
 mod pack;
 mod store;
+pub mod volume;
 
 pub use clone::{clone_file, has_clones, share_file};
 pub use error::StoreError;

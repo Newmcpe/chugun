@@ -73,13 +73,22 @@ ext4 and XFS cannot compress a file that programs then read as before. There, th
 - The work on one object holds the shared store lock, so the collector cannot delete the object in between.
 - An older chugun does not find a packed object. For it, the record is a miss.
 
-To get clones and compression on a machine with ext4, put the worktrees and the store on a btrfs volume. A file can hold one:
+## A volume on ext4
 
-```sh
-truncate -s 200G ~/work.btrfs    # takes only the space that is in use
-mkfs.btrfs ~/work.btrfs
-sudo mkdir -p /mnt/work
-sudo mount -o loop,noatime ~/work.btrfs /mnt/work
-sudo chown "$USER" /mnt/work
-export CHUGUN_STORE=/mnt/work/chugun
-```
+`chugun volume` gives a machine with ext4 the clones and the compression of btrfs. `chugun init` and `chugun doctor` name the command there. It makes these things:
+
+- `~/.local/share/chugun/volume.btrfs` (or below `XDG_DATA_HOME`): a sparse file with a btrfs. Its size is nine tenths of the free space, and it takes only the space that is in use.
+- `~/.local/share/chugun/volume`: the mount point, with the directories `store` and `build`. A line in `/etc/fstab` mounts it at each start. The option `discard` gives the space of deleted files back to ext4 at once. With `discard=async`, most of the space that a compression frees did not come back.
+- A link to `store` in the place of the store. The old store goes, because its objects are packed for ext4 and would share no space.
+- `build.build-dir` in the Cargo configuration of the user, with the value `<volume>/build/{workspace-root}/.chugun-build`. Cargo then puts there all but the finished programs, which stay in `target`.
+
+These rules hold:
+
+- The command changes `/etc/fstab` only after the mount worked, and through a rename. When a step fails, it deletes the file and changes no setting.
+- Without the mount, the directories `store` and `build` on ext4 below the mount point stand in. Builds work, and `chugun doctor` tells about it.
+- The path of a build directory holds the path of its workspace. A collection deletes the build directories of workspaces that are gone, so `git worktree remove` frees the space at the next collection.
+- The free space that `floor_gb` keeps is the smaller one of the volume and of ext4.
+- `chugun sweep` needs the path of the build directory: `~/.local/share/chugun/volume/build/<workspace>/.chugun-build`.
+- `chugun volume --remove` deletes the volume with the store and the build directories, and undoes each change.
+
+Two worktrees of ripgrep with all tests took 2217 MB with Cargo on ext4. With the volume they took 363 MB in the file and 274 MB of programs in `target`.

@@ -9,8 +9,9 @@ use chugun_action::files::read_if_present;
 use chugun_action::services::store_root;
 use chugun_store::os;
 use chugun_store::os::Stat;
+use chugun_store::volume::{Volume, is_on_ext4};
 
-use crate::cargo_config;
+use crate::cargo_config::{self, BUILD_DIR, WRAPPER};
 
 const INIT_HELP: &str = "\
 Usage: chugun init [--remove]
@@ -43,12 +44,12 @@ pub fn doctor(args: &[String]) -> ExitCode {
     report("doctor", examine())
 }
 
-fn usage(help: &str) -> ExitCode {
+pub fn usage(help: &str) -> ExitCode {
     eprint!("{help}");
     ExitCode::from(2)
 }
 
-fn report(command: &str, done: Result<String>) -> ExitCode {
+pub fn report(command: &str, done: Result<String>) -> ExitCode {
     match done {
         Ok(text) => {
             println!("{text}");
@@ -83,9 +84,9 @@ fn add() -> Result<String> {
         .to_str()
         .ok_or_else(|| Error::new("the path of chugun is not UTF-8"))?;
     let file = cargo_config::of_user()?;
-    match cargo_config::wrapper(&file)? {
+    match cargo_config::setting(&file, WRAPPER)? {
         Some(now) if now == path => {
-            return Ok(format!("{} already uses {path}", file.display()));
+            return with_advice(format!("{} already uses {path}", file.display()));
         }
         Some(other) if !is_chugun(&other) => {
             return Err(Error::new(format!(
@@ -93,19 +94,42 @@ fn add() -> Result<String> {
                 file.display()
             )));
         }
-        _ => cargo_config::set_wrapper(&file, Some(path))?,
+        _ => cargo_config::set(&file, WRAPPER, Some(path))?,
     }
-    Ok(format!(
+    with_advice(format!(
         "{} now uses {path}\nRun `chugun doctor` to test it, or `chugun init --remove` to undo it.",
         file.display()
     ))
 }
 
+fn with_advice(text: String) -> Result<String> {
+    Ok(match advice(&store_root()?) {
+        Some(advice) => format!("{text}\n{advice}"),
+        None => text,
+    })
+}
+
+/// What a user on ext4 can do to save space.
+fn advice(store: &Path) -> Option<String> {
+    if !is_on_ext4(store) {
+        return None;
+    }
+    Some(match Volume::of_store(store) {
+        Some(volume) => format!(
+            "disk: the volume of chugun is not mounted. Run `sudo mount {}`",
+            volume.mount_point().display()
+        ),
+        None => "disk: ext4 cannot share or compress files, so each worktree takes its full space. \
+                 `chugun volume` puts the store and the build directories of Cargo on btrfs in a file"
+            .to_owned(),
+    })
+}
+
 fn remove() -> Result<String> {
     let file = cargo_config::of_user()?;
-    match cargo_config::wrapper(&file)? {
+    match cargo_config::setting(&file, WRAPPER)? {
         Some(now) if is_chugun(&now) => {
-            cargo_config::set_wrapper(&file, None)?;
+            cargo_config::set(&file, WRAPPER, None)?;
             Ok(format!("{} no longer uses {now}", file.display()))
         }
         _ => Ok(format!("{} does not use chugun", file.display())),
@@ -126,14 +150,17 @@ fn examine() -> Result<String> {
         let there = path.ancestors().find_map(|dir| Stat::of(dir).ok());
         there.map(|stat| stat.dev)
     };
-    lines.push(if device(&store) == device(&cwd) {
+    let builds = build_dir(&cwd)?;
+    lines.push(if device(&store) == device(&builds) {
         format!("store: {}", store.display())
     } else {
         format!(
-            "store: {} is on another volume than this directory, so files cannot share space",
-            store.display()
+            "store: {} is on another volume than {}, so files cannot share space",
+            store.display(),
+            builds.display()
         )
     });
+    lines.extend(advice(&store));
     lines.push(probe(&this_chugun()?)?);
     Ok(lines.join("\n"))
 }
@@ -149,7 +176,8 @@ fn active(cwd: &Path) -> Result<String> {
         if found.is_some() {
             break;
         }
-        found = cargo_config::wrapper(&file)?.map(|path| (path, file.display().to_string()));
+        found =
+            cargo_config::setting(&file, WRAPPER)?.map(|path| (path, file.display().to_string()));
     }
     Ok(match found {
         Some((path, place)) if path.is_empty() => format!("wrapper: none, {place} is empty"),
@@ -157,6 +185,17 @@ fn active(cwd: &Path) -> Result<String> {
         Some((path, place)) => format!("wrapper: {path} is not chugun, from {place}"),
         None => "wrapper: none. `chugun init` makes Cargo use chugun".to_owned(),
     })
+}
+
+/// Where Cargo puts what a build in `cwd` makes, as far as the setting names a directory.
+fn build_dir(cwd: &Path) -> Result<PathBuf> {
+    for file in cargo_config::for_build_in(cwd)? {
+        if let Some(dir) = cargo_config::setting(&file, BUILD_DIR)? {
+            let fixed = dir.split('{').next().unwrap_or_default();
+            return Ok(cwd.join(fixed));
+        }
+    }
+    Ok(cwd.to_path_buf())
 }
 
 /// A directory that goes away with the value.
@@ -189,6 +228,7 @@ fn probe(chugun: &Path) -> Result<String> {
             .env("CHUGUN_LOG_FILE", &log)
             .env_remove("CHUGUN_LOG")
             .env("CARGO_TARGET_DIR", package.join("target"))
+            .env("CARGO_BUILD_BUILD_DIR", package.join("target"))
             .output()
             .context("run cargo")?;
         if !out.status.success() {

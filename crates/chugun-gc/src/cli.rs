@@ -4,13 +4,16 @@ use std::process::ExitCode;
 use std::thread;
 use std::time::Duration;
 
+use chugun_action::error::{Context, Result};
 use chugun_action::log::{Event, Log};
 use chugun_action::run::in_background;
 use chugun_action::services::store_root;
 use chugun_compact::Saved;
+use chugun_store::volume::Volume;
 
 use crate::collect::{Options, collect};
 use crate::config::Config;
+use crate::report::Report;
 
 /// How often the compression looks at a directory that a build uses.
 const TRIES: u32 = 30;
@@ -75,7 +78,7 @@ pub fn main(args: &[String]) -> ExitCode {
         keep: config.keep(),
         cap: config.cap(),
     };
-    let result = store_root().and_then(|root| collect(&root, options));
+    let result = store_root().and_then(|root| clean(&root, options));
     match result {
         Ok(report) if json => {
             println!("{:#}", report.to_json());
@@ -109,7 +112,7 @@ fn auto() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let mut done = ExitCode::SUCCESS;
-    let mut report = |event, label, result: Result<String, String>| {
+    let mut report = |event, label, result: std::result::Result<String, String>| {
         let detail = result.unwrap_or_else(|e| {
             done = ExitCode::FAILURE;
             format!("failed: {e}")
@@ -123,13 +126,23 @@ fn auto() -> ExitCode {
     done
 }
 
-fn collected(root: &Path, config: &Config) -> Result<String, String> {
+/// Deletes the build directories of removed worktrees first, because they hold records.
+fn clean(root: &Path, options: Options) -> Result<Report> {
+    if options.apply
+        && let Some(volume) = Volume::of_store(root)
+    {
+        volume.prune().context(volume.builds().display())?;
+    }
+    collect(root, options)
+}
+
+fn collected(root: &Path, config: &Config) -> std::result::Result<String, String> {
     let options = Options {
         apply: true,
         keep: config.keep(),
         cap: config.cap(),
     };
-    let report = collect(root, options).map_err(|e| e.to_string())?;
+    let report = clean(root, options).map_err(|e| e.to_string())?;
     let blobs = report.reclaimed_total();
     let (count, bytes) = (blobs.count, blobs.size.physical);
     Ok(format!("blobs={count} bytes={bytes}"))
@@ -137,7 +150,7 @@ fn collected(root: &Path, config: &Config) -> Result<String, String> {
 
 /// Works at low priority, and not before the collection, whose lock a build can wait for. The
 /// build that started this process often still runs, so its directory gets more than one try.
-fn compacted(root: &Path) -> Result<String, String> {
+fn compacted(root: &Path) -> std::result::Result<String, String> {
     in_background().map_err(|e| e.to_string())?;
     let mut report = chugun_compact::run(root).map_err(|e| e.to_string())?;
     let mut saved = report.store;
