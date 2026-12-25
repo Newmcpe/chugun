@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "chugun"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chugun-action",
  "chugun-compact",
@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "chugun-action"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chugun-store",
  "hmac",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "chugun-compact"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chugun-action",
  "chugun-seccomp",
@@ -97,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "chugun-facts"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chugun-action",
  "chugun-store",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "chugun-fence"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chugun-seccomp",
  "proptest",
@@ -119,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "chugun-gc"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chugun-action",
  "chugun-compact",
@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "chugun-rustc"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chugun-action",
  "chugun-fence",
@@ -153,14 +153,14 @@ dependencies = [
 
 [[package]]
 name = "chugun-seccomp"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "chugun-spec"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chugun-action",
  "proptest",
@@ -170,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "chugun-store"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "fiemap",
  "lz4_flex",
@@ -182,7 +182,7 @@ dependencies = [
 
 [[package]]
 name = "chugun-sweep"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chugun-action",
  "chugun-store",
@@ -193,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "chugun-test"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chugun-action",
  "chugun-fence",
@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "chugun-watch"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "chugun-action",
  "iced-x86",

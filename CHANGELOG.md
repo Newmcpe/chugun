@@ -6,6 +6,8 @@ All notable changes to `chugun` are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Added
 
 - On Linux, chugun caches executables, tests, build scripts and proc macros. It works with ld, gold, lld and mold.
@@ -90,7 +92,8 @@ All notable changes to `chugun` are documented here. The format follows
 - A `Cargo.toml` that chugun cannot read stops the publish of a unit that loads a package-class macro through a dependency.
 - `chugun test` reports a contradicted result that it cannot delete.
 
-[unreleased]: https://github.com/PfauLabs/chugun/compare/v0.2.1...HEAD
+[unreleased]: https://github.com/PfauLabs/chugun/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/PfauLabs/chugun/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/PfauLabs/chugun/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/PfauLabs/chugun/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/PfauLabs/chugun/releases/tag/v0.1.0
