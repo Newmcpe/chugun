@@ -2319,6 +2319,80 @@ fn generated_source_under_the_target_directory_leaves_no_target_path_in_the_rlib
     assert!(dep_info.contains(&generated.display().to_string()));
 }
 
+fn host_triple() -> String {
+    let version = Command::new(rustc(STABLE).unwrap()).arg("-vV").output();
+    let version = String::from_utf8(version.unwrap().stdout).unwrap();
+    let triple = version.lines().find_map(|l| l.strip_prefix("host: "));
+    triple.unwrap().to_owned()
+}
+
+fn host_out_dir(lab: &Lab, tree: &str) -> PathBuf {
+    lab.work().join(tree).join(host_triple()).join("debug/deps")
+}
+
+/// Compiles `w` as Cargo does with `--target`, and returns the event.
+fn run_for_host(lab: &Lab, tree: &str) -> String {
+    let out = host_out_dir(lab, tree);
+    fs::create_dir_all(&out).unwrap();
+    let host_deps = lab.work().join(tree).join("debug/deps");
+    let search = format!("dependency={}", host_deps.display());
+    let flags = ["--target", &host_triple(), "-L", &search];
+    let ran = lab.unit("w").out(&out).args(&flags).run();
+    assert!(ran.ok, "{}", ran.stderr);
+    ran.event
+}
+
+#[test]
+fn an_output_with_the_directory_of_the_host_units_hits_only_there() {
+    let lab = stable_lab();
+    let source = |text: &str| format!("pub const P: &str = {text:?};\n");
+    lab.write("w/src/lib.rs", &source("plain"));
+    assert_eq!(run_for_host(&lab, "tree-a"), "miss-published");
+    assert_eq!(run_for_host(&lab, "tree-b"), "hit");
+    let path = lab
+        .work()
+        .join("tree-a")
+        .join("debug")
+        .join("x")
+        .display()
+        .to_string();
+    lab.write("w/src/lib.rs", &source(&path));
+    assert_eq!(run_for_host(&lab, "tree-a"), "miss-published");
+    assert_eq!(run_for_host(&lab, "tree-a"), "hit");
+    assert_eq!(run_for_host(&lab, "tree-b"), "miss-published");
+}
+
+#[test]
+fn a_literal_path_in_the_directory_of_the_host_units_stays_the_same_file() {
+    let in_host_dir = ["debug/input.txt", "debug/deps/input.rlib"];
+    let with_the_same_start = ["debug-other/input.txt"];
+    let files = in_host_dir.into_iter().chain(with_the_same_start);
+    let toolchains = [rustc(STABLE), rustc(NIGHTLY)];
+    for (toolchain, file) in toolchains
+        .iter()
+        .flatten()
+        .flat_map(|t| files.clone().map(move |f| (t, f)))
+    {
+        let lab = Lab::new(toolchain.clone());
+        let input = |tree: &str| format!("{tree}/{file}");
+        lab.write(&input("tree-a"), "one");
+        lab.write(&input("tree-b"), "one");
+        let literal = lab.work().join("tree-a").join(file);
+        // On Windows, a source can name the file with either separator.
+        let literal = literal.to_str().unwrap().replace('\\', "/");
+        let source = format!("pub const T: &str = include_str!({literal:?});\n");
+        lab.write("w/src/lib.rs", &source);
+        assert_eq!(run_for_host(&lab, "tree-a"), "miss-published");
+        assert_eq!(run_for_host(&lab, "tree-a"), "hit");
+        run_for_host(&lab, "tree-b");
+        let dep_info = host_out_dir(&lab, "tree-b").join("w-w.d");
+        let dep_info = fs::read_to_string(dep_info).unwrap();
+        assert!(dep_info.replace('\\', "/").contains(&literal), "{dep_info}");
+        lab.write(&input("tree-a"), "two");
+        assert_eq!(run_for_host(&lab, "tree-b"), "miss-published");
+    }
+}
+
 #[test]
 fn proc_macro_dylib_is_the_same_in_two_target_directories() {
     if !cfg!(target_os = "macos") {
