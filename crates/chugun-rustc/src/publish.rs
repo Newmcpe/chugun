@@ -265,10 +265,13 @@ fn build_record(s: &Session<'_>, k1: &K1, m: &Miss<'_>) -> Gate<Record> {
     if !m.is_first {
         return Err(Unpublished::Edited.into());
     }
-    link_reads(s, m, &mut reads)?;
+    let linked = link_reads(s, m, &reads)?;
     let mut readers = macro_readers(s, m, dep_info, &read_digests)?;
     let manifests = manifest_macros(s, m);
-    reads.extend(observed_reads(s, m, &manifests)?);
+    let observed = observed_reads(s, m, &manifests)?;
+    reads.extend(host_dir_read(s, dep_info, linked.iter().chain(&observed)));
+    reads.extend(linked);
+    reads.extend(observed);
     readers.extend(manifests.into_values());
     reads.extend(twin_absence(s, dep_info));
     reads.extend(absence_facts(s, dep_info));
@@ -562,15 +565,15 @@ fn record_lineage(
 /// The object files in the output directory are the objects of this run. They and the files that
 /// rustc made for the link derive from the sources, the libraries and the flags, which the key and
 /// the other reads hold.
-fn link_reads(s: &Session<'_>, m: &Miss<'_>, reads: &mut Vec<Read>) -> Gate<()> {
+fn link_reads(s: &Session<'_>, m: &Miss<'_>, listed: &[Read]) -> Gate<Vec<Read>> {
     let Some((file, link)) = m.link else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let report = fs::read(file)
         .ok()
         .and_then(|bytes| LinkReport::parse(&bytes, link.linkers))
         .ok_or(Unpublished::LinkReportUnreadable)?;
-    let listed: BTreeSet<TokenPath> = reads
+    let listed: BTreeSet<TokenPath> = listed
         .iter()
         .filter_map(|r| match r {
             Read::File { path, .. } => Some(path.clone()),
@@ -593,6 +596,7 @@ fn link_reads(s: &Session<'_>, m: &Miss<'_>, reads: &mut Vec<Read>) -> Gate<()> 
         .into_iter()
         .partition(|p| p.exists());
     inputs.extend(passed);
+    let mut reads = Vec::new();
     for path in &inputs {
         let token = s.roots.tokenize_path(path);
         if listed.contains(&token) {
@@ -626,7 +630,7 @@ fn link_reads(s: &Session<'_>, m: &Miss<'_>, reads: &mut Vec<Read>) -> Gate<()> 
             Answer::Refused(why) => return Err(Unpublished::FileRefused(path, why).into()),
         }
     }
-    Ok(())
+    Ok(reads)
 }
 
 /// True for a directory that rustc made for one link. It has the name `rustc` with some random
@@ -1102,6 +1106,42 @@ fn rlib_exposure(s: &Session<'_>) -> Exposure {
     }
 }
 
+/// A proc macro that Cargo passes from the directory of the host units is another copy in each
+/// worktree. Each other path in that directory comes from a literal or from the environment and
+/// names one file, so the record keeps the directory. The dep-info template replaces text, so a
+/// path that only starts with the same text counts too.
+fn host_dir_read<'a>(
+    s: &Session<'_>,
+    info: &DepInfo,
+    mut others: impl Iterator<Item = &'a Read>,
+) -> Option<Read> {
+    let host = RootName::new(session::HOST_TARGET);
+    let root = s.roots.root(&host)?;
+    let names = [host];
+    let libraries = AddedLibraries::of(s);
+    // On stable, rustc lists no library that it loaded, so each library in dep-info is a literal.
+    let lists_libraries = s.toolchain.channel != Channel::Stable;
+    let is_literal = |file: &&PathBuf| {
+        let path = absolute(s.cwd, file);
+        let text = path.as_os_str().as_encoded_bytes();
+        let is_below = path.starts_with(root);
+        // A unit of the target loads no rlib and no rmeta of the host.
+        let is_macro =
+            lists_libraries && is_below && lineage::is_dylib(file) && libraries.holds(file);
+        !is_macro && (is_below || s.roots.contains_root_text(text, &names))
+    };
+    let token = format!("${}", session::HOST_TARGET);
+    let in_other = others.any(|read| match read {
+        Read::File { path, .. } | Read::Absent { path } => path.to_string().starts_with(&token),
+        Read::Derived { spec, .. } => spec.0.contains(&token),
+        Read::Env { .. } | Read::Roots { .. } | Read::Unique { .. } => false,
+    });
+    (in_other || info.files().iter().find(is_literal).is_some()).then(|| Read::Roots {
+        digest: s.roots.digest_of(&names),
+        names: names.to_vec(),
+    })
+}
+
 /// Class 6.4, post-run part: a root that K1 does not pin must not sit in the artifact
 /// unless the record pins it too. With a remapped working directory, the key does not pin it,
 /// so its path in an output (for example from `env!("CARGO_MANIFEST_DIR")`) pins the record.
@@ -1109,14 +1149,16 @@ fn rlib_exposure(s: &Session<'_>) -> Exposure {
 /// only a debugger reads it, so a path there pins nothing.
 fn leak_fact(s: &Session<'_>, paths: &[PathBuf], texts: &[&[u8]]) -> Gate<Option<Read>> {
     let floating = [RootName::new(session::TARGET), RootName::new(session::OUT)];
+    let host = [RootName::new(session::HOST_TARGET)];
     let test_tmp = [RootName::new(session::TEST_TMP)];
     let cwd = [RootName::new(session::CWD)];
     let remapped = s.path_mode == PathMode::Remapped;
     let mut pinned = Vec::new();
-    let (mut in_target, mut in_test_tmp, mut in_cwd) = (false, false, false);
+    let (mut in_target, mut in_host, mut in_test_tmp, mut in_cwd) = (false, false, false, false);
     for path in paths {
         let bytes = fs::read(path).context(path.display())?;
         in_target |= s.roots.contains_root_text(&bytes, &floating);
+        in_host |= s.roots.contains_root_text(&bytes, &host);
         in_test_tmp |= s.roots.contains_root_text(&bytes, &test_tmp);
         in_cwd |= remapped && s.roots.contains_root_text(&bytes, &cwd);
     }
@@ -1130,6 +1172,9 @@ fn leak_fact(s: &Session<'_>, paths: &[PathBuf], texts: &[&[u8]]) -> Gate<Option
             return Err(Unpublished::BuildDirLeak.into());
         }
         pinned.push(target);
+    }
+    if in_host {
+        pinned.extend(host);
     }
     if in_test_tmp {
         pinned.extend(test_tmp);
